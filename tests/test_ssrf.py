@@ -124,6 +124,58 @@ class TestNonPublicAddresses:
         assert _is_ssrf_safe("https://example.com/page") is True
         assert _is_ssrf_safe("https://nonexistent-host-12345.invalid/") is True
 
+    def test_percent_encoded_private_hosts_are_blocked(self):
+        """A host urllib decodes into a private address must not pass.
+
+        ``urlparse`` leaves ``%2e`` and ``%3a`` in the hostname, so the name
+        used to look unresolvable and was allowed. urllib decodes it and
+        connects to loopback or the metadata service.
+        """
+        for url in (
+            "http://127%2e0%2e0%2e1/secret",
+            "http://%31%32%37%2e%30%2e%30%2e%31/secret",
+            "http://127.0.0.%31/secret",
+            "http://%30/secret",
+            "http://0%30/secret",
+            "http://0x7f00000%31/secret",
+            "http://213070643%33/secret",
+            "http://0177%2e0%2e0%2e1/secret",
+            "http://169%2e254%2e169%2e254/latest/meta-data/",
+            "http://169%2e254%2e169%2e254%3a80/latest/meta-data/",
+            "http://10%2e1%2e2%2e3%3a8080/admin",
+            "http://192%2e168%2e0%2e1/admin",
+        ):
+            with pytest.raises(ValueError, match="SSRF blocked"):
+                _is_ssrf_safe(url)
+
+    def test_percent_encoded_public_host_is_still_allowed(self, monkeypatch):
+        """Encoding a letter in a public name is the same host after decoding."""
+        seen = []
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            seen.append(host)
+            if host == "example.com":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))]
+            raise socket.gaierror(socket.EAI_NONAME, "not found")
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fake_getaddrinfo)
+        assert _is_ssrf_safe("https://ex%61mple.com/a%2fb") is True
+        assert seen == ["example.com"]
+
+    def test_percent_encoded_loopback_cannot_be_read(self, local_server):
+        """The guarded opener must not return a body from an encoded loopback URL."""
+        port = local_server
+        urls = [
+            f"http://127%2e0%2e0%2e1:{port}/secret",
+            f"http://127%2e0%2e0%2e1%3a{port}/secret",
+            f"http://%30:{port}/secret",
+        ]
+        for url in urls:
+            with urllib.request.urlopen(url, timeout=3) as response:
+                assert response.read() == b"SECRET-LOCAL-DATA"
+            with pytest.raises(ValueError, match="SSRF blocked"):
+                urlopen_guarded(urllib.request.Request(url), timeout=3)
+
     @needs_dual_stack
     def test_guarded_open_cannot_read_loopback_via_bypass(self, local_server):
         port = local_server
@@ -146,6 +198,15 @@ class TestRedirects:
         with pytest.raises(ValueError, match="SSRF"):
             handler.redirect_request(
                 request, None, 302, "Found", {}, "http://[::ffff:127.0.0.1]/secret"
+            )
+        with pytest.raises(ValueError, match="SSRF blocked"):
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "http://169%2e254%2e169%2e254%3a80/latest/meta-data/",
             )
 
     @pytest.mark.parametrize(
@@ -193,7 +254,9 @@ class TestRedirects:
     def test_redirect_to_public_host_is_allowed(self, monkeypatch):
         monkeypatch.setattr(
             "blackreach.ssrf.socket.getaddrinfo",
-            lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))],
+            lambda host, *a, **k: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))
+            ],
         )
         handler = _GuardedRedirectHandler()
         request = urllib.request.Request("https://example.com/pixel.png")
