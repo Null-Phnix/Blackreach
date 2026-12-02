@@ -11,6 +11,7 @@ Validates downloaded content to ensure it matches expectations:
 
 import hashlib
 import io
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from enum import Enum
@@ -217,12 +218,18 @@ class ContentVerifier:
             text_sample = data[:1024].decode('utf-8', errors='ignore')
             if '<html' in text_sample.lower() or '<!doctype html' in text_sample.lower():
                 return FileType.HTML
-            # str.isprintable() rejects newlines, tabs, and a leading BOM.
-            # Ordinary .txt files then look unknown and the download handler deletes them.
+            # str.isprintable() rejects newlines, tabs, a leading BOM, and
+            # Unicode format characters. Soft hyphens, zero-width spaces,
+            # joiners, and bidi marks are normal in copied notes; leaving
+            # them in the sample makes a real .txt look unknown, and the
+            # download handler deletes it.
             if text_sample.startswith('\ufeff'):
                 text_sample = text_sample[1:]
             if '\x00' not in text_sample:
-                collapsed = ''.join(text_sample.split())
+                collapsed = ''.join(
+                    ch for ch in text_sample
+                    if not ch.isspace() and unicodedata.category(ch) != "Cf"
+                )
                 if text_sample.strip() and collapsed.isprintable():
                     return FileType.TEXT
         except Exception:
