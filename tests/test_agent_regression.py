@@ -50,6 +50,15 @@ class TestStepRecordsOnFailure:
         assert len(agent._action_history) == 1
         assert "ERROR" in agent._action_history[0]
 
+    def test_contrast_does_not_finish_with_zero_files(self, agent):
+        """'Download the PDF, not the HTML' must not succeed before a file is saved."""
+        agent.llm.generate = MagicMock(
+            return_value='{"thought":"the abstract is enough","action":"done","args":{"reason":"done"}}'
+        )
+        result = agent._step("Download the PDF, not the HTML version", step_num=1, quiet=True)
+        assert result["done"] is False
+        assert result.get("blocked") is True
+
     def test_step_success_records_action(self, agent):
         """Happy path also records properly."""
         agent.llm.generate = MagicMock(return_value='{"thought":"click","action":"click","element":1}')
@@ -67,6 +76,18 @@ class TestStepRecordsOnFailure:
             return_value='{"thought":"nothing here","action":"done","args":{"reason":"complete"}}'
         )
         result = agent._step("download the lecture notes", step_num=1, quiet=True)
+        assert result["done"] is False
+        assert result.get("blocked") is True
+
+    def test_done_without_files_is_blocked_for_ranked_download(self, agent):
+        """A ranking phrase must not let a download goal succeed with no file."""
+        agent.llm.generate = MagicMock(
+            return_value=(
+                '{"thought":"the top pdf is paper A","action":"done",'
+                '"args":{"reason":"listed it","result":"1. Paper A"}}'
+            )
+        )
+        result = agent._step("Download the most downloaded PDF", step_num=1, quiet=True)
         assert result["done"] is False
         assert result.get("blocked") is True
 
@@ -147,6 +168,33 @@ class TestFlatActionFields:
         assert result["result"] == "Attention is all you need."
         assert result["reason"] == "summarized"
 
+    def test_actions_array_keeps_the_answer_on_the_wrapper(self, agent):
+        agent.llm.generate = MagicMock(
+            return_value=(
+                '{"thought":"I read the page","result":"Attention is all you need.",'
+                '"actions":[{"action":"done","args":{"reason":"summarized"}}]}'
+            )
+        )
+
+        result = agent._step("summarize the paper", step_num=1, quiet=True)
+
+        assert result["done"] is True
+        assert result["result"] == "Attention is all you need."
+        assert result["reason"] == "summarized"
+
+    def test_actions_array_child_result_wins_over_wrapper(self, agent):
+        agent.llm.generate = MagicMock(
+            return_value=(
+                '{"result":"ignored","actions":[{"action":"done",'
+                '"args":{"reason":"ok","result":"kept"}}]}'
+            )
+        )
+
+        result = agent._step("summarize the paper", step_num=1, quiet=True)
+
+        assert result["result"] == "kept"
+        assert result["reason"] == "ok"
+
     def test_nested_result_wins_over_a_flat_one(self, agent):
         agent.llm.generate = MagicMock(
             return_value=(
@@ -207,6 +255,13 @@ class TestGoalNegationNotDownload:
     def test_list_download_counts_not_blocked(self):
         assert goal_needs_download("list most downloaded programs") is False
 
+    def test_ranked_download_still_requires_a_file(self):
+        """'Downloaded' as a modifier must not cancel an actual save request."""
+        assert goal_needs_download("Download the most downloaded PDF") is True
+        assert goal_needs_download("Save the most downloaded wallpaper") is True
+        assert goal_needs_download("Download papers I haven't downloaded") is True
+        assert goal_needs_download("Save the paper with the highest download count") is True
+
     def test_notes_and_another_are_still_downloads(self):
         """Substring 'not' must not cancel a real file request."""
         assert goal_needs_download("download the lecture notes") is True
@@ -218,6 +273,24 @@ class TestGoalNegationNotDownload:
 
     def test_download_statistics_stay_informational(self):
         assert goal_needs_download("what is the download count") is False
+        assert goal_needs_download("fetch the download count") is False
+        assert goal_needs_download("fetch download counts for these papers") is False
+
+    def test_contrast_does_not_cancel_the_download(self):
+        """A later "not" names what to skip. The file is still required."""
+        assert goal_needs_download("Download the PDF, not the HTML version") is True
+        assert goal_needs_download("Download the arXiv PDF not the abstract") is True
+        assert goal_needs_download("Download the paper; nothing else") is True
+        assert goal_needs_download("Download the dataset without the readme") is True
+        assert goal_needs_download("download nothing but the epub") is True
+
+    def test_refused_obtain_stays_informational(self):
+        assert goal_needs_download("do not download anything") is False
+        assert goal_needs_download("dont download the pdf") is False
+        assert goal_needs_download("without downloading the pdf") is False
+        assert goal_needs_download("there is no download button") is False
+        assert goal_needs_download("download nothing") is False
+        assert goal_needs_download("download no files") is False
 
 
 class TestRunLoopErrorDisplay:
