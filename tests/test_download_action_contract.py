@@ -435,6 +435,58 @@ def test_txt_extension_accepts_multiline_text():
     assert result.detected_type == FileType.TEXT
 
 
+def test_text_notes_that_quote_an_html_tag_are_kept(tmp_path):
+    """A .txt file that mentions an HTML tag is the notes, not a landing page."""
+    data = (
+        b"Notes for the HTML chapter.\n"
+        b"The root element is <html lang=\"en\"> and it wraps the document.\n"
+        b"A snippet may also start with <!doctype html> before the body.\n"
+        + b"Use a closing tag too.\n" * 8
+    )
+    path = tmp_path / "notes.txt"
+    agent = make_agent(path, data)
+    result = AgentActionsMixin._execute_action(
+        agent, "download", {"url": "/notes.txt", "expected_type": "text"}
+    )
+    assert not result.get("skipped")
+    assert path.exists()
+    assert path.read_bytes() == data
+    agent._record_download.assert_called_once()
+    checked = ContentVerifier().verify_data(data, extension=".txt")
+    assert checked.status == VerificationStatus.VALID
+    assert checked.detected_type == FileType.TEXT
+
+
+def test_html_document_with_a_leading_comment_is_still_html():
+    data = (
+        b"<!-- generated -->\n<!DOCTYPE html><html><body>"
+        + b"hello " * 40
+        + b"</body></html>"
+    )
+    result = ContentVerifier().verify_data(data, extension=".html")
+    assert result.status == VerificationStatus.VALID
+    assert result.detected_type == FileType.HTML
+
+
+def test_xhtml_with_xml_declaration_is_still_html():
+    data = (
+        b'<?xml version="1.0" encoding="UTF-8"?>\n'
+        b'<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+        + b"hello " * 40
+        + b"</body></html>"
+    )
+    result = ContentVerifier().verify_data(data, extension=".html")
+    assert result.status == VerificationStatus.VALID
+    assert result.detected_type == FileType.HTML
+
+
+def test_txt_that_is_an_html_document_is_still_rejected():
+    data = b"<!DOCTYPE html><html><body>" + b"not the file " * 20 + b"</body></html>"
+    result = ContentVerifier().verify_data(data, extension=".txt")
+    assert result.status == VerificationStatus.WRONG_FORMAT
+    assert result.detected_type == FileType.HTML
+
+
 def test_utf16_text_download_is_kept(tmp_path):
     """Windows Notepad Unicode .txt is UTF-16. Those NULs must not delete it."""
     data = (

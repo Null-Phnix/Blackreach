@@ -159,11 +159,6 @@ def _decode_utf16_text(data: bytes) -> str:
     return text
 
 
-def _looks_like_html(text: str) -> bool:
-    lowered = text.lower()
-    return "<html" in lowered or "<!doctype html" in lowered
-
-
 def _printable_text(text: str) -> bool:
     """True when text has visible characters and no control bytes.
 
@@ -237,6 +232,45 @@ def _jpeg_has_image_eoi(data: bytes) -> bool:
     return False
 
 
+def _looks_like_html_document(text: str) -> bool:
+    """True when the sample is an HTML document, not prose that quotes a tag.
+
+    A notes file can contain ``<html`` or ``<!doctype html`` in the first
+    kilobyte. That is still text. Only a document that leads with the markup
+    (after a BOM, whitespace, comments, or an XML declaration) is HTML.
+    """
+    index = 0
+    if text.startswith("\ufeff"):
+        index = 1
+    size = len(text)
+    while index < size:
+        while index < size and text[index].isspace():
+            index += 1
+        if text.startswith("<!--", index):
+            end = text.find("-->", index + 4)
+            if end < 0:
+                return False
+            index = end + 3
+            continue
+        if text.startswith("<?", index):
+            end = text.find("?>", index + 2)
+            if end < 0:
+                return False
+            index = end + 2
+            continue
+        break
+    head = text[index:index + 64].lower()
+    if head.startswith("<!doctype"):
+        return "html" in head
+    for tag in ("html", "head", "body"):
+        prefix = "<" + tag
+        if head.startswith(prefix) and (
+            len(head) == len(prefix) or not head[len(prefix)].isalnum()
+        ):
+            return True
+    return False
+
+
 class ContentVerifier:
     """Verifies downloaded content integrity and validity."""
 
@@ -282,12 +316,15 @@ class ContentVerifier:
         try:
             utf16_text = _decode_utf16_text(data)
             if _printable_text(utf16_text):
-                if _looks_like_html(utf16_text):
+                if _looks_like_html_document(utf16_text):
                     return FileType.HTML
                 return FileType.TEXT
 
             text_sample = data[:1024].decode('utf-8', errors='ignore')
-            if _looks_like_html(text_sample):
+            # A quoted tag in notes is not a document. Sniffing anywhere in
+            # the sample made those .txt files look like HTML, and the
+            # download handler then deleted them as the wrong format.
+            if _looks_like_html_document(text_sample):
                 return FileType.HTML
             # str.isprintable() rejects newlines, tabs, a leading BOM, and
             # Unicode format characters. Soft hyphens, zero-width spaces,
