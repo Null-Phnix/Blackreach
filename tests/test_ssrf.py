@@ -7,7 +7,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from blackreach.ssrf import _GuardedRedirectHandler, _is_ssrf_safe, urlopen_guarded
+from blackreach.ssrf import (
+    _GuardedRedirectHandler,
+    _is_ssrf_safe,
+    assert_download_url_safe,
+    urlopen_guarded,
+)
 
 
 class _SecretHandler(BaseHTTPRequestHandler):
@@ -63,6 +68,32 @@ class TestNonPublicAddresses:
         with pytest.raises(ValueError, match="SSRF"):
             _is_ssrf_safe("http://0/secret")
 
+    def test_localhost_suffix_is_blocked_without_dns(self, monkeypatch):
+        """``*.localhost`` is loopback even when getaddrinfo has no record.
+
+        Chromium connects to 127.0.0.1 for these names. A DNS miss must not
+        count as safe, or a page fetch reads services on this machine.
+        """
+        def fail_dns(host, *args, **kwargs):
+            raise AssertionError(f"DNS should not be consulted for {host}")
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fail_dns)
+        for url in (
+            "http://foo.localhost/secret",
+            "http://foo.localhost.:8765/json/version",
+            "http://Foo.LocalHost/admin",
+        ):
+            with pytest.raises(ValueError, match="SSRF"):
+                _is_ssrf_safe(url)
+
+    def test_localhost_substring_is_not_a_loopback_name(self, monkeypatch):
+        def fail_dns(host, *args, **kwargs):
+            raise socket.gaierror(socket.EAI_NONAME, "not found")
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fail_dns)
+        assert _is_ssrf_safe("https://notlocalhost.example/") is True
+        assert _is_ssrf_safe("https://foo.localhost.example.com/") is True
+
     def test_unspecified_addresses_are_blocked(self):
         with pytest.raises(ValueError, match="SSRF"):
             _is_ssrf_safe("http://0.0.0.0/secret")
@@ -114,6 +145,33 @@ class TestNonPublicAddresses:
             with pytest.raises(ValueError, match="SSRF"):
                 _is_ssrf_safe(url)
 
+    def test_backslash_is_judged_as_the_browser_opens_it(self, monkeypatch):
+        """A backslash that hides a private host from urlparse must still fail.
+
+        Chromium rewrites ``\\`` to ``/`` before parsing the host. Python keeps
+        the backslash, so the raw string can look like example.com or like a
+        name that does not resolve.
+        """
+        real_getaddrinfo = socket.getaddrinfo
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            if host == "example.com":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))]
+            if any(char.isalpha() for char in host):
+                raise socket.gaierror(socket.EAI_NONAME, "not found")
+            return real_getaddrinfo(host, *args, **kwargs)
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fake_getaddrinfo)
+        for url in (
+            r"http://127.0.0.1\@example.com/",
+            r"http://169.254.169.254\.example.com/latest/meta-data/",
+            r"http://2130706433\@example.com/",
+            r"http://0\example.com/",
+        ):
+            with pytest.raises(ValueError, match="SSRF"):
+                _is_ssrf_safe(url)
+        assert _is_ssrf_safe(r"https://example.com/a\b") is True
+
     def test_public_and_unresolvable_hosts_stay_allowed(self, monkeypatch):
         def fake_getaddrinfo(host, *args, **kwargs):
             if host == "example.com":
@@ -123,6 +181,58 @@ class TestNonPublicAddresses:
         monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fake_getaddrinfo)
         assert _is_ssrf_safe("https://example.com/page") is True
         assert _is_ssrf_safe("https://nonexistent-host-12345.invalid/") is True
+
+    def test_percent_encoded_private_hosts_are_blocked(self):
+        """A host urllib decodes into a private address must not pass.
+
+        ``urlparse`` leaves ``%2e`` and ``%3a`` in the hostname, so the name
+        used to look unresolvable and was allowed. urllib decodes it and
+        connects to loopback or the metadata service.
+        """
+        for url in (
+            "http://127%2e0%2e0%2e1/secret",
+            "http://%31%32%37%2e%30%2e%30%2e%31/secret",
+            "http://127.0.0.%31/secret",
+            "http://%30/secret",
+            "http://0%30/secret",
+            "http://0x7f00000%31/secret",
+            "http://213070643%33/secret",
+            "http://0177%2e0%2e0%2e1/secret",
+            "http://169%2e254%2e169%2e254/latest/meta-data/",
+            "http://169%2e254%2e169%2e254%3a80/latest/meta-data/",
+            "http://10%2e1%2e2%2e3%3a8080/admin",
+            "http://192%2e168%2e0%2e1/admin",
+        ):
+            with pytest.raises(ValueError, match="SSRF blocked"):
+                _is_ssrf_safe(url)
+
+    def test_percent_encoded_public_host_is_still_allowed(self, monkeypatch):
+        """Encoding a letter in a public name is the same host after decoding."""
+        seen = []
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            seen.append(host)
+            if host == "example.com":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))]
+            raise socket.gaierror(socket.EAI_NONAME, "not found")
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fake_getaddrinfo)
+        assert _is_ssrf_safe("https://ex%61mple.com/a%2fb") is True
+        assert seen == ["example.com"]
+
+    def test_percent_encoded_loopback_cannot_be_read(self, local_server):
+        """The guarded opener must not return a body from an encoded loopback URL."""
+        port = local_server
+        urls = [
+            f"http://127%2e0%2e0%2e1:{port}/secret",
+            f"http://127%2e0%2e0%2e1%3a{port}/secret",
+            f"http://%30:{port}/secret",
+        ]
+        for url in urls:
+            with urllib.request.urlopen(url, timeout=3) as response:
+                assert response.read() == b"SECRET-LOCAL-DATA"
+            with pytest.raises(ValueError, match="SSRF blocked"):
+                urlopen_guarded(urllib.request.Request(url), timeout=3)
 
     @needs_dual_stack
     def test_guarded_open_cannot_read_loopback_via_bypass(self, local_server):
@@ -146,6 +256,15 @@ class TestRedirects:
         with pytest.raises(ValueError, match="SSRF"):
             handler.redirect_request(
                 request, None, 302, "Found", {}, "http://[::ffff:127.0.0.1]/secret"
+            )
+        with pytest.raises(ValueError, match="SSRF blocked"):
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "http://169%2e254%2e169%2e254%3a80/latest/meta-data/",
             )
 
     @pytest.mark.parametrize(
@@ -190,10 +309,72 @@ class TestRedirects:
         finally:
             redirector.shutdown()
 
+    def test_download_url_guard_blocks_redirect_target_and_allows_page_urls(self):
+        """Browser downloads report a final URL. Private targets must fail closed."""
+        with pytest.raises(ValueError, match="SSRF"):
+            assert_download_url_safe("http://127.0.0.1/secret")
+        with pytest.raises(ValueError, match="SSRF"):
+            assert_download_url_safe("http://169.254.169.254/latest/meta-data/")
+        with pytest.raises(ValueError, match="SSRF"):
+            assert_download_url_safe("")
+        with pytest.raises(ValueError, match="SSRF"):
+            assert_download_url_safe("file:///etc/passwd")
+        assert_download_url_safe("blob:https://example.com/2f6c1e4a-1") is None
+        assert_download_url_safe("https://example.com/paper.pdf") is None
+
+    def test_route_probe_does_not_read_loopback_redirect(self, monkeypatch, local_server, tmp_path):
+        """A public-looking HEAD must not follow a redirect onto this machine."""
+        from blackreach.adaptive_browser import BrowserRouter
+
+        secret_port = local_server
+        hits = {"n": 0}
+        original_get = _SecretHandler.do_GET
+
+        def counting_get(self, *args, **kwargs):
+            hits["n"] += 1
+            return original_get(self, *args, **kwargs)
+
+        monkeypatch.setattr(_SecretHandler, "do_GET", counting_get)
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{secret_port}/secret")
+                self.end_headers()
+
+            def do_GET(self):
+                self.do_HEAD()
+
+            def log_message(self, fmt, *args):
+                return
+
+        redirector = HTTPServer(("127.0.0.1", 0), Redirect)
+        thread = threading.Thread(target=redirector.serve_forever, daemon=True)
+        thread.start()
+        start = f"http://127.0.0.1:{redirector.server_address[1]}/paper.pdf"
+        real_check = _is_ssrf_safe
+
+        def allow_redirector_only(url: str) -> bool:
+            if url == start:
+                return True
+            return real_check(url)
+
+        monkeypatch.setattr("blackreach.ssrf._is_ssrf_safe", allow_redirector_only)
+        try:
+            router = BrowserRouter(cache_path=tmp_path / "route_cache.json")
+            score, reasons = router._probe_headers(start)
+            assert hits["n"] == 0
+            assert score == 0.0
+            assert reasons == ["probe-failed"]
+        finally:
+            redirector.shutdown()
+
     def test_redirect_to_public_host_is_allowed(self, monkeypatch):
         monkeypatch.setattr(
             "blackreach.ssrf.socket.getaddrinfo",
-            lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))],
+            lambda host, *a, **k: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))
+            ],
         )
         handler = _GuardedRedirectHandler()
         request = urllib.request.Request("https://example.com/pixel.png")
