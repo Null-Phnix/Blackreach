@@ -125,6 +125,12 @@ _OBTAIN_NOTHING = re.compile(r"nothing\b(?!\s+(?:but|except)\b)|no\s+(?:files?|d
 _GOAL_FILE_REQUEST = re.compile(r"\b(?:epubs?|pdfs?|wallpapers?|pictures?|photos?)\b")
 _GOAL_INFO_ONLY = re.compile(r"\bdownloaded\b|\bdownload counts?\b|\bmost downloaded\b")
 _GOAL_INFO_VERB = re.compile(r"\b(?:list|find|search|show)\b|\bget the\b")
+# "fetch the download count" asks for a metric. A ranking used as a modifier
+# ("download the most downloaded PDF") does not, so this stays narrow.
+_GOAL_STAT_REQUEST = re.compile(
+    r"\b(?:download|fetch|save|get|show|list|find)\b(?:\s+\w+){0,3}\s+download counts?\b"
+)
+_GOAL_STAT_PHRASE = re.compile(r"\b(?:most downloaded|downloaded|download counts?)\b")
 
 
 def _positive_obtain(text: str) -> bool:
@@ -142,13 +148,20 @@ def _positive_obtain(text: str) -> bool:
 def goal_needs_download(goal: str) -> bool:
     """Return whether finishing with zero files would miss the goal.
 
-    An explicit obtain verb still counts when the goal also says "find" or
-    "search". Only a negation attached to that verb ("don't download",
-    "never save") cancels it, so "download the PDF, not the HTML" still
-    needs a file. Queries about download statistics stay informational.
+    An explicit obtain verb still counts when the goal also says "find",
+    "search", or "most downloaded". Only a negation attached to that verb
+    ("don't download", "never save") cancels it, so "download the PDF, not
+    the HTML" still needs a file. Queries that only ask for a download count
+    stay informational.
     """
     text = goal.lower().replace("'", "")
     if _GOAL_INFO_ONLY.search(text):
+        # Drop the ranking or metric, then see if a real save verb remains.
+        # "Download the most downloaded PDF" still needs a file. "What is
+        # the download count" and "fetch the download count" do not.
+        remaining = _GOAL_STAT_PHRASE.sub(" ", text)
+        if _positive_obtain(remaining) and not _GOAL_STAT_REQUEST.search(text):
+            return True
         return False
     if _positive_obtain(text):
         return True
