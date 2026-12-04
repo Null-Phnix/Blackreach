@@ -345,6 +345,44 @@ def test_article_mentioning_not_found_is_kept():
     assert result.status == VerificationStatus.VALID
 
 
+def test_notes_mentioning_access_errors_are_kept(tmp_path):
+    """Ordinary troubleshooting text must not be deleted for quoting an error."""
+    data = (
+        "Troubleshooting notes.\n"
+        "If the server says Access denied, refresh the token.\n"
+        "An Error 404 means the path changed.\n"
+        "Back off when the site reports a rate limit.\n"
+        "The changelog says the old File removed entry was a typo.\n"
+    ).encode()
+    data = data + (b"More context about the archive export.\n" * 40)
+    assert len(data) > 1024
+    path = tmp_path / "notes.txt"
+    agent = make_agent(path, data)
+    result = AgentActionsMixin._execute_action(
+        agent, "download", {"url": "/download", "expected_type": "text"}
+    )
+    assert not result.get("skipped")
+    assert path.exists()
+    assert path.read_bytes() == data
+    agent._record_download.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [
+        b"Access denied",
+        b"Error 404",
+        b"rate limit",
+        b"File removed",
+    ],
+)
+def test_short_error_stubs_are_still_placeholders(stub):
+    data = stub + b"\n"
+    assert len(data) < 1024
+    result = ContentVerifier().verify_data(data, expected_type=FileType.TEXT)
+    assert result.status == VerificationStatus.PLACEHOLDER
+
+
 # qpdf --object-streams=generate leaves /Root in the trailer and compresses
 # /Catalog and /Pages. A structural check that requires those literals deletes it.
 OBJECT_STREAM_PDF = (
