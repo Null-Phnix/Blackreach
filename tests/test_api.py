@@ -592,6 +592,14 @@ class TestAPISSRFProtection:
         with pytest.raises(ValueError, match="SSRF"):
             api.get_page("http://169.254.169.254/latest/meta-data/")
 
+    def test_get_page_blocks_browser_ip_with_trailing_dot(self):
+        """Chrome dials these spellings even when the resolver has no record."""
+        api = BlackreachAPI()
+        with pytest.raises(ValueError, match="SSRF"):
+            api.get_page("http://2130706433.:9222/json/version")
+        with pytest.raises(ValueError, match="SSRF"):
+            api.get_page("http://169.254.169.254./latest/meta-data/")
+
     def test_get_page_blocks_ipv6_localhost(self):
         """get_page() should reject IPv6 localhost."""
         api = BlackreachAPI()
