@@ -11,6 +11,7 @@ Validates downloaded content to ensure it matches expectations:
 
 import hashlib
 import io
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from enum import Enum
@@ -166,12 +167,17 @@ def _looks_like_html(text: str) -> bool:
 def _printable_text(text: str) -> bool:
     """True when text has visible characters and no control bytes.
 
-    Whitespace is removed before the printable check so newlines, tabs, and
-    a leading BOM do not make an ordinary note look like binary.
+    Whitespace and Unicode format characters (soft hyphens, zero-width
+    spaces, joiners, bidi marks) are removed before the printable check so
+    newlines, tabs, a leading BOM, and copied-note punctuation do not make an
+    ordinary note look like binary.
     """
     if not text or not text.strip():
         return False
-    collapsed = "".join(text.split())
+    collapsed = "".join(
+        ch for ch in text
+        if not ch.isspace() and unicodedata.category(ch) != "Cf"
+    )
     return bool(collapsed) and collapsed.isprintable()
 
 
@@ -283,8 +289,11 @@ class ContentVerifier:
             text_sample = data[:1024].decode('utf-8', errors='ignore')
             if _looks_like_html(text_sample):
                 return FileType.HTML
-            # str.isprintable() rejects newlines, tabs, and a leading BOM.
-            # Ordinary .txt files then look unknown and the download handler deletes them.
+            # str.isprintable() rejects newlines, tabs, a leading BOM, and
+            # Unicode format characters. Soft hyphens, zero-width spaces,
+            # joiners, and bidi marks are normal in copied notes; leaving
+            # them in the sample makes a real .txt look unknown, and the
+            # download handler deletes it.
             if text_sample.startswith('\ufeff'):
                 text_sample = text_sample[1:]
             if '\x00' not in text_sample and _printable_text(text_sample):
