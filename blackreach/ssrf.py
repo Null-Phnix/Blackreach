@@ -35,6 +35,34 @@ def _ip_is_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return not ip.is_global or ip.is_multicast
 
 
+def _decoded_connect_host(hostname: str) -> str:
+    """Return the host urllib opens after percent-decoding.
+
+    ``urlparse().hostname`` keeps ``%2e`` and ``%3a`` in the name. urllib
+    decodes them and then splits a trailing ``:port``, so
+    ``127%2e0%2e0%2e1`` and ``169%2e254%2e169%2e254%3a80`` connect to
+    loopback and the metadata address while the raw name does not resolve.
+    Names with no percent-encoding are returned unchanged.
+    """
+    if "%" not in hostname:
+        return hostname
+    decoded = urllib.parse.unquote(hostname)
+    if decoded.startswith("[") and "]" in decoded:
+        inner, _, rest = decoded[1:].partition("]")
+        if rest not in ("",) and not (rest.startswith(":") and rest[1:].isdigit()):
+            raise ValueError("SSRF blocked: encoded host is not a public name")
+        decoded = inner
+    elif ":" in decoded:
+        head, sep, tail = decoded.rpartition(":")
+        # An encoded colon hides the port from urlparse. Only a single
+        # host:port pair is split; IPv6 still contains colons in the host.
+        if sep and tail.isdigit() and ":" not in head:
+            decoded = head
+    if not decoded or "%" in decoded or any(ord(char) < 33 or char in "/\\@#?" for char in decoded):
+        raise ValueError("SSRF blocked: encoded host is not a public name")
+    return decoded
+
+
 def _is_ssrf_safe(url: str) -> bool:
     """
     Validate URL is safe from SSRF attacks by checking against private IP ranges.
@@ -65,6 +93,9 @@ def _is_ssrf_safe(url: str) -> bool:
 
         if not hostname:
             raise ValueError("URL has no hostname")
+
+        # Judge the host the client will connect to, not the encoded spelling.
+        hostname = _decoded_connect_host(hostname)
 
         # Block localhost variants before DNS so the message stays stable.
         # ``*.localhost`` is loopback even when the resolver has no record for
