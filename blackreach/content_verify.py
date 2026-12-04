@@ -115,6 +115,60 @@ def _formats_compatible(expected: FileType, detected: FileType) -> bool:
     return expected == FileType.EPUB and detected == FileType.ZIP
 
 
+def _decode_utf16_text(data: bytes) -> str:
+    """Return leading text when the bytes are UTF-16, else an empty string.
+
+    Windows Notepad writes .txt files as UTF-16 with a BOM. Those bytes contain
+    NULs, so a UTF-8 scan classifies them as unknown and the download handler
+    deletes the file. A BOM is decisive. Without one, only a sample whose high
+    bytes are mostly NUL (ASCII-range UTF-16) is decoded, which random binary
+    does not satisfy.
+    """
+    sample = data[:1024]
+    if len(sample) < 4:
+        return ""
+    if len(sample) % 2:
+        sample = sample[:-1]
+    if sample.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings = ("utf-16",)
+    else:
+        pairs = len(sample) // 2
+        if pairs < 4:
+            return ""
+        even_nulls = sample[0::2].count(0)
+        odd_nulls = sample[1::2].count(0)
+        if odd_nulls >= pairs * 0.8:
+            encodings = ("utf-16-le",)
+        elif even_nulls >= pairs * 0.8:
+            encodings = ("utf-16-be",)
+        else:
+            return ""
+    try:
+        text = sample.decode(encodings[0])
+    except UnicodeDecodeError:
+        return ""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text
+
+
+def _looks_like_html(text: str) -> bool:
+    lowered = text.lower()
+    return "<html" in lowered or "<!doctype html" in lowered
+
+
+def _printable_text(text: str) -> bool:
+    """True when text has visible characters and no control bytes.
+
+    Whitespace is removed before the printable check so newlines, tabs, and
+    a leading BOM do not make an ordinary note look like binary.
+    """
+    if not text or not text.strip():
+        return False
+    collapsed = "".join(text.split())
+    return bool(collapsed) and collapsed.isprintable()
+
+
 def _jpeg_has_image_eoi(data: bytes) -> bool:
     """Return True when a top-level JPEG scan is closed by an EOI marker.
 
@@ -214,17 +268,21 @@ class ContentVerifier:
 
         # Check for text/HTML in first 1KB
         try:
+            utf16_text = _decode_utf16_text(data)
+            if _printable_text(utf16_text):
+                if _looks_like_html(utf16_text):
+                    return FileType.HTML
+                return FileType.TEXT
+
             text_sample = data[:1024].decode('utf-8', errors='ignore')
-            if '<html' in text_sample.lower() or '<!doctype html' in text_sample.lower():
+            if _looks_like_html(text_sample):
                 return FileType.HTML
             # str.isprintable() rejects newlines, tabs, and a leading BOM.
             # Ordinary .txt files then look unknown and the download handler deletes them.
             if text_sample.startswith('\ufeff'):
                 text_sample = text_sample[1:]
-            if '\x00' not in text_sample:
-                collapsed = ''.join(text_sample.split())
-                if text_sample.strip() and collapsed.isprintable():
-                    return FileType.TEXT
+            if '\x00' not in text_sample and _printable_text(text_sample):
+                return FileType.TEXT
         except Exception:
             pass
 

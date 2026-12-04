@@ -397,6 +397,30 @@ def test_txt_extension_accepts_multiline_text():
     assert result.detected_type == FileType.TEXT
 
 
+def test_utf16_text_download_is_kept(tmp_path):
+    """Windows Notepad Unicode .txt is UTF-16. Those NULs must not delete it."""
+    data = (
+        "Notes from the archive.\nThis file was saved as Unicode.\n"
+    ).encode("utf-16")
+    assert len(data) >= 100
+    path = tmp_path / "notes.txt"
+    agent = make_agent(path, data)
+    result = AgentActionsMixin._execute_action(
+        agent, "download", {"url": "/notes.txt", "expected_type": "text"}
+    )
+    assert not result.get("skipped")
+    assert path.read_bytes() == data
+    agent._record_download.assert_called_once()
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_txt_extension_accepts_utf16_text(encoding):
+    data = ("Chapter outline for the downloaded paper.\n" * 4).encode(encoding)
+    result = ContentVerifier().verify_data(data, extension=".txt")
+    assert result.status == VerificationStatus.VALID
+    assert result.detected_type == FileType.TEXT
+
+
 def test_binary_payload_cannot_satisfy_requested_text():
     data = b"\x00\x01\x02binary payload\xff" * 40
     result = ContentVerifier().verify_data(data, expected_type=FileType.TEXT)
