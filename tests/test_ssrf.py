@@ -68,6 +68,38 @@ class TestNonPublicAddresses:
         with pytest.raises(ValueError, match="SSRF"):
             _is_ssrf_safe("http://0/secret")
 
+    def test_browser_ip_spellings_are_blocked_when_dns_fails(self, monkeypatch):
+        """A trailing dot makes getaddrinfo fail, but Chrome still dials the IP.
+
+        ``http://2130706433.:port/`` and ``http://169.254.169.254./`` were
+        allowed, then the browser fetched loopback or the metadata address.
+        """
+        def fail_dns(host, *args, **kwargs):
+            raise socket.gaierror(socket.EAI_NONAME, "not found")
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fail_dns)
+        blocked = (
+            "http://2130706433./secret",
+            "http://2130706433/secret",
+            "http://0177.0.0.1./secret",
+            "http://0x7f.0.0.1./secret",
+            "http://0x7f000001./secret",
+            "http://127.1./secret",
+            "http://127.0.0.1./secret",
+            "http://10.0.0.1./router",
+            "http://192.168.0.1./",
+            "http://169.254.169.254./latest/meta-data/",
+            "http://0.0.0.0./",
+        )
+        for url in blocked:
+            with pytest.raises(ValueError, match="SSRF"):
+                _is_ssrf_safe(url)
+
+        assert _is_ssrf_safe("http://8.8.8.8./") is True
+        assert _is_ssrf_safe("http://8.8.8.8/") is True
+        assert _is_ssrf_safe("http://134744072/") is True  # 8.8.8.8 in decimal
+        assert _is_ssrf_safe("https://nonexistent-host-12345.invalid/") is True
+
     def test_localhost_suffix_is_blocked_without_dns(self, monkeypatch):
         """``*.localhost`` is loopback even when getaddrinfo has no record.
 
