@@ -9,6 +9,10 @@ import logging
 import os
 from pathlib import Path
 
+# Both backends use this one guard. Import it from its home so a backend that
+# fails to load can never leave the guard missing or replaced.
+from blackreach.ssrf import _is_ssrf_safe
+
 logger = logging.getLogger(__name__)
 
 
@@ -80,16 +84,6 @@ def get_backend() -> str:
     """Return which backend is active: 'starsearch' or 'playwright'."""
     return _backend
 
-
-# Re-export helpers from whichever backend is active
-try:
-    if _backend == "starsearch":
-        from blackreach.extras.browser_starsearch import _is_ssrf_safe
-    else:
-        from blackreach.browser_playwright import _is_ssrf_safe
-except ImportError:
-    def _is_ssrf_safe(url: str) -> bool:
-        return True
 
 # _sanitize_filename is always from the Playwright backend (shared utility)
 from blackreach.browser_playwright import _sanitize_filename  # noqa: E402

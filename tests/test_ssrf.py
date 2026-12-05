@@ -98,7 +98,8 @@ class TestNonPublicAddresses:
         assert _is_ssrf_safe("http://8.8.8.8./") is True
         assert _is_ssrf_safe("http://8.8.8.8/") is True
         assert _is_ssrf_safe("http://134744072/") is True  # 8.8.8.8 in decimal
-        assert _is_ssrf_safe("https://nonexistent-host-12345.invalid/") is True
+        with pytest.raises(ValueError, match="SSRF blocked: cannot resolve"):
+            _is_ssrf_safe("https://nonexistent-host-12345.invalid/")
 
     def test_localhost_suffix_is_blocked_without_dns(self, monkeypatch):
         """``*.localhost`` is loopback even when getaddrinfo has no record.
@@ -119,10 +120,10 @@ class TestNonPublicAddresses:
                 _is_ssrf_safe(url)
 
     def test_localhost_substring_is_not_a_loopback_name(self, monkeypatch):
-        def fail_dns(host, *args, **kwargs):
-            raise socket.gaierror(socket.EAI_NONAME, "not found")
+        def public_dns(host, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))]
 
-        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fail_dns)
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", public_dns)
         assert _is_ssrf_safe("https://notlocalhost.example/") is True
         assert _is_ssrf_safe("https://foo.localhost.example.com/") is True
 
@@ -204,7 +205,7 @@ class TestNonPublicAddresses:
                 _is_ssrf_safe(url)
         assert _is_ssrf_safe(r"https://example.com/a\b") is True
 
-    def test_public_and_unresolvable_hosts_stay_allowed(self, monkeypatch):
+    def test_public_host_allowed_and_unresolvable_host_refused(self, monkeypatch):
         def fake_getaddrinfo(host, *args, **kwargs):
             if host == "example.com":
                 return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))]
@@ -212,7 +213,49 @@ class TestNonPublicAddresses:
 
         monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fake_getaddrinfo)
         assert _is_ssrf_safe("https://example.com/page") is True
-        assert _is_ssrf_safe("https://nonexistent-host-12345.invalid/") is True
+        # The guard cannot see where this name points, so it must not allow it.
+        # The connection does its own lookup, which may answer differently.
+        with pytest.raises(ValueError, match="SSRF blocked: cannot resolve"):
+            _is_ssrf_safe("https://nonexistent-host-12345.invalid/")
+
+    def test_temporary_dns_failure_is_refused(self, monkeypatch):
+        def failing_getaddrinfo(host, *args, **kwargs):
+            raise socket.gaierror(socket.EAI_AGAIN, "temporary failure")
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", failing_getaddrinfo)
+        with pytest.raises(ValueError, match="SSRF blocked: cannot resolve"):
+            _is_ssrf_safe("https://rebind.example/")
+
+    def test_empty_dns_answer_is_refused(self, monkeypatch):
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", lambda *a, **k: [])
+        with pytest.raises(ValueError, match="SSRF blocked: cannot resolve"):
+            _is_ssrf_safe("https://empty.example/")
+
+    def test_unparseable_resolved_address_is_refused(self, monkeypatch):
+        def odd_getaddrinfo(host, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("not-an-ip", 0))]
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", odd_getaddrinfo)
+        with pytest.raises(ValueError, match="SSRF blocked"):
+            _is_ssrf_safe("https://odd.example/")
+
+    def test_browser_reexport_never_falls_back_to_allow_all(self, monkeypatch):
+        """A failed backend import must not swap the guard for one that allows everything."""
+        import importlib
+
+        import blackreach.browser as browser_module
+        import blackreach.browser_playwright as playwright_backend
+
+        # Make `from blackreach.browser_playwright import _is_ssrf_safe` fail.
+        monkeypatch.delattr(playwright_backend, "_is_ssrf_safe")
+        monkeypatch.delenv("BLACKREACH_BROWSER_BACKEND", raising=False)
+        try:
+            reloaded = importlib.reload(browser_module)
+            with pytest.raises(ValueError, match="SSRF blocked"):
+                reloaded._is_ssrf_safe("http://127.0.0.1/admin")
+        finally:
+            monkeypatch.undo()
+            importlib.reload(browser_module)
 
     def test_percent_encoded_private_hosts_are_blocked(self):
         """A host urllib decodes into a private address must not pass.
