@@ -15,41 +15,53 @@ import json
 import logging
 import re
 import time
-from pathlib import Path
-from typing import Optional, Dict, Any
 from dataclasses import dataclass, field
-from urllib.parse import urlparse, urljoin
+from pathlib import Path
+from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
-from blackreach.browser import Hand
-from blackreach.detection import SiteDetector
-from blackreach.dom_walker import walk_dom, format_elements, format_text_summary, debug_html
-from blackreach.observer import Eyes
-from blackreach.llm import LLM, LLMConfig
-from blackreach.stealth import StealthConfig
-from blackreach.resilience import RetryConfig
-from blackreach.memory import SessionMemory, PersistentMemory
-from blackreach.logging import SessionLogger, redact_log_text
-from blackreach.exceptions import (
-    InvalidActionArgsError, UnknownActionError, SessionNotFoundError,
-    BrowserError, NavigationError, DownloadError, LLMError, NetworkError,
-)
-from blackreach.knowledge import reason_about_goal, get_working_url, get_all_urls_for_source, find_best_sources
 from blackreach.action_tracker import ActionTracker
-from blackreach.stuck_detector import StuckDetector, RecoveryStrategy, compute_content_hash
-from blackreach.error_recovery import ErrorRecovery
-from blackreach.source_manager import get_source_manager
-from blackreach.goal_engine import GoalDecomposition, get_goal_engine
-from blackreach.nav_context import NavigationContext, PageValue
-from blackreach.site_handlers import get_site_hints
-from blackreach.search_intel import SearchIntelligence, get_search_fallback_url, SearchEngine, DEFAULT_SEARCH_ENGINE
-from blackreach.content_verify import VerificationStatus, get_verifier
-from blackreach.timeout_manager import get_timeout_manager
-from blackreach.rate_limiter import get_rate_limiter
-
 from blackreach.adaptive_browser import BrowserMode, BrowserRouter, _require_web_url
-from blackreach.domain_skills import get_skill_manager
 from blackreach.agent_actions import AgentActionsMixin
 from blackreach.agent_format import AgentFormatMixin
+from blackreach.browser import Hand
+from blackreach.content_verify import get_verifier
+from blackreach.detection import SiteDetector
+from blackreach.dom_walker import format_elements, format_text_summary, walk_dom
+from blackreach.domain_skills import get_skill_manager
+from blackreach.error_recovery import ErrorRecovery
+from blackreach.exceptions import (
+    BrowserError,
+    LLMError,
+    NavigationError,
+    NetworkError,
+    SessionNotFoundError,
+)
+from blackreach.goal_engine import GoalDecomposition, get_goal_engine
+from blackreach.knowledge import (
+    find_best_sources,
+    get_all_urls_for_source,
+    get_working_url,
+    reason_about_goal,
+)
+from blackreach.llm import LLM, LLMConfig
+from blackreach.logging import SessionLogger, redact_log_text
+from blackreach.memory import PersistentMemory, SessionMemory
+from blackreach.nav_context import NavigationContext, PageValue
+from blackreach.observer import Eyes
+from blackreach.rate_limiter import get_rate_limiter
+from blackreach.resilience import RetryConfig
+from blackreach.search_intel import (
+    DEFAULT_SEARCH_ENGINE,
+    SearchEngine,
+    SearchIntelligence,
+    get_search_fallback_url,
+)
+from blackreach.site_handlers import get_site_hints
+from blackreach.source_manager import get_source_manager
+from blackreach.stealth import StealthConfig
+from blackreach.stuck_detector import RecoveryStrategy, StuckDetector, compute_content_hash
+from blackreach.timeout_manager import get_timeout_manager
 
 logger = logging.getLogger(__name__)
 
@@ -99,28 +111,64 @@ RE_FAST_DOWNLOAD = re.compile(r'(fast\s+download)', re.IGNORECASE)
 RE_SLOW_PARTNER = re.compile(r'(slow\s+partner\s+server)', re.IGNORECASE)
 RE_FAST_PARTNER = re.compile(r'(fast\s+partner\s+server)', re.IGNORECASE)
 
-# "not" inside "notes"/"another" is not a refusal to download. "no" must not
-# match "no." (number abbreviation) or "nothing" except as its own word.
-_GOAL_NEGATION = re.compile(r"\b(?:dont|never|not|nothing|without|cannot)\b|\bno(?=\s)")
+# Negation has to attach to the obtain verb. "not" inside "notes"/"another",
+# and a later contrast ("download the PDF, not the HTML"), are not refusals.
 _GOAL_OBTAIN = re.compile(r"\b(?:download|fetch|save)\b")
+_NEGATION_PREFIX = re.compile(
+    r"\b(?:dont|never|cannot|do\s+not|not|without|no)\s+(?:\w+\s+){0,2}$"
+)
+_NEGATED_ACTIVITY = re.compile(
+    r"\b(?:dont|never|cannot|do\s+not|not|without)\s+"
+    r"(?:download(?:ing)?|fetch(?:ing)?|sav(?:e|ing))\b"
+)
+_OBTAIN_NOTHING = re.compile(r"nothing\b(?!\s+(?:but|except)\b)|no\s+(?:files?|downloads?)\b")
 _GOAL_FILE_REQUEST = re.compile(r"\b(?:epubs?|pdfs?|wallpapers?|pictures?|photos?)\b")
 _GOAL_INFO_ONLY = re.compile(r"\bdownloaded\b|\bdownload counts?\b|\bmost downloaded\b")
 _GOAL_INFO_VERB = re.compile(r"\b(?:list|find|search|show)\b|\bget the\b")
+# "fetch the download count" asks for a metric. A ranking used as a modifier
+# ("download the most downloaded PDF") does not, so this stays narrow.
+_GOAL_STAT_REQUEST = re.compile(
+    r"\b(?:download|fetch|save|get|show|list|find)\b(?:\s+\w+){0,3}\s+download counts?\b"
+)
+_GOAL_STAT_PHRASE = re.compile(r"\b(?:most downloaded|downloaded|download counts?)\b")
+
+
+def _positive_obtain(text: str) -> bool:
+    """True when an obtain verb is a request rather than a refusal of one."""
+    for match in _GOAL_OBTAIN.finditer(text):
+        prefix = text[max(0, match.start() - 48):match.start()]
+        if _NEGATION_PREFIX.search(prefix):
+            continue
+        if _OBTAIN_NOTHING.match(text[match.end():].lstrip()):
+            continue
+        return True
+    return False
 
 
 def goal_needs_download(goal: str) -> bool:
     """Return whether finishing with zero files would miss the goal.
 
-    An explicit obtain verb still counts when the goal also says "find" or
-    "search". Queries about download statistics stay informational.
+    An explicit obtain verb still counts when the goal also says "find",
+    "search", or "most downloaded". Only a negation attached to that verb
+    ("don't download", "never save") cancels it, so "download the PDF, not
+    the HTML" still needs a file. Queries that only ask for a download count
+    stay informational.
     """
     text = goal.lower().replace("'", "")
-    if _GOAL_NEGATION.search(text):
-        return False
     if _GOAL_INFO_ONLY.search(text):
+        # Drop the ranking or metric, then see if a real save verb remains.
+        # "Download the most downloaded PDF" still needs a file. "What is
+        # the download count" and "fetch the download count" do not.
+        remaining = _GOAL_STAT_PHRASE.sub(" ", text)
+        if _positive_obtain(remaining) and not _GOAL_STAT_REQUEST.search(text):
+            return True
         return False
-    if _GOAL_OBTAIN.search(text):
+    if _positive_obtain(text):
         return True
+    # A refused obtain must not be revived by a file-type word inside it
+    # ("don't download the pdf"). "download nothing" is the same refusal.
+    if _NEGATED_ACTIVITY.search(text) or _GOAL_OBTAIN.search(text):
+        return False
     if _GOAL_INFO_VERB.search(text):
         return False
     return _GOAL_FILE_REQUEST.search(text) is not None
@@ -363,7 +411,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         try:
             self.hand.click(sel)
             self._skill_manager.record_success(domain, action_hint, {"selector": sel},
-                                               notes=f"element_id path")
+                                               notes="element_id path")
             return {"action": "click", "skill": action_hint, "selector": sel}
         except Exception as e:
             self._skill_manager.record_failure(domain, action_hint, str(e))
@@ -919,7 +967,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         url_match = RE_URL.search(goal)
         if url_match:
             url = url_match.group()
-            return (url, f"Using URL specified in goal", "")
+            return (url, "Using URL specified in goal", "")
 
         # Also check for bare domain names (e.g., "google.com", "example.org")
         domain_match = RE_DOMAIN.search(goal)
@@ -942,7 +990,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                     else:
                         log(f"   {engine.value.title()} blocked → using DuckDuckGo")
                         return ("https://lite.duckduckgo.com/lite/", f"{engine.value.title()} blocked, using DuckDuckGo", "")
-                return (url, f"Using domain specified in goal", "")
+                return (url, "Using domain specified in goal", "")
 
         if re.search(r"\b(?:summari[sz]e|summari[sz]ing|summary|summize|explain|overview)\b", goal, re.I):
             search_url, _ = get_search_fallback_url(goal)
@@ -953,7 +1001,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         search_query = self.search_intel.create_search(goal, content_type)
         self._current_search_session = self.search_intel.start_session(search_query)
 
-        log(f"\n🧠 REASONING:")
+        log("\n🧠 REASONING:")
         log(f"   Content type: {', '.join(result['content_types'])}")
         log(f"   Subject: \"{result['subject']}\"")
         log(f"   Optimized query: \"{search_query.query}\"")
@@ -1206,7 +1254,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 self._consecutive_challenges = 2  # Trigger failover logic
 
             elif strategy == RecoveryStrategy.SCROLL_AND_EXPLORE:
-                log(f"  [SCROLLING to find more content]")
+                log("  [SCROLLING to find more content]")
                 self.hand.scroll("down", 800)
                 time.sleep(1)
                 self.stuck_detector.record_recovery_attempt(strategy)
@@ -1214,7 +1262,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 html = self.hand.get_html()
 
             elif strategy == RecoveryStrategy.WAIT_AND_RETRY:
-                log(f"  [WAITING 3s then refreshing]")
+                log("  [WAITING 3s then refreshing]")
                 time.sleep(3)
                 self.hand.refresh()
                 time.sleep(2)
@@ -1224,7 +1272,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 title = self.hand.get_title()
 
             elif strategy == RecoveryStrategy.GIVE_UP:
-                log(f"  [GIVING UP on current approach - resetting to start]")
+                log("  [GIVING UP on current approach - resetting to start]")
                 self.stuck_detector.record_recovery_attempt(strategy)
                 self.stuck_detector.reset()
                 self._recent_urls = []
@@ -1237,7 +1285,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 title = self.hand.get_title()
 
             elif strategy == RecoveryStrategy.REFORMULATE_SEARCH:
-                log(f"  [REFORMULATING search - trying alternate query]")
+                log("  [REFORMULATING search - trying alternate query]")
                 self.stuck_detector.record_recovery_attempt(strategy)
                 # Inject a failure note that the LLM will see in context,
                 # prompting it to try different search terms or approach
@@ -1334,7 +1382,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                                 break
 
                             if not found_working:
-                                log(f"  [WARNING: All known sources blocked - continuing with current page]")
+                                log("  [WARNING: All known sources blocked - continuing with current page]")
 
             url = self.hand.get_url()
             title = self.hand.get_title()
@@ -1369,7 +1417,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         if is_download_goal:
             download_landing = self.detector.detect_download_landing(html, url)
             if download_landing.detected:
-                log(f"  [Download landing page detected - look for download button]")
+                log("  [Download landing page detected - look for download button]")
 
         # Walk the live DOM to get all interactive elements with numeric IDs
         # This replaces the old BeautifulSoup parsing with live browser DOM walking
@@ -1381,8 +1429,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         # If DOM walker found nothing, try render recovery then re-walk
         if not dom_result.get("elements"):
-            debug_info = debug_html(html)
-            log(f"  [No elements found - render recovery...]")
+            log("  [No elements found - render recovery...]")
 
             for attempt in range(2):
                 if attempt == 0:
@@ -1627,7 +1674,10 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             except (ValueError, TypeError):
                 pass
 
-        # Format 0: {"actions": [{...}, {...}]} - array of actions, take first one
+        # Format 0: {"actions": [{...}, {...}]} - array of actions, take first one.
+        # The wrapper often holds the answer ("result") beside the array.
+        # Replacing data with the first action must not discard that text.
+        envelope = data
         actions_array = data.get("actions")
         if isinstance(actions_array, list) and len(actions_array) > 0:
             first_action = actions_array[0]
@@ -1661,7 +1711,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
 
         # Format 3: {"done": true} or {"status": "done"}
         if not action:
-            if data.get("done") == True or data.get("status") == "done":
+            if data.get("done") is True or data.get("status") == "done":
                 action = "done"
                 args = {"reason": data.get("reason", "complete")}
 
@@ -1682,6 +1732,8 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
         # Click/type examples are flat, while navigate/download/done nest fields
         # under args. Models mix the two. Leaving url or result only at the top
         # level navigates nowhere and reports a successful run with an empty answer.
+        # An actions array has the same shape one level up: the answer stays on
+        # the wrapper, and the selected action often carries only a reason.
         if isinstance(args, dict):
             for field in (
                 "text",
@@ -1696,8 +1748,16 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                 "seconds",
                 "key",
             ):
-                if field in data and field not in args:
+                if field in args:
+                    continue
+                if field in data:
                     args[field] = data[field]
+                elif (
+                    envelope is not data
+                    and field in ("result", "reason")
+                    and field in envelope
+                ):
+                    args[field] = envelope[field]
 
         # Inject element_id into args for _execute_action
         if element_id is not None:
@@ -1774,10 +1834,17 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             reason = args.get("reason", thought or "Goal complete")
             download_count = len(self.session_memory.downloaded_files)
 
-            # Don't allow "done" if the goal still needs a file and we have 0.
-            # Word boundaries: "notes" and "find and download" must not slip through.
-            if goal_needs_download(goal) and download_count == 0:
-                log(f"  [BLOCKED: Goal needs downloads but have 0 - continuing search]")
+            # An explicit count is a quota: "download 3 files" must not finish at 1.
+            # Zero files still blocks a download goal. A year or a chapter range is
+            # not a quota, so one saved file can finish those.
+            needs_file = goal_needs_download(goal)
+            target = download_quota(goal) if needs_file else None
+            shortfall = needs_file and (
+                download_count < target if target is not None else download_count == 0
+            )
+            if shortfall:
+                have = f"{download_count}/{target}" if target is not None else "0"
+                log(f"  [BLOCKED: Goal needs downloads but have {have} - continuing search]")
                 self._record_failure(url, "premature_done", f"LLM tried to quit: {reason}")
                 # Return a non-done result to force loop to continue
                 return {"done": False, "blocked": True, "reason": "Premature done blocked"}
@@ -1812,7 +1879,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             ])
 
             if needs_download and download_count == 0:
-                log(f"  [NO ACTION PARSED - using knowledge base fallback]")
+                log("  [NO ACTION PARSED - using knowledge base fallback]")
                 result = reason_about_goal(goal)
                 if result.get("best_source"):
                     search_url = result["start_url"]
@@ -1918,7 +1985,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                 self._consecutive_challenges = 2
                 result = {"done": False, "error": error_msg, "recoverable": recoverable}
             elif recovery_result.new_context.get("use_alternative"):
-                log(f"  [RECOVERY: Trying alternative approach]")
+                log("  [RECOVERY: Trying alternative approach]")
                 alternatives = self.action_tracker.get_alternative_actions(action, target, domain)
                 if alternatives:
                     log(f"  [ALTERNATIVES: {', '.join(alternatives[:3])}]")
@@ -1976,7 +2043,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             self._repeated_failure_count = 0
 
         if self._consecutive_failures >= self._max_consecutive_failures:
-            log(f"  [TOO MANY FAILURES - trying different approach]")
+            log("  [TOO MANY FAILURES - trying different approach]")
             self._consecutive_failures = 0
 
         return result

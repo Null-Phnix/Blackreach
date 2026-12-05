@@ -8,18 +8,17 @@ Provides parallel browsing and download capabilities:
 - Progress aggregation and reporting
 """
 
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Any, Callable, Tuple
-from datetime import datetime
-from enum import Enum
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
 import time
-import queue
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from blackreach.multi_tab import SyncTabManager, TabStatus, TabPoolConfig, TabInfo
-from blackreach.download_queue import DownloadQueue, DownloadItem, DownloadPriority, DownloadStatus
+from blackreach.multi_tab import SyncTabManager, TabPoolConfig
 from blackreach.rate_limiter import RateLimiter, get_rate_limiter
+from blackreach.ssrf import _is_ssrf_safe, assert_download_url_safe
 from blackreach.timeout_manager import TimeoutManager, get_timeout_manager
 
 
@@ -199,9 +198,6 @@ class ParallelFetcher:
             if not can_request:
                 time.sleep(wait_time)
 
-            # Get timeout
-            timeout = self.timeout_manager.get_timeout("navigate", domain)
-
             # Get a tab
             tab = self.tab_manager.get_tab(task=f"fetch_{task.url}")
             task.tab_id = tab.tab_id
@@ -346,8 +342,8 @@ class ParallelDownloader:
 
     def _download_single(self, task: ParallelTask) -> bool:
         """Download a single file."""
-        from urllib.parse import urlparse
         from pathlib import Path
+        from urllib.parse import urlparse
 
         task.status = ParallelTaskStatus.RUNNING
         task.started_at = datetime.now()
@@ -358,6 +354,9 @@ class ParallelDownloader:
             can_request, wait_time = self.rate_limiter.can_request(domain)
             if not can_request:
                 time.sleep(wait_time)
+
+            # Refuse private and link-local targets before the browser connects.
+            _is_ssrf_safe(task.url)
 
             # Get a tab for download
             tab = self.tab_manager.get_tab(task=f"download_{task.url}")
@@ -372,6 +371,17 @@ class ParallelDownloader:
                 tab.page.goto(task.url)
 
             download = download_info.value
+            final_url = download.url if isinstance(getattr(download, "url", None), str) else ""
+            try:
+                assert_download_url_safe(final_url)
+            except ValueError:
+                delete = getattr(download, "delete", None)
+                if callable(delete):
+                    try:
+                        delete()
+                    except Exception:
+                        pass
+                raise
 
             # Save file
             download.save_as(str(download_path))
@@ -455,7 +465,7 @@ class ParallelSearcher:
                 self.tab_manager.release_tab(tab.tab_id)
                 return (source, results)
 
-            except Exception as e:  # Search task may raise any error type (browser, network, parse, etc.)
+            except Exception:  # Search task may raise any error type (browser, network, parse, etc.)
                 return (source, [])
 
         # P0-PERF: Use ThreadPoolExecutor for parallel search

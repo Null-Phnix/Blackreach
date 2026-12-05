@@ -9,33 +9,33 @@ INSTALL: Copy this file to blackreach/browser.py (or symlink).
 No other Blackreach files need modification.
 """
 from __future__ import annotations
+
 import hashlib
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
-import random
-import urllib.request
 import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
-from urllib.parse import urljoin, urlparse, unquote
+from urllib.parse import unquote, urljoin, urlparse
 
 from blackreach.ssrf import _is_ssrf_safe, urlopen_guarded
 
-
 try:
     from starsearch import StarSearch
-    from starsearch.session import StarSearchSession
     from starsearch.exceptions import (
-        StarSearchError,
         StarSearchElementNotFound,
+        StarSearchError,
         StarSearchTimeoutError,
     )
+    from starsearch.session import StarSearchSession
 except ModuleNotFoundError as exc:
     if exc.name != "starsearch" and not (exc.name or "").startswith("starsearch."):
         raise
@@ -48,7 +48,7 @@ except ModuleNotFoundError as exc:
     class StarSearchError(Exception):
         pass
 
-    class StarSearchElementNotFound(StarSearchError):
+    class StarSearchElementNotFound(StarSearchError):  # noqa: N818 - public name
         pass
 
     class StarSearchTimeoutError(StarSearchError):
@@ -433,10 +433,6 @@ class Hand:
             self._try_dismiss_popups()
         return {"action": "goto", "url": url}
 
-    def get_url(self) -> str:
-        self._ensure_session()
-        return self._session.evaluate("window.location.href") or ""
-
     def get_title(self, retries: int = 3) -> str:
         self._ensure_session()
         for attempt in range(retries):
@@ -654,11 +650,13 @@ class Hand:
 
             # Order matters: epub and gzip types contain "zip" (application/epub+zip,
             # application/gzip), so check them before the generic zip match.
+            # text/html is not given a suffix: that name makes a landing page
+            # look requested, and it deletes a PDF a server mislabeled as HTML.
             if not save_path.suffix:
                 content_type_lower = content_type.lower()
                 ext_map = (
                     ('epub', '.epub'), ('gzip', '.gz'), ('pdf', '.pdf'), ('zip', '.zip'),
-                    ('jpeg', '.jpg'), ('jpg', '.jpg'), ('png', '.png'), ('html', '.html'),
+                    ('jpeg', '.jpg'), ('jpg', '.jpg'), ('png', '.png'),
                 )
                 for key, ext in ext_map:
                     if key in content_type_lower:

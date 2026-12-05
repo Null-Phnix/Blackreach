@@ -5,13 +5,14 @@ Tests agent configuration, callbacks, and core logic.
 Note: Full integration tests require browser fixtures.
 """
 
-import pytest
-from urllib.parse import urlparse
 from pathlib import Path
-from unittest.mock import Mock, MagicMock, patch
-from dataclasses import asdict
-from blackreach.agent import Agent, AgentConfig, AgentCallbacks, download_quota
-from blackreach.exceptions import SessionNotFoundError, LLMError, BrowserError
+from unittest.mock import MagicMock, Mock, patch
+from urllib.parse import urlparse
+
+import pytest
+
+from blackreach.agent import Agent, AgentCallbacks, AgentConfig, download_quota
+from blackreach.exceptions import BrowserError, LLMError, SessionNotFoundError
 
 
 @pytest.mark.parametrize(
@@ -286,18 +287,6 @@ class TestActionAliases:
     def test_action_aliases_defined(self):
         """Action aliases are defined in execute method."""
         # These are the expected aliases
-        expected_aliases = {
-            "search": "type",
-            "go": "navigate",
-            "goto": "navigate",
-            "visit": "navigate",
-            "enter": "type",
-            "input": "type",
-            "link": "click",
-            "press_key": "press",
-            "finish": "done",
-            "complete": "done",
-        }
 
         # Verify these are documented (by checking that code contains them)
         agent = Agent()
@@ -521,8 +510,8 @@ class TestLoadPrompts:
 
     def test_load_prompts_fallback_when_missing(self):
         """_load_prompts uses fallback when react.txt missing."""
-        from unittest.mock import patch, MagicMock
         from pathlib import Path
+        from unittest.mock import patch
 
         # Create a mock that makes react file not exist
         original_exists = Path.exists
@@ -1228,7 +1217,7 @@ class TestRunBrowserFailureHandling:
         agent = Agent(agent_config=config)
 
         with patch.object(agent, 'ensure_browser', return_value=False):
-            result = agent.run("test goal", quiet=True)
+            agent.run("test goal", quiet=True)
 
         # Session should have been started
         assert agent.session_id is not None
@@ -1661,6 +1650,82 @@ class TestStepMethod:
         # Should NOT be done (blocked)
         assert result["done"] is False
         assert result.get("blocked") is True
+
+    def test_step_blocks_done_before_download_quota(self, tmp_path):
+        """An explicit file count must not succeed while files are still missing."""
+        config = AgentConfig(memory_db=tmp_path / "test.db")
+        agent = Agent(agent_config=config)
+        agent.session_memory.add_download("one.pdf", "https://example.com/one.pdf")
+
+        mock_hand = MagicMock()
+        mock_hand.get_url.return_value = "https://example.com"
+        mock_hand.get_title.return_value = "Test"
+        mock_hand.get_html.return_value = "<html><body>Test</body></html>"
+        mock_hand.is_healthy.return_value = True
+        agent.hand = mock_hand
+
+        llm_response = '{"thought": "Done", "action": "done", "args": {"reason": "got them", "result": "one file"}}'
+        goal = "download 3 files"
+
+        with patch.object(agent, 'check_browser_health', return_value=True):
+            with patch.object(agent.llm, 'generate', return_value=llm_response):
+                with patch.object(agent.detector, 'detect_challenge', return_value=MagicMock(detected=False)):
+                    with patch.object(agent.detector, 'detect_download_landing', return_value=MagicMock(detected=False)):
+                        result = agent._step(goal, 1, quiet=True)
+
+        assert result["done"] is False
+        assert result.get("blocked") is True
+        assert result.get("result") != "one file"
+
+    def test_step_allows_done_once_download_quota_is_met(self, tmp_path):
+        """Done is accepted once the explicit count is on disk."""
+        config = AgentConfig(memory_db=tmp_path / "test.db")
+        agent = Agent(agent_config=config)
+        for name in ("one.pdf", "two.pdf", "three.pdf"):
+            agent.session_memory.add_download(name, f"https://example.com/{name}")
+
+        mock_hand = MagicMock()
+        mock_hand.get_url.return_value = "https://example.com"
+        mock_hand.get_title.return_value = "Test"
+        mock_hand.get_html.return_value = "<html><body>Test</body></html>"
+        mock_hand.is_healthy.return_value = True
+        agent.hand = mock_hand
+
+        llm_response = '{"thought": "Done", "action": "done", "args": {"reason": "got them", "result": "three files"}}'
+
+        with patch.object(agent, 'check_browser_health', return_value=True):
+            with patch.object(agent.llm, 'generate', return_value=llm_response):
+                with patch.object(agent.detector, 'detect_challenge', return_value=MagicMock(detected=False)):
+                    with patch.object(agent.detector, 'detect_download_landing', return_value=MagicMock(detected=False)):
+                        result = agent._step("download 3 files", 1, quiet=True)
+
+        assert result["done"] is True
+        assert result.get("result") == "three files"
+
+    def test_step_allows_done_when_number_is_not_a_quota(self, tmp_path):
+        """A year in the goal is not a file count, so one saved file can finish."""
+        config = AgentConfig(memory_db=tmp_path / "test.db")
+        agent = Agent(agent_config=config)
+        agent.session_memory.add_download("report.pdf", "https://example.com/report.pdf")
+
+        mock_hand = MagicMock()
+        mock_hand.get_url.return_value = "https://example.com"
+        mock_hand.get_title.return_value = "Test"
+        mock_hand.get_html.return_value = "<html><body>Test</body></html>"
+        mock_hand.is_healthy.return_value = True
+        agent.hand = mock_hand
+
+        llm_response = '{"thought": "Done", "action": "done", "args": {"reason": "saved the report", "result": "2024 report"}}'
+        goal = "download the 2024 annual report"
+
+        with patch.object(agent, 'check_browser_health', return_value=True):
+            with patch.object(agent.llm, 'generate', return_value=llm_response):
+                with patch.object(agent.detector, 'detect_challenge', return_value=MagicMock(detected=False)):
+                    with patch.object(agent.detector, 'detect_download_landing', return_value=MagicMock(detected=False)):
+                        result = agent._step(goal, 1, quiet=True)
+
+        assert result["done"] is True
+        assert result.get("result") == "2024 report"
 
 
 # =============================================================================
@@ -2104,7 +2169,7 @@ class TestExecuteActionClick:
         agent = Agent(agent_config=config)
 
         mock_page = MagicMock()
-        mock_locator = MagicMock()
+        MagicMock()
         mock_page.get_by_text.return_value.first.click.return_value = None
         mock_hand = MagicMock()
         mock_hand.page = mock_page
@@ -2226,7 +2291,7 @@ class TestResumeExtended:
 
         with patch.object(agent.persistent_memory, 'load_session_state', return_value=mock_state):
             with patch.object(agent, 'ensure_browser', return_value=False):  # Browser fails
-                result = agent.resume(123, quiet=True)
+                agent.resume(123, quiet=True)
 
         # State should be restored
         assert agent.session_id == 123
@@ -2255,7 +2320,7 @@ class TestResumeExtended:
 
         with patch.object(agent.persistent_memory, 'load_session_state', return_value=mock_state):
             with patch.object(agent, 'ensure_browser', return_value=True):
-                with patch.object(agent, '_run_loop', return_value={"success": True, "paused": False}) as mock_run:
+                with patch.object(agent, '_run_loop', return_value={"success": True, "paused": False}):
                     agent.hand = mock_hand
                     agent.resume(123, quiet=True)
 
@@ -2876,14 +2941,6 @@ class TestAgentDomWalkerEmptyResults:
         agent = Agent(agent_config=config)
 
         # An empty result similar to what dom_walker._empty_result() produces
-        empty_result = {
-            "elements": [],
-            "text_summary": "",
-            "url": "https://example.com",
-            "title": "",
-            "total_elements": 0,
-            "visible_elements": 0,
-        }
         # Agent's _format_elements expects old observer format, so pass empty dict
         result = agent._format_elements({})
         assert result is not None
@@ -2892,7 +2949,7 @@ class TestAgentDomWalkerEmptyResults:
     def test_agent_handles_dom_result_with_error(self, tmp_path):
         """Agent handles dom_walker result that includes an error key."""
         config = AgentConfig(memory_db=tmp_path / "test.db")
-        agent = Agent(agent_config=config)
+        Agent(agent_config=config)
 
         error_result = {
             "elements": [],

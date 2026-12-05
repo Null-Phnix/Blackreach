@@ -5,16 +5,20 @@ Tests browser controller (Hand class) initialization and configuration.
 Note: Full browser integration tests require Playwright fixtures.
 """
 
-import pytest
 from pathlib import Path
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
+
+import pytest
 from playwright.sync_api import Error as PlaywrightError
+
 from blackreach.browser import (
-    Hand, _sanitize_filename, _is_ssrf_safe,
-    ProxyConfig, ProxyRotator, ProxyType
+    Hand,
+    ProxyConfig,
+    ProxyRotator,
+    ProxyType,
+    _is_ssrf_safe,
+    _sanitize_filename,
 )
-from blackreach.stealth import StealthConfig
-from blackreach.resilience import RetryConfig
 from blackreach.exceptions import (
     BrowserNotReadyError,
     ElementNotFoundError,
@@ -22,6 +26,8 @@ from blackreach.exceptions import (
     NavigationError,
     UnknownActionError,
 )
+from blackreach.resilience import RetryConfig
+from blackreach.stealth import StealthConfig
 
 
 class TestHandInit:
@@ -766,8 +772,8 @@ class TestHandWithMockedPage:
 
     def test_compute_hash_returns_string(self):
         """_compute_hash() returns a hash string."""
-        import tempfile
         import os
+        import tempfile
 
         hand = Hand(headless=True)
 
@@ -926,6 +932,46 @@ class TestSSRFProtection:
         """URLs without hostname raise error."""
         with pytest.raises(ValueError, match="no hostname"):
             _is_ssrf_safe("file:///etc/passwd")
+
+    def test_browser_download_does_not_save_private_targets(self, tmp_path, monkeypatch):
+        """A PDF download uses the browser, which used to skip the SSRF guard.
+
+        Direct loopback never opens the browser. A public URL whose download
+        lands on a metadata address is deleted instead of saved.
+        """
+        import socket
+
+        hand = Hand(headless=True, download_dir=tmp_path)
+        page = MagicMock()
+        hand._page = page
+
+        with pytest.raises(ValueError, match="SSRF"):
+            hand.download_file(url="http://127.0.0.1/secret.zip")
+        page.expect_download.assert_not_called()
+
+        download = MagicMock()
+        download.url = "http://169.254.169.254/latest/meta-data/"
+        download.suggested_filename = "meta.bin"
+        ctx = MagicMock()
+        ctx.__enter__.return_value = ctx
+        ctx.value = download
+        page.expect_download.return_value = ctx
+
+        def public_dns(host, *args, **kwargs):
+            if host == "example.com":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))]
+            # A literal address is not a DNS miss. Treating it as unresolvable
+            # would skip the guard.
+            if host == "169.254.169.254":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, 0))]
+            raise socket.gaierror("no such host")
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", public_dns)
+        with pytest.raises(ValueError, match="SSRF"):
+            hand.download_file(url="https://example.com/secret.zip")
+        download.save_as.assert_not_called()
+        download.delete.assert_called_once()
+        assert list(Path(tmp_path).iterdir()) == []
 
     def test_goto_and_download_reject_local_files_before_browser(self):
         """file:// must fail before the browser is started or the file is read."""
@@ -1494,7 +1540,7 @@ class TestProxyRotatorStickySession:
         ])
 
         # Get proxy for domain
-        p1 = rotator.get_next(domain="example.com")
+        rotator.get_next(domain="example.com")
 
         # Clear sessions
         rotator.clear_sticky_sessions()
@@ -2308,7 +2354,7 @@ class TestHandEnsureAwake:
 
         with patch.object(hand, 'wake') as mock_wake:
             with patch.object(hand, 'is_healthy', return_value=False):
-                result = hand.ensure_awake()
+                hand.ensure_awake()
 
         mock_wake.assert_called_once()
 
@@ -2335,7 +2381,7 @@ class TestHandRestart:
 
         with patch.object(hand, 'sleep') as mock_sleep:
             with patch.object(hand, 'wake') as mock_wake:
-                with patch.object(hand, 'goto') as mock_goto:
+                with patch.object(hand, 'goto'):
                     result = hand.restart()
 
         mock_sleep.assert_called_once()
@@ -2445,7 +2491,7 @@ class TestHandForceRender:
         hand._page.locator.return_value.count.return_value = 0
 
         with patch('time.sleep'):
-            result = hand.force_render()
+            hand.force_render()
 
         # Should have called evaluate for resize event
         assert hand._page.evaluate.called
@@ -2669,7 +2715,7 @@ class TestHandScreenshot:
         hand = Hand()
         hand._page = MagicMock()
 
-        result = hand.screenshot("full.png", full_page=True)
+        hand.screenshot("full.png", full_page=True)
 
         hand._page.screenshot.assert_called_once_with(path="full.png", full_page=True)
 
