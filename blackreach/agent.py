@@ -125,6 +125,12 @@ _OBTAIN_NOTHING = re.compile(r"nothing\b(?!\s+(?:but|except)\b)|no\s+(?:files?|d
 _GOAL_FILE_REQUEST = re.compile(r"\b(?:epubs?|pdfs?|wallpapers?|pictures?|photos?)\b")
 _GOAL_INFO_ONLY = re.compile(r"\bdownloaded\b|\bdownload counts?\b|\bmost downloaded\b")
 _GOAL_INFO_VERB = re.compile(r"\b(?:list|find|search|show)\b|\bget the\b")
+# "get the pdf" asks for a file. "get the summary" does not, and the file
+# word has to follow "get the". "get the author of the pdf" is a question.
+_GET_THE_FILE = re.compile(
+    r"\bget the(?:\s+\w+){0,4}\s+"
+    r"(?:epubs?|pdfs?|wallpapers?|pictures?|photos?|images?|files?)\b"
+)
 # "fetch the download count" asks for a metric. A ranking used as a modifier
 # ("download the most downloaded PDF") does not, so this stays narrow.
 _GOAL_STAT_REQUEST = re.compile(
@@ -145,22 +151,45 @@ def _positive_obtain(text: str) -> bool:
     return False
 
 
+def _get_the_requests_file(text: str) -> bool:
+    """True when ``get the ...`` names a file and that phrase is not refused.
+
+    The file word has to be the object. ``get the pdf of the paper`` asks for
+    the file. ``get the author of the pdf`` asks about it, so a preposition
+    before the type does not count.
+    """
+    match = _GET_THE_FILE.search(text)
+    if not match:
+        return False
+    prefix = text[max(0, match.start() - 48):match.start()]
+    if _NEGATION_PREFIX.search(prefix):
+        return False
+    phrase = match.group(0)
+    kind_at = phrase.rfind(" ")
+    if re.search(r"\b(?:of|about|for|from)\b", phrase[:kind_at]):
+        return False
+    return True
+
+
 def goal_needs_download(goal: str) -> bool:
     """Return whether finishing with zero files would miss the goal.
 
     An explicit obtain verb still counts when the goal also says "find",
-    "search", or "most downloaded". Only a negation attached to that verb
-    ("don't download", "never save") cancels it, so "download the PDF, not
-    the HTML" still needs a file. Queries that only ask for a download count
-    stay informational.
+    "search", or "most downloaded". "Get the PDF" and "get the wallpaper"
+    name a file even without download/fetch/save. Only a negation attached
+    to the request ("don't download", "don't get the pdf") cancels it, so
+    "download the PDF, not the HTML" still needs a file. Queries that only
+    ask for a download count stay informational.
     """
     text = goal.lower().replace("'", "")
     if _GOAL_INFO_ONLY.search(text):
         # Drop the ranking or metric, then see if a real save verb remains.
-        # "Download the most downloaded PDF" still needs a file. "What is
-        # the download count" and "fetch the download count" do not.
+        # "Download the most downloaded PDF" and "Get the most downloaded
+        # PDF" still need a file. "What is the download count" and
+        # "fetch the download count" do not.
         remaining = _GOAL_STAT_PHRASE.sub(" ", text)
-        if _positive_obtain(remaining) and not _GOAL_STAT_REQUEST.search(text):
+        wants_file = _positive_obtain(remaining) or _get_the_requests_file(remaining)
+        if wants_file and not _GOAL_STAT_REQUEST.search(text):
             return True
         return False
     if _positive_obtain(text):
@@ -169,6 +198,10 @@ def goal_needs_download(goal: str) -> bool:
     # ("don't download the pdf"). "download nothing" is the same refusal.
     if _NEGATED_ACTIVITY.search(text) or _GOAL_OBTAIN.search(text):
         return False
+    # "get the" is informational for "get the summary", but "get the pdf"
+    # is a file request. The info-verb check would otherwise swallow it.
+    if _get_the_requests_file(text):
+        return True
     if _GOAL_INFO_VERB.search(text):
         return False
     return _GOAL_FILE_REQUEST.search(text) is not None
@@ -1853,10 +1886,11 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                     self._logger.act(step_num, "done", {"reason": reason}, success=True)
                 return {"done": True, "reason": reason, "result": args.get("result", "")}
 
-        # Auto-completion check for download goals
+        # Auto-completion check for download goals. The same predicate as the
+        # done-handler: a substring such as "file" inside "profile" is not a
+        # request to save a file, and must not end the run.
         download_count = len(self.session_memory.downloaded_files)
-        goal_lower = goal.lower()
-        if download_count > 0 and any(word in goal_lower for word in ['download', 'wallpaper', 'image', 'file', 'picture', 'photo']):
+        if download_count > 0 and goal_needs_download(goal):
             # Only an explicit count is a quota. The first integer in the goal
             # is often a chapter, volume, or year.
             target = download_quota(goal)
