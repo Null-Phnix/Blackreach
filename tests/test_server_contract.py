@@ -397,3 +397,64 @@ async def test_unreadable_key_file_fails_closed_without_leaking_path(monkeypatch
     assert response.status_code == 503
     assert response.json() == {"detail": "API key unavailable"}
     assert "secret-dir" not in response.text
+
+
+# ─── A token the comparison cannot handle is a wrong token ──────────────────
+
+
+@pytest.fixture
+def load_gateway(monkeypatch, tmp_path):
+    """Import the Flask gateway fresh with a key, on a private job store.
+
+    Teardown reloads it keyless, even when the test failed, so the key never
+    leaks into the next gateway test.
+    """
+    import importlib
+
+    import mcp_server.blackreach_http_server as gateway
+
+    def load(api_key):
+        monkeypatch.setenv("BLACKREACH_JOB_STATE_FILE", str(tmp_path / "jobs.json"))
+        monkeypatch.delenv("BLACKREACH_API_KEY_FILE", raising=False)
+        monkeypatch.setenv("BLACKREACH_API_KEY", api_key)
+        return importlib.reload(gateway)
+
+    yield load
+    monkeypatch.delenv("BLACKREACH_API_KEY", raising=False)
+    monkeypatch.setenv("BLACKREACH_JOB_STATE_FILE", str(tmp_path / "teardown-jobs.json"))
+    importlib.reload(gateway)
+
+
+@pytest.mark.asyncio
+async def test_rest_api_answers_non_ascii_token_with_401(monkeypatch):
+    """hmac.compare_digest raises TypeError on non-ASCII text; that must not become a 500."""
+    search = MagicMock(return_value=SearchResult(
+        query="test", results=[], source="huginn-starsearch", total_found=0
+    ))
+    monkeypatch.setenv("BLACKREACH_API_KEY", "rest-secret")
+    monkeypatch.delenv("BLACKREACH_API_KEY_FILE", raising=False)
+    monkeypatch.setattr("blackreach.server.search", search)
+    app = create_app()
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/v1/search", json={"query": "test"},
+            headers={"Authorization": "Bearer é-not-the-key".encode("utf-8")},
+        )
+
+    assert response.status_code == 401
+    search.assert_not_called()
+
+
+def test_gateway_answers_non_ascii_token_with_401(load_gateway):
+    gateway = load_gateway("gateway-secret")
+    client = gateway.app.test_client()
+
+    response = client.get("/jobs", headers={"Authorization": "Bearer é-not-the-key"})
+
+    assert response.status_code == 401
+    assert client.get(
+        "/jobs", headers={"Authorization": "Bearer gateway-secret"}
+    ).status_code == 200

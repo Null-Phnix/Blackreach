@@ -903,11 +903,22 @@ class TestSanitizeFilename:
         assert len(result) > 0
 
 
+def _resolve_to_public_ip(monkeypatch):
+    """Answer every lookup with one public address, so the test needs no DNS."""
+    import socket
+
+    def fake_getaddrinfo(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))]
+
+    monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fake_getaddrinfo)
+
+
 class TestSSRFProtection:
     """Tests for _is_ssrf_safe security function."""
 
-    def test_public_urls_allowed(self):
+    def test_public_urls_allowed(self, monkeypatch):
         """Public URLs are allowed."""
+        _resolve_to_public_ip(monkeypatch)
         assert _is_ssrf_safe("https://www.google.com") is True
         assert _is_ssrf_safe("https://example.com/page") is True
         assert _is_ssrf_safe("http://public-api.example.com") is True
@@ -1011,29 +1022,35 @@ class TestSSRFProtection:
 
     def test_private_ip_class_a_blocked(self):
         """Class A private IPs (10.x.x.x) are blocked if they resolve."""
-        # Note: These tests may pass if DNS doesn't resolve
-        # The function blocks IPs it can resolve to private ranges
-        # For hosts that don't resolve, it returns True (handled at request time)
-        # We test the localhost case which we know will resolve
+        # Hosts that resolve to private ranges, and hosts that do not resolve,
+        # are both refused. tests/test_ssrf.py covers each case with a fake lookup.
         pass  # Covered by localhost tests
 
-    def test_with_authentication_in_url(self):
+    def test_with_authentication_in_url(self, monkeypatch):
         """URLs with authentication info are handled."""
+        _resolve_to_public_ip(monkeypatch)
         # Public URLs with auth should still be allowed
         assert _is_ssrf_safe("https://user:pass@example.com/api") is True
 
-    def test_unresolvable_hostname_allowed(self):
-        """Unresolvable hostnames are allowed (will fail at request time)."""
-        # This tests the DNS resolution failure case
-        result = _is_ssrf_safe("https://nonexistent-host-12345.invalid/")
-        assert result is True  # Allowed through - will fail at request time
+    def test_unresolvable_hostname_refused(self, monkeypatch):
+        """A host the guard cannot resolve is refused, not passed to the request."""
+        import socket
 
-    def test_url_with_path_and_query(self):
+        def no_such_host(host, *args, **kwargs):
+            raise socket.gaierror(socket.EAI_NONAME, "not found")
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", no_such_host)
+        with pytest.raises(ValueError, match="SSRF blocked: cannot resolve"):
+            _is_ssrf_safe("https://nonexistent-host-12345.invalid/")
+
+    def test_url_with_path_and_query(self, monkeypatch):
         """URLs with paths and query strings work correctly."""
+        _resolve_to_public_ip(monkeypatch)
         assert _is_ssrf_safe("https://api.example.com/v1/data?key=value") is True
 
-    def test_https_urls_allowed(self):
+    def test_https_urls_allowed(self, monkeypatch):
         """HTTPS URLs are handled same as HTTP."""
+        _resolve_to_public_ip(monkeypatch)
         assert _is_ssrf_safe("https://secure.example.com/") is True
 
 
@@ -1122,9 +1139,8 @@ class TestSSRFProtectionAdvanced:
     def test_metadata_service_urls(self):
         """Cloud metadata service URLs should be blocked."""
         # AWS metadata service
-        # This would need to resolve to 169.254.169.254 to be blocked
-        # If it doesn't resolve, the function allows it (will fail at request time)
-        # We can't easily test this without DNS resolution mocking
+        # Blocked when it resolves to 169.254.169.254, and refused when it does
+        # not resolve. tests/test_ssrf.py covers both with a fake lookup.
         pass
 
     def test_internal_kubernetes_urls(self):
@@ -1155,15 +1171,16 @@ class TestSSRFProtectionAdvanced:
         with pytest.raises(ValueError):
             _is_ssrf_safe("")
 
-    def test_url_with_fragment(self):
+    def test_url_with_fragment(self, monkeypatch):
         """URLs with fragments work correctly."""
+        _resolve_to_public_ip(monkeypatch)
         assert _is_ssrf_safe("https://example.com/page#section") is True
 
-    def test_url_with_unicode_hostname(self):
-        """URLs with unicode/IDN hostnames work."""
-        # IDN domains should work if they resolve to public IPs
+    def test_url_with_unicode_hostname(self, monkeypatch):
+        """URLs with unicode/IDN hostnames work when they resolve to public IPs."""
+        _resolve_to_public_ip(monkeypatch)
         result = _is_ssrf_safe("https://münchen.example.com/")
-        assert result is True  # Either resolves to public IP or doesn't resolve
+        assert result is True
 
 
 # ============================================================================

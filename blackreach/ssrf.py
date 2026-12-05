@@ -135,10 +135,11 @@ def _is_ssrf_safe(url: str) -> bool:
         url: URL to validate
 
     Returns:
-        True if URL is safe to fetch, False if it targets private/internal networks
+        True when every address the host resolves to is public. It never returns False.
 
     Raises:
-        ValueError: If URL is invalid or targets internal network
+        ValueError: If the URL is invalid, targets an internal network, or its host
+            cannot be resolved. A guard that cannot see the target refuses it.
     """
     # Chromium treats "\" as "/" in http(s) URLs. Python does not, so
     # ``http://127.0.0.1\@example.com/`` and
@@ -177,17 +178,21 @@ def _is_ssrf_safe(url: str) -> bool:
         try:
             # Look up the name the browser will use, not the dotted spelling.
             addr_info = socket.getaddrinfo(normalized, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        except socket.gaierror:
-            # Can't resolve — allow; the request itself will fail.
-            # Names the browser treats as loopback are rejected above.
-            return True
+        except socket.gaierror as exc:
+            # Refuse: the connection does its own lookup, which may answer
+            # differently (a rebinding nameserver can fail this one on purpose).
+            raise ValueError(f"SSRF blocked: cannot resolve {hostname}: {exc}") from exc
+        if not addr_info:
+            raise ValueError(f"SSRF blocked: cannot resolve {hostname}: no addresses")
 
         for _family, _, _, _, sockaddr in addr_info:
             ip_str = sockaddr[0]
             try:
                 ip = ipaddress.ip_address(ip_str)
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise ValueError(
+                    f"SSRF blocked: {hostname} resolved to an address the guard cannot read: {ip_str}"
+                ) from exc
             if _ip_is_blocked(ip):
                 raise ValueError(f"SSRF blocked: {hostname} resolves to non-public IP {ip}")
 
