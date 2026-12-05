@@ -102,6 +102,27 @@ class TestStepRecordsOnFailure:
         )
         assert result.get("done") is True
 
+    def test_get_the_pdf_does_not_finish_with_zero_files(self, agent):
+        """A model that says done before saving 'Get the PDF' must be blocked."""
+        agent.llm.generate = MagicMock(
+            return_value='{"thought":"the abstract is enough","action":"done","args":{"reason":"done"}}'
+        )
+        result = agent._step("Get the PDF", step_num=1, quiet=True)
+        assert result["done"] is False
+        assert result.get("blocked") is True
+
+    def test_profile_goal_does_not_auto_complete_after_one_file(self, agent):
+        """'file' inside 'profile' is not a download quota."""
+        agent.session_memory.add_download("paper.pdf", "https://example.com/paper.pdf")
+        agent.llm.generate = MagicMock(
+            return_value='{"thought":"list the papers","action":"navigate","url":"https://example.com/papers"}'
+        )
+        agent._execute_action = MagicMock(return_value={"action": "navigate"})
+        goal = "Open the author's profile and list their papers"
+        result = agent._step(goal, step_num=2, quiet=True)
+        assert result.get("done") is not True
+        agent._execute_action.assert_called_once()
+
 
 class TestDownloadUrlDoesNotAbortRun:
     """A failed download whose URL merely contains 'resources' or '401' must not end the run."""
@@ -291,6 +312,18 @@ class TestGoalNegationNotDownload:
         assert goal_needs_download("there is no download button") is False
         assert goal_needs_download("download nothing") is False
         assert goal_needs_download("download no files") is False
+
+    def test_get_the_file_still_requires_a_file(self):
+        """'Get the PDF' is a save request. 'get the' alone is not one."""
+        assert goal_needs_download("Get the PDF") is True
+        assert goal_needs_download("get the pdf about journalistic methods") is True
+        assert goal_needs_download("Get the wallpaper") is True
+        assert goal_needs_download("get the most downloaded PDF") is True
+        assert goal_needs_download("get the image") is True
+        assert goal_needs_download("get the summary of the article") is False
+        assert goal_needs_download("get the author of the pdf") is False
+        assert goal_needs_download("don't get the pdf") is False
+        assert goal_needs_download("get the download count") is False
 
 
 class TestRunLoopErrorDisplay:
