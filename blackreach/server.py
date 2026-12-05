@@ -132,6 +132,18 @@ def _is_loopback_host_header(host_header: str) -> bool:
     return bool(hostname) and _is_loopback_host(hostname)
 
 
+def _bearer_matches(authorization: str, api_key: str) -> bool:
+    """True only for ``Bearer <api_key>``, compared in constant time.
+
+    The values are compared as UTF-8 bytes: ``hmac.compare_digest`` raises
+    TypeError on non-ASCII text, which would turn a wrong token into a 500.
+    """
+    scheme, _, candidate = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not candidate or not api_key:
+        return False
+    return hmac.compare_digest(candidate.encode("utf-8"), api_key.encode("utf-8"))
+
+
 def ensure_network_bind_requires_api_key(host: str) -> None:
     """Refuse to expose the agent API on a routable address without a token."""
     if _is_loopback_host(host):
@@ -173,13 +185,7 @@ def create_app() -> FastAPI:
                     status_code=421,
                 )
             return await call_next(request)
-        authorization = request.headers.get("authorization", "")
-        scheme, _, candidate = authorization.partition(" ")
-        if (
-            scheme.lower() != "bearer"
-            or not candidate
-            or not hmac.compare_digest(candidate, api_key)
-        ):
+        if not _bearer_matches(request.headers.get("authorization", ""), api_key):
             return JSONResponse({"detail": "unauthorized"}, status_code=401)
         return await call_next(request)
 

@@ -19,7 +19,6 @@ Why async jobs?
   Claude Code MCP tool calls time out after ~30 seconds.
   Blackreach can take 2-5 minutes. The MCP tool submits the job and polls for completion.
 """
-import hmac
 import json
 import logging
 import os
@@ -34,7 +33,11 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory
 
 from blackreach.api import ApiConfig, BlackreachAPI, safe_browse_error
-from blackreach.server import _is_loopback_host_header, ensure_network_bind_requires_api_key
+from blackreach.server import (
+    _bearer_matches,
+    _is_loopback_host_header,
+    ensure_network_bind_requires_api_key,
+)
 
 app = Flask(__name__)
 logger = logging.getLogger(__name__)
@@ -76,9 +79,7 @@ def authenticate_request():
                 "code": "host_not_allowed",
             }), 421
         return None
-    authorization = request.headers.get("Authorization", "")
-    scheme, _, candidate = authorization.partition(" ")
-    if scheme.lower() != "bearer" or not candidate or not hmac.compare_digest(candidate, _API_KEY):
+    if not _bearer_matches(request.headers.get("Authorization", ""), _API_KEY):
         return jsonify({"error": "unauthorized", "code": "unauthorized"}), 401
     return None
 
