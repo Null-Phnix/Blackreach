@@ -100,6 +100,12 @@ RE_DOWNLOAD_COUNT = re.compile(
     r"|copies|items?)\b",
     re.IGNORECASE,
 )
+# "download 2024 files" is a count. "download the 2024 paper" is a year.
+_PLURAL_COUNT_NOUN = re.compile(
+    r"files|pdfs|epubs|mobis|images|photos|pictures|wallpapers|papers|books|"
+    r"ebooks|documents|chapters|volumes|copies|items",
+    re.IGNORECASE,
+)
 RE_QUOTED_TEXT = re.compile(r"['\"]([^'\"]+)['\"]")
 RE_ARXIV_ID = re.compile(r'arxiv\.org/(?:abs|pdf)/(\d+\.\d+)')
 RE_CLICK_PATTERN = re.compile(
@@ -174,15 +180,35 @@ def goal_needs_download(goal: str) -> bool:
     return _GOAL_FILE_REQUEST.search(text) is not None
 
 
+def _year_labels_document(goal: str, match: re.Match, number: int) -> bool:
+    """True when a four-digit year names the document instead of counting files.
+
+    ``download the 2024 paper`` and ``save 2024 pdf`` hit the count pattern
+    because the year sits where a quantity would. ``download 2024 files`` stays
+    a count: the obtain verb is followed by the number and a plural file noun.
+    """
+    if number < 1000 or number > 2099:
+        return False
+    if match.group(2):
+        return True
+    tail = goal[match.end() :].lstrip()
+    noun = tail.split(None, 1)[0] if tail else ""
+    noun = noun.strip(".,;:)]}\"'")
+    return _PLURAL_COUNT_NOUN.fullmatch(noun) is None
+
+
 def download_quota(goal: str) -> Optional[int]:
     """How many saved files allow a download goal to auto-complete.
 
     Returns None when the goal contains numbers that are not a file count.
-    "Download chapters 1-10" must not succeed after a single file.
+    A four-digit year that names the document ("download the 2024 paper",
+    "save 2024 pdf") is not a count. "download 2024 files" still is.
     """
-    match = RE_DOWNLOAD_COUNT.search(goal)
-    if match:
-        return int(next(group for group in match.groups() if group))
+    for match in RE_DOWNLOAD_COUNT.finditer(goal):
+        number = int(next(group for group in match.groups() if group))
+        if _year_labels_document(goal, match, number):
+            continue
+        return number
     if RE_NUMBER.search(goal):
         return None
     return 1
