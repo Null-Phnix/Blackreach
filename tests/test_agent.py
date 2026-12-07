@@ -1727,6 +1727,60 @@ class TestStepMethod:
         assert result["done"] is True
         assert result.get("result") == "2024 report"
 
+    def test_step_allows_done_when_number_is_a_paper_id(self, tmp_path):
+        """An arXiv id or DOI is not a quota of that many files.
+
+        "download 2301.12345" used to require 2301 saves, so the run refused
+        to finish after the PDF was already on disk. A DOI's leading "10"
+        did the same for ten files.
+        """
+        config = AgentConfig(memory_db=tmp_path / "test.db")
+        agent = Agent(agent_config=config)
+        agent.session_memory.add_download("paper.pdf", "https://arxiv.org/pdf/2301.12345")
+
+        mock_hand = MagicMock()
+        mock_hand.get_url.return_value = "https://arxiv.org/pdf/2301.12345"
+        mock_hand.get_title.return_value = "Paper"
+        mock_hand.get_html.return_value = "<html><body>Test</body></html>"
+        mock_hand.is_healthy.return_value = True
+        agent.hand = mock_hand
+
+        llm_response = '{"thought": "Done", "action": "done", "args": {"reason": "saved the paper", "result": "2301.12345"}}'
+        goal = "download 2301.12345"
+
+        with patch.object(agent, 'check_browser_health', return_value=True):
+            with patch.object(agent.llm, 'generate', return_value=llm_response):
+                with patch.object(agent.detector, 'detect_challenge', return_value=MagicMock(detected=False)):
+                    with patch.object(agent.detector, 'detect_download_landing', return_value=MagicMock(detected=False)):
+                        result = agent._step(goal, 1, quiet=True)
+
+        assert result["done"] is True
+        assert result.get("result") == "2301.12345"
+
+    def test_step_still_blocks_paper_id_goal_with_no_file(self, tmp_path):
+        """The id is not a count, but the goal still needs the paper."""
+        config = AgentConfig(memory_db=tmp_path / "test.db")
+        agent = Agent(agent_config=config)
+
+        mock_hand = MagicMock()
+        mock_hand.get_url.return_value = "https://arxiv.org/abs/2301.12345"
+        mock_hand.get_title.return_value = "Paper"
+        mock_hand.get_html.return_value = "<html><body>Test</body></html>"
+        mock_hand.is_healthy.return_value = True
+        agent.hand = mock_hand
+
+        llm_response = '{"thought": "Done", "action": "done", "args": {"reason": "no pdf here", "result": "missing"}}'
+        goal = "download 10.1038/nature14539"
+
+        with patch.object(agent, 'check_browser_health', return_value=True):
+            with patch.object(agent.llm, 'generate', return_value=llm_response):
+                with patch.object(agent.detector, 'detect_challenge', return_value=MagicMock(detected=False)):
+                    with patch.object(agent.detector, 'detect_download_landing', return_value=MagicMock(detected=False)):
+                        result = agent._step(goal, 1, quiet=True)
+
+        assert result["done"] is False
+        assert result.get("blocked") is True
+
 
 # =============================================================================
 # Tests for _execute_action()
@@ -2669,6 +2723,14 @@ class TestAutoCompletion:
         ("Download chapters 1-10 of the manual", None),
         ("Download volumes 1 to 5", None),
         ("download the 2024 annual report", None),
+        ("download 2301.12345", None),
+        ("download 2601.14378", None),
+        ("fetch 1706.03762", None),
+        ("save 0701.00001", None),
+        ("grab 2401.00001v1", None),
+        ("download 10.1038/nature14539", None),
+        ("download 2301.14378 and download 3 files", 3),
+        ("download 3 files and 2301.14378", 3),
     ],
 )
 def test_download_quota_ignores_identifiers_and_ranges(goal, expected):
