@@ -93,9 +93,11 @@ RE_CODE_BLOCK = re.compile(r'```\s*')
 RE_NUMBER = re.compile(r'\b(\d+)\b')
 # A quota is a number tied to the request ("download 5", "5 files").
 # Other numbers are identifiers or ranges, not a file count.
+# A dotted id ("2301.14378", "10.1038/...") is not a count. The word
+# boundary would otherwise stop at the dot and treat the head as a quota.
 RE_DOWNLOAD_COUNT = re.compile(
-    r"\b(?:download|fetch|save|get|grab|need|want)\s+(\d+)\b"
-    r"|\b(\d+)\s+(?:files?|pdfs?|epubs?|mobis?|images?|photos?|pictures?"
+    r"\b(?:download|fetch|save|get|grab|need|want)\s+(\d+)\b(?!\.\d)"
+    r"|(?<!\d\.)\b(\d+)\s+(?:files?|pdfs?|epubs?|mobis?|images?|photos?|pictures?"
     r"|wallpapers?|papers?|books?|ebooks?|documents?|chapters?|volumes?"
     r"|copies|items?)\b",
     re.IGNORECASE,
@@ -178,7 +180,9 @@ def download_quota(goal: str) -> Optional[int]:
     """How many saved files allow a download goal to auto-complete.
 
     Returns None when the goal contains numbers that are not a file count.
-    "Download chapters 1-10" must not succeed after a single file.
+    "Download chapters 1-10" must not succeed after a single file. A dotted
+    paper id ("download 2301.14378", "download 10.1038/nature14539") is not
+    a count either: the id's leading digits used to demand that many saves.
     """
     match = RE_DOWNLOAD_COUNT.search(goal)
     if match:
