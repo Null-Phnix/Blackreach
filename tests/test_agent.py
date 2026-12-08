@@ -1702,6 +1702,34 @@ class TestStepMethod:
         assert result["done"] is True
         assert result.get("result") == "three files"
 
+    def test_step_blocks_done_when_thousands_separator_is_a_count(self, tmp_path):
+        """A comma in 1,000 is not a second number, so done cannot succeed at zero files."""
+        config = AgentConfig(memory_db=tmp_path / "test.db")
+        agent = Agent(agent_config=config)
+
+        mock_hand = MagicMock()
+        mock_hand.get_url.return_value = "https://example.com"
+        mock_hand.get_title.return_value = "Test"
+        mock_hand.get_html.return_value = "<html><body>Test</body></html>"
+        mock_hand.is_healthy.return_value = True
+        agent.hand = mock_hand
+
+        llm_response = (
+            '{"thought": "Done", "action": "done",'
+            ' "args": {"reason": "listed them", "result": "none saved"}}'
+        )
+        goal = "Download the top 1,000 PDFs"
+
+        with patch.object(agent, 'check_browser_health', return_value=True):
+            with patch.object(agent.llm, 'generate', return_value=llm_response):
+                with patch.object(agent.detector, 'detect_challenge', return_value=MagicMock(detected=False)):
+                    with patch.object(agent.detector, 'detect_download_landing', return_value=MagicMock(detected=False)):
+                        result = agent._step(goal, 1, quiet=True)
+
+        assert result["done"] is False
+        assert result.get("blocked") is True
+        assert result.get("result") != "none saved"
+
     def test_step_allows_done_when_number_is_not_a_quota(self, tmp_path):
         """A year in the goal is not a file count, so one saved file can finish."""
         config = AgentConfig(memory_db=tmp_path / "test.db")
@@ -2659,6 +2687,46 @@ class TestAutoCompletion:
         assert result.get("done") is not True
         execute.assert_called_once()
 
+    def test_step_does_not_auto_complete_thousands_count_after_one_file(self, tmp_path):
+        """One saved file does not satisfy a count written with a thousands separator."""
+        config = AgentConfig(memory_db=tmp_path / "test.db")
+        agent = Agent(agent_config=config)
+        goal = "download 1,000 files"
+        agent._current_goal = goal
+        agent.session_memory.add_download("one.pdf", "https://example.com/one.pdf")
+
+        mock_hand = MagicMock()
+        mock_hand.get_url.return_value = "https://example.com"
+        mock_hand.get_title.return_value = "Test"
+        mock_hand.get_html.return_value = "<html><body>Test</body></html>"
+        mock_hand.is_healthy.return_value = True
+        agent.hand = mock_hand
+
+        llm_response = (
+            '{"thought": "open the next file", "action": "navigate",'
+            ' "args": {"url": "https://example.com/next"}}'
+        )
+        debug_html_mock = {
+            "has_meaningful_content": True,
+            "empty_root": False,
+            "html_length": 100,
+            "text_length": 50,
+            "raw_links": 5,
+            "raw_inputs": 2,
+        }
+
+        with patch.object(agent, 'check_browser_health', return_value=True):
+            with patch.object(agent.llm, 'generate', return_value=llm_response):
+                with patch.object(agent.eyes, 'debug_html', return_value=debug_html_mock):
+                    with patch.object(agent.eyes, 'see', return_value={"links": []}):
+                        with patch.object(agent.detector, 'detect_challenge', return_value=MagicMock(detected=False)):
+                            with patch.object(agent.detector, 'detect_download_landing', return_value=MagicMock(detected=False)):
+                                with patch.object(agent, '_execute_action', return_value={"action": "navigate"}) as execute:
+                                    result = agent._step(goal, 1, quiet=True)
+
+        assert result.get("done") is not True
+        execute.assert_called_once()
+
 
 @pytest.mark.parametrize(
     ("goal", "expected"),
@@ -2669,6 +2737,13 @@ class TestAutoCompletion:
         ("Download chapters 1-10 of the manual", None),
         ("Download volumes 1 to 5", None),
         ("download the 2024 annual report", None),
+        ("Download the top 1,000 PDFs", 1000),
+        ("download 1,000 files", 1000),
+        ("fetch the 1,000 pdfs", 1000),
+        ("please download 2,500 documents", 2500),
+        ("download 1,000,000 papers", 1000000),
+        ("download 0 files", 0),
+        ("download chapters 1, 2, and 3", None),
     ],
 )
 def test_download_quota_ignores_identifiers_and_ranges(goal, expected):

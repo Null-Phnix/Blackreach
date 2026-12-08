@@ -100,6 +100,8 @@ RE_DOWNLOAD_COUNT = re.compile(
     r"|copies|items?)\b",
     re.IGNORECASE,
 )
+# "1,000" is one number. A comma with a space ("1, 2, and 3") is a list.
+_THOUSANDS_SEPARATOR = re.compile(r"\d{1,3}(?:,\d{3})+")
 RE_QUOTED_TEXT = re.compile(r"['\"]([^'\"]+)['\"]")
 RE_ARXIV_ID = re.compile(r'arxiv\.org/(?:abs|pdf)/(\d+\.\d+)')
 RE_CLICK_PATTERN = re.compile(
@@ -174,13 +176,25 @@ def goal_needs_download(goal: str) -> bool:
     return _GOAL_FILE_REQUEST.search(text) is not None
 
 
+def _normalize_count_text(text: str) -> str:
+    """Join thousands separators so a grouped number is one count.
+
+    ``1,000`` and ``1,000,000`` stay a single integer. ``1, 2`` keeps the
+    comma because a space means a list, not a separator.
+    """
+    return _THOUSANDS_SEPARATOR.sub(lambda match: match.group(0).replace(",", ""), text)
+
+
 def download_quota(goal: str) -> Optional[int]:
     """How many saved files allow a download goal to auto-complete.
 
     Returns None when the goal contains numbers that are not a file count.
     "Download chapters 1-10" must not succeed after a single file.
+    A comma inside a number ("1,000 files") is part of that count. Reading
+    only the digits after the comma turns the quota into 0, and a goal such
+    as "download the top 1,000 PDFs" then finishes with nothing saved.
     """
-    match = RE_DOWNLOAD_COUNT.search(goal)
+    match = RE_DOWNLOAD_COUNT.search(_normalize_count_text(goal))
     if match:
         return int(next(group for group in match.groups() if group))
     if RE_NUMBER.search(goal):
