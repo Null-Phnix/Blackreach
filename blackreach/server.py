@@ -132,6 +132,29 @@ def _is_loopback_host_header(host_header: str) -> bool:
     return bool(hostname) and _is_loopback_host(hostname)
 
 
+def _browser_request_is_cross_site(origin: str, sec_fetch_site: str) -> bool:
+    """True when this request comes from a page on another site.
+
+    Keyless loopback auth checks Host. A browser can request
+    ``http://127.0.0.1`` directly, so that header is loopback, and a
+    ``text/plain`` or form POST is sent with no CORS preflight. Those
+    requests still carry Origin and Sec-Fetch-Site. curl and the MCP client
+    send neither. A loopback Origin is a page already served by this machine.
+    """
+    value = (origin or "").strip()
+    if value:
+        if value.lower() == "null":
+            return True
+        try:
+            parts = urlsplit(value)
+        except ValueError:
+            return True
+        if parts.scheme not in ("http", "https") or not _is_loopback_host(parts.hostname or ""):
+            return True
+        return False
+    return (sec_fetch_site or "").strip().lower() == "cross-site"
+
+
 def _bearer_matches(authorization: str, api_key: str) -> bool:
     """True only for ``Bearer <api_key>``, compared in constant time.
 
@@ -179,10 +202,21 @@ def create_app() -> FastAPI:
             # loopback. A web page can still reach 127.0.0.1 by pointing its
             # own domain there (DNS rebinding); its requests then carry that
             # domain in Host, so only loopback Host names are accepted.
+            # A page can also request 127.0.0.1 directly. Host is then
+            # loopback, and a text/plain or form POST needs no preflight, so
+            # a cross-site Origin is rejected as well.
             if not _is_loopback_host_header(request.headers.get("host", "")):
                 return JSONResponse(
                     {"detail": "Host not allowed without BLACKREACH_API_KEY"},
                     status_code=421,
+                )
+            if _browser_request_is_cross_site(
+                request.headers.get("origin", ""),
+                request.headers.get("sec-fetch-site", ""),
+            ):
+                return JSONResponse(
+                    {"detail": "Cross-site request not allowed without BLACKREACH_API_KEY"},
+                    status_code=403,
                 )
             return await call_next(request)
         if not _bearer_matches(request.headers.get("authorization", ""), api_key):
