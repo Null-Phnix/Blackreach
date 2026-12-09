@@ -259,6 +259,71 @@ def test_async_gateway_keyless_rejects_foreign_host(monkeypatch, tmp_path):
     assert gateway._jobs == {}
 
 
+def test_async_gateway_keyless_rejects_cross_site_browser(monkeypatch, tmp_path):
+    """A page that posts straight at 127.0.0.1 must not start a job.
+
+    Host is loopback, so the DNS-rebinding check allows it. text/plain and
+    form posts are CORS-simple requests: the browser sends them with no
+    preflight, and get_json(force=True) accepts the body. The form route
+    would otherwise open the metadata address.
+    """
+    import importlib
+
+    monkeypatch.setenv("BLACKREACH_JOB_STATE_FILE", str(tmp_path / "jobs.json"))
+    monkeypatch.delenv("BLACKREACH_API_KEY", raising=False)
+    monkeypatch.delenv("BLACKREACH_API_KEY_FILE", raising=False)
+
+    import mcp_server.blackreach_http_server as gateway
+    gateway = importlib.reload(gateway)
+    monkeypatch.setattr(gateway, "_start_worker", lambda: None)
+    client = gateway.app.test_client()
+    cross_site = {
+        "Host": "127.0.0.1:7434",
+        "Origin": "https://evil.example",
+        "Sec-Fetch-Site": "cross-site",
+    }
+
+    browse = client.post(
+        "/browse",
+        data='{"goal":"read http://169.254.169.254/latest/meta-data"}',
+        content_type="text/plain",
+        headers=cross_site,
+    )
+    form = client.post(
+        "/scrape-jobs?site=169.254.169.254/latest/meta-data",
+        data="",
+        content_type="application/x-www-form-urlencoded",
+        headers=cross_site,
+    )
+    listed = client.get("/jobs", headers={
+        "Host": "127.0.0.1:7434",
+        "Sec-Fetch-Site": "cross-site",
+        "Sec-Fetch-Dest": "image",
+    })
+
+    assert browse.status_code == 403
+    assert browse.json["code"] == "cross_site_not_allowed"
+    assert form.status_code == 403
+    assert form.json["code"] == "cross_site_not_allowed"
+    assert listed.status_code == 403
+    assert gateway._jobs == {}
+
+    local = client.post(
+        "/browse",
+        json={"goal": "summarize the public page"},
+        headers={"Host": "127.0.0.1:7434", "Origin": "http://127.0.0.1:3000"},
+    )
+    curl = client.post(
+        "/browse",
+        data='{"goal":"summarize the public page"}',
+        content_type="text/plain",
+        headers={"Host": "127.0.0.1:7434"},
+    )
+    assert local.status_code == 202
+    assert curl.status_code == 202
+    assert len(gateway._jobs) == 2
+
+
 def test_async_gateway_keyed_host_is_not_restricted(monkeypatch, tmp_path):
     """A bearer token is the check once a key is configured, including a LAN Host."""
     import importlib
@@ -276,9 +341,21 @@ def test_async_gateway_keyed_host_is_not_restricted(monkeypatch, tmp_path):
         "/jobs",
         headers={"Host": "blackreach.lan:7434", "Authorization": "Bearer gateway-secret"},
     )
+    # A configured key is the check. A browser client that sends the bearer
+    # is not rejected for its Origin.
+    allowed_browser = client.get(
+        "/jobs",
+        headers={
+            "Host": "blackreach.lan:7434",
+            "Authorization": "Bearer gateway-secret",
+            "Origin": "https://dashboard.example",
+            "Sec-Fetch-Site": "cross-site",
+        },
+    )
 
     assert denied.status_code == 401
     assert allowed.status_code == 200
+    assert allowed_browser.status_code == 200
 
     monkeypatch.delenv("BLACKREACH_API_KEY", raising=False)
     importlib.reload(gateway)
@@ -359,6 +436,35 @@ async def test_keyless_api_rejects_foreign_host_header(monkeypatch):
     assert allowed == [200, 200, 200, 200]
     assert search.call_count == 4
     assert health.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_keyless_api_rejects_cross_site_browser(monkeypatch):
+    """A browser Origin is not a local client, even when Host is loopback."""
+    search = MagicMock(return_value=SearchResult(
+        query="test", results=[], source="huginn-starsearch", total_found=0
+    ))
+    monkeypatch.delenv("BLACKREACH_API_KEY", raising=False)
+    monkeypatch.delenv("BLACKREACH_API_KEY_FILE", raising=False)
+    monkeypatch.setattr("blackreach.server.search", search)
+    app = create_app()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://127.0.0.1:7433"
+    ) as client:
+        blocked = await client.post(
+            "/v1/search",
+            json={"query": "test"},
+            headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+        )
+        local = await client.post(
+            "/v1/search",
+            json={"query": "test"},
+            headers={"Origin": "http://localhost:3000", "Sec-Fetch-Site": "cross-site"},
+        )
+
+    assert blocked.status_code == 403
+    assert local.status_code == 200
+    search.assert_called_once_with("test", max_results=10)
 
 
 @pytest.mark.asyncio
