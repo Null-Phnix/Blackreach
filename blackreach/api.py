@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from blackreach.llm import LLMConfig
+    from blackreach.run_requirements import RunRequirements
 
 
 def safe_browse_error(exc: Exception) -> str:
@@ -212,7 +213,9 @@ class BlackreachAPI:
         self,
         goal: str,
         start_url: Optional[str] = None,
-        on_progress: Optional[Callable[[int, int, str], None]] = None
+        on_progress: Optional[Callable[[int, int, str], None]] = None,
+        *,
+        requirements: Optional["RunRequirements | dict"] = None,
     ) -> BrowseResult:
         """
         Browse the web to accomplish a goal.
@@ -221,12 +224,24 @@ class BlackreachAPI:
             goal: Natural language description of what to do
             start_url: Optional starting URL
             on_progress: Optional callback (step, max_steps, status)
+            requirements: Immutable completion criteria or their JSON representation
 
         Returns:
             BrowseResult with outcome
         """
+        from blackreach.run_requirements import RunRequirements
+
+        options = {}
+        if requirements is not None:
+            try:
+                if not isinstance(requirements, RunRequirements):
+                    requirements = RunRequirements.from_dict(requirements)
+                requirements.resolve(goal)
+            except ValueError as exc:
+                return self._failure("invalid_request", str(exc), goal)
+            options["requirements"] = requirements
         return self._execute(
-            lambda agent: agent.run(goal, quiet=not self.config.verbose, start_url=start_url),
+            lambda agent: agent.run(goal, quiet=not self.config.verbose, start_url=start_url, **options),
             goal=goal, on_progress=on_progress,
         )
 
@@ -316,6 +331,8 @@ class BlackreachAPI:
                 "runtime": result.get("runtime") or runtime_info(),
                 "checkpoint_id": result.get("checkpoint_id") if outcome["resumable"] else None,
                 "sources": result.get("sources", []),
+                "requirements": result.get("requirements"),
+                "completion_plan": result.get("completion_plan"),
             },
             **outcome,
         )

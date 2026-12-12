@@ -34,7 +34,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional, Set
 
-from blackreach.goal_requirements import requested_clauses, requirements_for
+from blackreach.goal_requirements import GoalRequirements, requested_clauses, requirements_for
 from blackreach.knowledge import extract_subject, find_best_sources
 
 # P0-PERF: Pre-compiled regex patterns for goal parsing
@@ -284,15 +284,15 @@ class GoalEngine:
         """Minimum files required by the same rule used at completion."""
         return requirements_for(goal).minimum_files
 
-    def decompose(self, goal: str) -> GoalDecomposition:
+    def decompose(self, goal: str, *, requirements: Optional[GoalRequirements] = None) -> GoalDecomposition:
         """
         Decompose a goal into subtasks.
 
         Returns a GoalDecomposition with all subtasks and tracking.
         """
         goal_id = self._generate_id(goal)
-        goal_type = self.detect_goal_type(goal)
-        quantity = self.extract_quantity(goal)
+        quantity = (requirements or requirements_for(goal)).minimum_files
+        goal_type = GoalType.DOWNLOAD if quantity else self.detect_goal_type(goal)
         subject = extract_subject(goal)
 
         # Generate subtasks based on goal type

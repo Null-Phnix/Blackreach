@@ -679,7 +679,10 @@ class PersistentMemory:
         session_memory: "SessionMemory",
         start_url: str = "",
         max_steps: int = 50,
-        status: str = "paused"
+        status: str = "paused",
+        *,
+        requirements: Optional[Dict[str, Any]] = None,
+        completion_plan: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         Save session state and return a fresh revision ID for this checkpoint.
@@ -698,7 +701,13 @@ class PersistentMemory:
         # Keep the revision in the same SQLite row as the progress it names.
         # It identifies an exact save, not a permission to read or resume it.
         checkpoint_id = uuid.uuid4().hex
-        memory_json = json.dumps({**session_memory.checkpoint_dict(), "checkpoint_id": checkpoint_id})
+        payload = {**session_memory.checkpoint_dict(), "checkpoint_id": checkpoint_id}
+        if completion_plan is not None:
+            payload["completion_plan"] = completion_plan
+            payload["requirements"] = requirements
+        elif requirements is not None:
+            raise ValueError("Cannot save run requirements without the resolved plan")
+        memory_json = json.dumps(payload)
 
         cursor.execute("""
             INSERT OR REPLACE INTO session_state
@@ -728,6 +737,11 @@ class PersistentMemory:
             return None
 
         memory_data = json.loads(row["memory_json"]) if row["memory_json"] else {}
+        if not isinstance(memory_data, dict):
+            raise ValueError("Invalid session checkpoint")
+        if "completion_plan" in memory_data or "requirements" in memory_data:
+            if "requirements" not in memory_data or not isinstance(memory_data.get("completion_plan"), dict):
+                raise ValueError("Incomplete checkpoint requirements")
         # Project old snapshots through the same boundary before any history
         # reaches a resumed model. A read alone never rewrites the saved row.
         memory = SessionMemory.from_dict(memory_data)
@@ -756,6 +770,8 @@ class PersistentMemory:
             "status": row["status"],
             "session_memory": memory,
             "checkpoint_id": memory_data.get("checkpoint_id"),
+            "requirements": memory_data.get("requirements"),
+            "completion_plan": memory_data.get("completion_plan"),
             "start_url": row["start_url"],
             "max_steps": row["max_steps"],
             "saved_at": row["saved_at"],

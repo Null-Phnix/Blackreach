@@ -40,7 +40,6 @@ from blackreach.exceptions import (
 from blackreach.goal_engine import GoalDecomposition, get_goal_engine
 from blackreach.goal_requirements import download_quota as download_quota
 from blackreach.goal_requirements import goal_needs_download as goal_needs_download
-from blackreach.goal_requirements import requirements_for
 from blackreach.knowledge import (
     find_best_sources,
     get_all_urls_for_source,
@@ -55,6 +54,7 @@ from blackreach.observer import Eyes
 from blackreach.rate_limiter import get_rate_limiter
 from blackreach.research_sources import ObservedSources
 from blackreach.resilience import RetryConfig
+from blackreach.run_requirements import CompletionPlan, RunRequirements
 from blackreach.runtime_info import runtime_info
 from blackreach.search_intel import (
     DEFAULT_SEARCH_ENGINE,
@@ -160,6 +160,9 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         self.persistent_memory = PersistentMemory(self.config.memory_db)  # SQLite - survives forever
         self.session_id: Optional[int] = None  # Track current session in DB
         self._checkpoint_id: Optional[str] = None
+        self._run_requirements: Optional[RunRequirements] = None
+        self._completion_plan: Optional[CompletionPlan] = None
+        self._artifact_requirement = None
 
         # Browser, observer, and detector (reuse instances for performance)
         self.hand: Optional[Hand] = None
@@ -422,8 +425,10 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         verified = {}
         seen = set()
         for name in memory.downloaded_files:
-            digest = memory.download_hashes.get(name)
-            if digest and digest not in seen and matches_download(self.config.download_dir, name, digest):
+            digest = memory.download_hashes.get(name, "").lower()
+            if digest and digest not in seen and matches_download(
+                self.config.download_dir, name, digest, getattr(self, "_artifact_requirement", None)
+            ):
                 verified[name] = digest
                 seen.add(digest)
         removed = len(memory.downloaded_files) - len(verified)
@@ -612,6 +617,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
     def _reset_transient_state(self) -> None:
         """Keep a previous goal's failures and observations out of a new run."""
         self._page_cache = {"url": None, "html": None, "parsed": None, "elements": None}
+        self._run_requirements = self._completion_plan = self._artifact_requirement = None
         self._recent_urls, self._action_history = [], []
         self._page_evidence = {}
         self._sources = ObservedSources()
@@ -669,7 +675,9 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             session_memory=self.session_memory,
             start_url=self.config.start_url,
             max_steps=self.config.max_steps,
-            status=status
+            status=status,
+            requirements=self._run_requirements.to_dict() if getattr(self, "_run_requirements", None) else None,
+            completion_plan=self._completion_plan.to_dict() if getattr(self, "_completion_plan", None) else None,
         )
         return True
 
@@ -688,34 +696,47 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         Returns:
             Dict with results
         """
-        try:
-            state = self.persistent_memory.load_session_state(session_id)
-        except Exception as exc:
+        self._run_requirements = self._completion_plan = self._artifact_requirement = None
+        self._checkpoint_id = None
+
+        def reject(reason: str, error: str) -> Dict[str, Any]:
+            # Never consume, overwrite or reveal progress from a rejected checkpoint.
             self.session_id = session_id
             self._current_step, self._current_goal = 0, ""
             self.session_memory = SessionMemory()
             self._logger = SessionLogger(session_id, "")
-            return self._finish_run("", "error", "state_load_failed", str(exc), preserve_checkpoint=True)
+            return self._finish_run("", "error", reason, error, preserve_checkpoint=True)
+
+        try:
+            state = self.persistent_memory.load_session_state(session_id)
+        except Exception as exc:
+            return reject("state_load_failed", str(exc))
         if not state:
             raise SessionNotFoundError(str(session_id))
-
         if expected_checkpoint_id is not None and (
             not isinstance(expected_checkpoint_id, str) or not expected_checkpoint_id
             or expected_checkpoint_id != state.get("checkpoint_id")
         ):
-            # A stale request must not consume, overwrite or reveal newer work.
-            self.session_id = session_id
-            self._current_step, self._current_goal = 0, ""
-            self.session_memory = SessionMemory()
-            self._logger = SessionLogger(session_id, "")
-            return self._finish_run(
-                "", "error", "stale_checkpoint",
-                "The saved checkpoint has changed. Use the latest run result.",
-                preserve_checkpoint=True,
-            )
+            return reject("stale_checkpoint", "The saved checkpoint has changed. Use the latest run result.")
 
-        # Restore state
+        try:
+            raw = state.get("requirements")
+            requested = RunRequirements.from_dict(raw) if raw is not None else None
+            saved = state.get("completion_plan")
+            if saved is None:
+                # Legacy checkpoints predate caller-specified rules.
+                if requested is not None:
+                    raise ValueError("Missing checkpoint requirements")
+                plan = RunRequirements().resolve(state["goal"])
+            else:
+                plan = CompletionPlan.from_dict(saved, requested or RunRequirements())
+        except (TypeError, ValueError, KeyError):
+            return reject("state_load_failed", "The checkpoint has inconsistent completion requirements.")
+
         self._reset_transient_state()
+        self._run_requirements = requested
+        self._completion_plan = plan
+        self._artifact_requirement = plan.artifact
         self._checkpoint_id = state.get("checkpoint_id")
         self.session_id = state["session_id"]
         self._current_goal = state["goal"]
@@ -773,13 +794,18 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         # Continue running from saved step
         return self._run_loop(self._current_goal, start_step=self._current_step + 1, quiet=quiet)
 
-    def run(self, goal: str, quiet: bool = False, start_url: Optional[str] = None) -> Dict[str, Any]:
+    def run(
+        self, goal: str, quiet: bool = False, start_url: Optional[str] = None, *,
+        requirements: Optional[RunRequirements] = None,
+    ) -> Dict[str, Any]:
         """
         Run the agent to accomplish a goal.
 
         Args:
             goal: Natural language description of what to accomplish
             quiet: If True, suppress print statements (use callbacks instead)
+            start_url: Optional caller-selected first page
+            requirements: Extra completion checks retained across resume
 
         Returns:
             Dict with results: files downloaded, pages visited, etc.
@@ -806,6 +832,15 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         log(f"{'='*60}\n")
 
         try:
+            if requirements is not None and not isinstance(requirements, RunRequirements):
+                raise ValueError("requirements must be a RunRequirements object")
+            self._completion_plan = (requirements or RunRequirements()).resolve(goal)
+            self._run_requirements = requirements
+            self._artifact_requirement = self._completion_plan.artifact
+        except ValueError as exc:
+            return self._finish_run(goal, "error", "invalid_request", str(exc))
+
+        try:
             stats = self.persistent_memory.get_stats()
             if stats["total_sessions"] > 0:
                 log(f"Memory: {stats['total_downloads']} downloads, "
@@ -815,7 +850,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             log(f"Session #{self.session_id} started\n")
             self._logger = SessionLogger(self.session_id, goal)
 
-            self._current_decomposition = self.goal_engine.decompose(goal)
+            self._current_decomposition = self.goal_engine.decompose(goal, requirements=self._completion_plan.goal)
             if self._current_decomposition.subtasks:
                 log(f"Goal decomposed into {len(self._current_decomposition.subtasks)} subtasks:")
                 for i, st in enumerate(self._current_decomposition.subtasks[:5], 1):
@@ -1048,6 +1083,8 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             "checkpoint_id": getattr(self, "_checkpoint_id", None) if resumable else None,
             "result": result_text,
             "sources": sources or [],
+            "requirements": self._run_requirements.to_dict() if getattr(self, "_run_requirements", None) else None,
+            "completion_plan": self._completion_plan.describe() if getattr(self, "_completion_plan", None) else None,
             "downloads": self.session_memory.downloaded_files,
             "download_hashes": self.session_memory.download_hashes,
             "runtime": _RUNTIME.copy(),
@@ -1431,7 +1468,9 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             title = dom_result.get("title", title)
         # Only the DOM's own URL and raw readable text can establish provenance.
         # A formatted placeholder or the original requested URL is not enough.
-        requirements = requirements_for(goal)
+        # Direct decision tests may not start a run. A real run always has a frozen plan.
+        plan = self._completion_plan or RunRequirements().resolve(goal)
+        requirements = plan.goal
         readable = dom_result.get("text_summary")
         if isinstance(readable, str) and readable.strip():
             self._remember_page_evidence(url, title, text_summary)
@@ -1457,7 +1496,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         )
 
         # Build extra context
-        extra_context = ""
+        extra_context = plan.prompt_hint()
         if requirements.minimum_sources:
             extra_context += self._sources.instruction(requirements.minimum_sources, current_source)
         previous_pages = [item for source, item in self._page_evidence.items() if source != url]
