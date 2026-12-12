@@ -8,6 +8,7 @@ import pytest
 from blackreach.adaptive_browser import BrowserMode, RoutePlan
 from blackreach.agent import Agent, AgentConfig
 from blackreach.bulk_fetcher import FetchResult
+from blackreach.exceptions import ElementNotFoundError
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -132,7 +133,7 @@ class TestTrySkillClick:
 
     def test_records_failure_on_click_error(self, agent):
         agent._skill_manager.get_selector.return_value = 'input[name="q"]'
-        agent.hand.click.side_effect = Exception("element not found")
+        agent.hand.click.side_effect = ElementNotFoundError("input")
         result = agent._try_skill_click('example.com', 'search')
         assert result is None
         agent._skill_manager.record_failure.assert_called_once()
@@ -168,12 +169,11 @@ class TestRecordSkill:
 
 class TestClickWiring:
 
-    def test_skill_tried_before_element_id(self, agent):
-        """Skill-0 should run before element ID discovery."""
+    def test_skill_is_available_for_an_implicit_target(self, agent):
         agent._skill_manager.get_selector.return_value = 'nav button'
 
         result = agent._execute_action('click', {
-            '_element_id': 3, 'selector': '', 'text': '', '_thought': ''
+            'text': 'Open'
         })
         assert result['selector'] == 'nav button'
         agent._skill_manager.record_success.assert_called()
@@ -222,12 +222,36 @@ class TestClickWiring:
 
 class TestSkillIntegration:
 
-    def test_try_skill_click_called_before_element_id(self, agent):
+    def test_current_element_wins_over_saved_selector(self, agent):
         agent._skill_manager.get_selector.return_value = 'nav button'
-        result = agent._execute_action('click', {
-            '_element_id': 3, 'selector': '', 'text': '', '_thought': ''
-        })
-        assert result['selector'] == 'nav button'
+        locator = agent.hand.page.locator.return_value
+        locator.count.return_value = 1
+        result = agent._execute_action('click', {'_element_id': 3})
+        assert result['element'] == 3
+        locator.first.click.assert_called_once()
+        agent.hand.click.assert_not_called()
+
+    @pytest.mark.parametrize('action', ['type', 'click'])
+    @pytest.mark.parametrize('matches', [0, 2])
+    def test_unresolved_id_does_not_act_on_another_control(self, agent, action, matches):
+        locator = agent.hand.page.locator.return_value
+        locator.count.return_value = matches
+        with pytest.raises(ElementNotFoundError):
+            agent._execute_action(action, {'_element_id': 4, 'text': 'sample', 'selector': 'input'})
+        locator.first.click.assert_not_called()
+        locator.first.fill.assert_not_called()
+        agent.hand.click.assert_not_called()
+        agent.hand.type.assert_not_called()
+        agent.hand.page.get_by_text.assert_not_called()
+        agent.hand.page.keyboard.press.assert_not_called()
+
+    def test_ambiguous_skill_error_cannot_trigger_a_second_click(self, agent):
+        agent._skill_manager.get_selector.return_value = 'nav button'
+        agent.hand.click.side_effect = TimeoutError('missing acknowledgement')
+        with pytest.raises(TimeoutError):
+            agent._execute_action('click', {'text': 'Open'})
+        agent.hand.page.get_by_text.assert_not_called()
+        agent.hand.click.assert_called_once()
 
     def test_record_skill_called_on_success(self, agent):
         agent._skill_manager.get_selector.return_value = None

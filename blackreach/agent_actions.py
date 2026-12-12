@@ -19,9 +19,11 @@ from blackreach.content_verify import (
     matches_download,
     verification_byte_limit,
 )
+from blackreach.decisions import normalize_action
 from blackreach.exceptions import (
     BrowserError,
     DownloadError,
+    ElementNotFoundError,
     InvalidActionArgsError,
     NetworkError,
     UnknownActionError,
@@ -34,17 +36,11 @@ from blackreach.search_intel import (  # noqa: F401 - SearchEngine kept importab
 )
 
 STEP_PAUSE_SECONDS = 0.5
-MIN_FULL_IMAGE_SIZE = 200000
-MIN_EBOOK_SIZE = 50000
 
 logger = logging.getLogger(__name__)
 
-RE_URL = re.compile(r'https?://\S+')
 RE_QUOTED_TEXT = re.compile(r"['\"]([^'\"]+)['\"]")
 
-# Minimal image-size thresholds
-MIN_FULL_IMAGE_SIZE = 200000
-MIN_EBOOK_SIZE = 50000
 
 
 def _download_requirement(agent, args: dict, url: str) -> ArtifactRequirement:
@@ -137,119 +133,67 @@ def _accept_download(
 class AgentActionsMixin:
     """Mixin providing _execute_action and per-action handlers."""
 
+    def _observed_target(self, element_id: int):
+        """Only act on a unique element from the current observation."""
+        selector = f'[data-br-id="{element_id}"]'
+        locator = self.hand.page.locator(selector)
+        if locator.count() != 1:
+            raise ElementNotFoundError(selector=selector)
+        return selector, locator.first
+
     def _execute_action(self, action: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a browser action."""
-        action = action.lower()
-
-        # Normalize action aliases (LLMs sometimes use different names)
-        action_aliases = {
-            "search": "type",     # search is just type with submit:true
-            "go": "navigate",
-            "goto": "navigate",
-            "visit": "navigate",
-            "enter": "type",
-            "input": "type",
-            "link": "click",
-            "press_key": "press",
-            "finish": "done",
-            "complete": "done",
-        }
-        action = action_aliases.get(action, action)
+        action = normalize_action(action)
+        element_id = args.get("_element_id")
+        selector = args.get("selector", "")
+        text = args.get("text", "")
 
         if action == "click":
-            element_id = args.get("_element_id")
-            selector = args.get("selector", "")
-            text = args.get("text", "")
-            thought = args.get("_thought", "")
             domain = self._get_domain()
-            skill_hint = text or (",".join(RE_QUOTED_TEXT.findall(thought))[:30] if thought else "click")
+            # Saved selectors and inferred text only help when no exact target
+            # was supplied. A missing ID is a reason to observe the page again.
+            if element_id is None and not selector:
+                thought = args.get("_thought", "")
+                quotes = RE_QUOTED_TEXT.findall(thought)
+                text = (text or next(iter(quotes), "")).strip('[]"\'')
+                if domain and self._skill_manager:
+                    result = self._try_skill_click(domain, text or "click")
+                    if result:
+                        return result
 
-            # Skill-0: Try learned domain skill *before* generic discovery
-            if domain and self._skill_manager:
-                skill_result = self._try_skill_click(domain, skill_hint)
-                if skill_result:
-                    self._record_skill(domain, "click", element_id, selector,
-                                      success=True)
-                    return skill_result
-
-            # Priority 1: Click by element ID (new DOM walker system)
-            if element_id is not None:
-                br_selector = f'[data-br-id="{element_id}"]'
-                loc = self.hand.page.locator(br_selector)
-                if loc.count() > 0:
-                    loc.first.click(timeout=10000)
-                    self._record_skill(domain, "click", element_id, br_selector,
-                                      success=True)
-                    return {"action": "click", "element": element_id}
-
-            # Priority 2: Click by explicit text
-            if text:
-                text = text.strip('[]"\'')
-                try:
-                    self.hand.page.get_by_text(text, exact=False).first.click()
-                    self._record_skill(domain, "click", element_id, selector,
-                                      success=True)
-                    return {"action": "click", "text": text}
-                except (BrowserError, OSError) as e:
-                    self._record_skill(domain, "click", element_id, None,
-                                      success=False, error=str(e))
-                    logger.debug("Click by text '%s' failed, trying fallback: %s", text, e)
-
-            # Priority 3: Extract text from thought (backward compat)
-            if not text and thought:
-                quoted = RE_QUOTED_TEXT.findall(thought)
-                if quoted:
-                    text = quoted[0].strip('[]"\'')
-                    try:
-                        self.hand.page.get_by_text(text, exact=False).first.click()
-                        self._record_skill(domain, "click", element_id, None,
-                                          success=True)
-                        return {"action": "click", "text": text}
-                    except (BrowserError, OSError) as e:
-                        self._record_skill(domain, "click", element_id, None,
-                                          success=False, error=str(e))
-                        logger.debug("Click by quoted text '%s' failed: %s", text, e)
-
-            # Priority 4: Click by CSS selector (backward compat)
-            if selector:
-                try:
+            try:
+                if element_id is not None:
+                    selector, target = self._observed_target(element_id)
+                    target.click(timeout=10000)
+                    result = {"action": "click", "element": element_id}
+                elif selector:
                     self.hand.click(selector)
-                    self._record_skill(domain, "click", element_id, selector,
-                                      success=True)
-                    return {"action": "click", "selector": selector}
-                except Exception as e:
-                    self._record_skill(domain, "click", element_id, selector,
-                                      success=False, error=str(e))
-                    raise
-
-            self._record_skill(domain, "click", element_id, None,
-                              success=False, error="no valid target")
-            raise InvalidActionArgsError("click", "Must provide element ID, text, or selector")
+                    result = {"action": "click", "selector": selector}
+                elif text:
+                    self.hand.page.get_by_text(text, exact=False).first.click()
+                    result = {"action": "click", "text": text}
+                else:
+                    raise InvalidActionArgsError("click", "Must provide element ID, text, or selector")
+            except Exception as exc:
+                self._record_skill(domain, "click", element_id, selector, success=False, error=str(exc))
+                raise
+            self._record_skill(domain, "click", element_id, selector, success=True)
+            return result
 
         elif action == "type":
-            element_id = args.get("_element_id")
-            text = args.get("text", "")
             submit = args.get("submit", True)
-
-            # Priority 1: Type into element by ID (new DOM walker system)
             if element_id is not None:
-                br_selector = f'[data-br-id="{element_id}"]'
-                loc = self.hand.page.locator(br_selector)
-                if loc.count() > 0:
-                    loc.first.click(timeout=10000)
-                    loc.first.fill(text, timeout=10000)
-                    if submit:
-                        self.hand.page.keyboard.press("Enter")
-                        time.sleep(STEP_PAUSE_SECONDS)
-                    return {"action": "type", "element": element_id, "text": text, "submit": submit}
-
-            # Priority 2: Type by CSS selector (backward compat)
-            selector = args.get("selector", "input")
-            self.hand.type(selector, text)
+                _, target = self._observed_target(element_id)
+                target.fill(text, timeout=10000)
+                result = {"element": element_id}
+            else:
+                selector = selector or "input"
+                self.hand.type(selector, text)
+                result = {"selector": selector}
             if submit:
                 self.hand.page.keyboard.press("Enter")
                 time.sleep(STEP_PAUSE_SECONDS)
-            return {"action": "type", "selector": selector, "text": text, "submit": submit}
+            return {"action": "type", **result, "text": text, "submit": submit}
 
         elif action == "press":
             key = args.get("key", "Enter")

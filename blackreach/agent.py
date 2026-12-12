@@ -32,12 +32,14 @@ from blackreach.checkpoint_guard import (
     CheckpointLockError,
 )
 from blackreach.content_verify import get_verifier, matches_download
+from blackreach.decisions import parse_action
 from blackreach.detection import SiteDetector
 from blackreach.dom_walker import format_elements, format_text_summary, walk_dom
 from blackreach.domain_skills import get_skill_manager
 from blackreach.error_recovery import ErrorRecovery
 from blackreach.exceptions import (
     BrowserError,
+    ElementNotFoundError,
     LLMError,
     NavigationError,
     NetworkError,
@@ -98,8 +100,6 @@ MAX_RECENT_URLS = 10              # Number of recent URLs to track for stuck det
 # Precompiled regex patterns for performance
 RE_URL = re.compile(r'https?://\S+')
 RE_DOMAIN = re.compile(r'\b([a-zA-Z0-9][-a-zA-Z0-9]*\.)+[a-zA-Z]{2,}\b')
-RE_JSON_BLOCK = re.compile(r'```json\s*')
-RE_CODE_BLOCK = re.compile(r'```\s*')
 RE_QUOTED_TEXT = re.compile(r"['\"]([^'\"]+)['\"]")
 RE_ARXIV_ID = re.compile(r'arxiv\.org/(?:abs|pdf)/(\d+\.\d+)')
 RE_CLICK_PATTERN = re.compile(
@@ -330,12 +330,14 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             return None
         try:
             self.hand.click(sel)
-            self._skill_manager.record_success(domain, action_hint, {"selector": sel},
-                                               notes="element_id path")
-            return {"action": "click", "skill": action_hint, "selector": sel}
-        except Exception as e:
-            self._skill_manager.record_failure(domain, action_hint, str(e))
-            return None
+        except Exception as exc:
+            self._skill_manager.record_failure(domain, action_hint, str(exc))
+            # An ambiguous failure may follow a completed click.
+            if isinstance(exc, ElementNotFoundError):
+                return None
+            raise
+        self._skill_manager.record_success(domain, action_hint, {"selector": sel})
+        return {"action": "click", "skill": action_hint, "selector": sel}
 
     def _record_skill(self, domain: str, action: str, element_id: Optional[int],
                       selector: Optional[str], success: bool, error: str = ""):
@@ -1643,10 +1645,12 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             self._record_failure(url, "llm", "Empty response")
             return {"done": False, "error": "Empty LLM response", "recoverable": True}
 
-        # Parse the response
-        thought = ""
-        action = None
-        args = {}
+        decision = parse_action(response)
+        if not decision.is_valid:
+            # Invalid output cannot authorize another navigation or a completed task.
+            self._record_failure(url, "parse", "No valid JSON action in response")
+            return {"done": False, "error": "No valid JSON action in response", "recoverable": True}
+        thought, action, args = decision.thought, decision.action, decision.args
 
         # CRITICAL: Detect refusal language in the raw response
         # LLMs often refuse by saying things like "I cannot assist", "policy prohibits", etc.
@@ -1661,168 +1665,10 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
         response_lower = response.lower()
         is_refusal = any(phrase in response_lower for phrase in refusal_phrases)
 
-        # Try to extract JSON from response - handle nested braces
-        response_clean = response.strip()
-
-        # Strip markdown code blocks (common with reasoning models)
-        if "```json" in response_clean:
-            response_clean = RE_JSON_BLOCK.sub('', response_clean)
-            response_clean = RE_CODE_BLOCK.sub('', response_clean)
-        elif "```" in response_clean:
-            response_clean = RE_CODE_BLOCK.sub('', response_clean)
-
-        # Find all JSON-like structures and try to parse
-        data = {}
-        try:
-            # First try to parse the whole response as JSON
-            data = json.loads(response_clean)
-        except json.JSONDecodeError:
-            # Try to find JSON object in response (handle nested braces)
-            # Look for patterns like {"action": ...}
-            json_patterns = [
-                r'\{[^{}]*"action"[^{}]*(?:\{[^{}]*\}[^{}]*)*\}',  # With action key
-                r'\{[^{}]*"done"[^{}]*\}',  # Done pattern
-                r'\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}',  # Any JSON object
-            ]
-            for pattern in json_patterns:
-                json_match = re.search(pattern, response_clean)
-                if json_match:
-                    try:
-                        data = json.loads(json_match.group())
-                        break
-                    except json.JSONDecodeError:
-                        continue
-
-        # A bare list is one action object, not a reason to abort the run.
-        # Numbers, strings, and null are not actions either.
-        if isinstance(data, list):
-            data = next((item for item in data if isinstance(item, dict) and item), {})
-        if not isinstance(data, dict):
-            data = {}
-
-        if not data:
-            log(f"No valid JSON found in response: {response_clean[:200]}...")
-            self._record_failure(url, "parse", "No JSON in LLM response")
-            return {"done": False, "error": "No valid JSON in response", "recoverable": True}
-
-        # Extract fields with VERY flexible handling for inconsistent LLM outputs
-        thought = data.get("thought", data.get("reason", ""))
-
-        # Handle various action formats LLMs produce
-        action = None
-        args = {}
-        element_id = None
-
-        # Extract element ID from top-level (our new format)
-        if "element" in data:
-            try:
-                element_id = int(data["element"])
-            except (ValueError, TypeError):
-                pass
-
-        # Format 0: {"actions": [{...}, {...}]} - array of actions, take first one.
-        # The wrapper often holds the answer ("result") beside the array.
-        # Replacing data with the first action must not discard that text.
-        envelope = data
-        actions_array = data.get("actions")
-        if isinstance(actions_array, list) and len(actions_array) > 0:
-            first_action = actions_array[0]
-            if isinstance(first_action, dict):
-                data = first_action  # Use first action as the data to parse
-                if element_id is None and "element" in first_action:
-                    try:
-                        element_id = int(first_action["element"])
-                    except (ValueError, TypeError):
-                        pass
-
-        # Format 1: {"action": "type", "args": {...}} or {"action": "click", "element": 5}
-        action_val = data.get("action")
-        if isinstance(action_val, str):
-            action = action_val
-            args = data.get("args", {})
-            if not isinstance(args, dict):
-                args = {}
-            # Element ID can also be in args
-            if element_id is None and "element" in args:
-                try:
-                    element_id = int(args["element"])
-                except (ValueError, TypeError):
-                    pass
-        elif isinstance(action_val, dict):
-            # Format 2: {"action": {"type": "click", "args": {...}}}
-            action = action_val.get("type", action_val.get("action", ""))
-            args = action_val.get("args", {})
-            if not isinstance(args, dict):
-                args = {}
-
-        # Format 3: {"done": true} or {"status": "done"}
-        if not action:
-            if data.get("done") is True or data.get("status") == "done":
-                action = "done"
-                args = {"reason": data.get("reason", "complete")}
-
-        # Format 4: {"type": "navigate", "url": "..."}
-        if not action and "type" in data:
-            action = data.get("type")
-            args = {k: v for k, v in data.items() if k not in ("type", "thought", "action", "element")}
-
-        # Format 5: Just look for common action words in the data
-        if not action:
-            for key in data:
-                if key in ("navigate", "click", "type", "download", "scroll", "done"):
-                    val = data[key]
-                    # Boolean true was handled above. False cannot signal success.
-                    if key == "done" and not isinstance(val, dict):
-                        continue
-                    action = key
-                    args = val if isinstance(val, dict) else {"value": val}
-                    break
-
-        # Click/type examples are flat, while navigate/download/done nest fields
-        # under args. Models mix the two. Leaving url or result only at the top
-        # level navigates nowhere and reports a successful run with an empty answer.
-        # An actions array has the same shape one level up: the answer stays on
-        # the wrapper, and the selected action often carries only a reason.
-        if isinstance(args, dict):
-            for field in (
-                "text",
-                "submit",
-                "url",
-                "selector",
-                "result",
-                "reason",
-                "expected_type",
-                "direction",
-                "amount",
-                "seconds",
-                "key",
-            ):
-                if field in args:
-                    continue
-                if field in data:
-                    args[field] = data[field]
-                elif (
-                    envelope is not data
-                    and field in ("result", "reason")
-                    and field in envelope
-                ):
-                    args[field] = envelope[field]
-
-        # Inject element_id into args for _execute_action
-        if element_id is not None:
-            args["_element_id"] = element_id
-
-        if isinstance(action, str):
-            action = action.lower()
-            if action in {"finish", "complete"}:
-                action = "done"
-
         # A policy refusal is the model stopping. Planning language such as
         # "I cannot find the button" still names a click, navigation, or download
         # and must be executed. Overriding those abandons the page that has the file.
-        normalized_action = (action or "").strip().lower()
-        refusing_to_act = is_refusal and normalized_action in {"", "done"}
-        if refusing_to_act:
+        if is_refusal and action == "done":
             self._refusal_count += 1
             log(f"  [REFUSAL #{self._refusal_count} DETECTED - forcing continue]")
             download_count = len(self.session_memory.downloaded_files)
@@ -1912,34 +1758,6 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             if download_count >= target:
                 log(f" [AUTO-COMPLETE: Downloaded {download_count}/{target}]")
                 return {"done": True, "reason": f"Downloaded {download_count} files"}
-
-        # Execute the action
-        if not action:
-            self._record_failure(url, "parse", "Failed to parse action from LLM")
-            if hasattr(self, '_logger'):
-                self._logger.error("Failed to parse action", step=step_num, action="parse")
-
-            # If we need downloads and have none, don't just give up - force a search
-            download_count = len(self.session_memory.downloaded_files)
-            goal_lower = goal.lower()
-            needs_download = any(word in goal_lower for word in [
-                'download', 'fetch', 'save', 'epub', 'pdf',
-                'wallpaper', 'picture', 'photo',
-            ])
-
-            if needs_download and download_count == 0:
-                log("  [NO ACTION PARSED - using knowledge base fallback]")
-                result = reason_about_goal(goal)
-                if result.get("best_source"):
-                    search_url = result["start_url"]
-                    log(f"  [FALLBACK: Using {result['best_source'].name}]")
-                else:
-                    search_url, _engine = get_search_fallback_url(result["search_query"])
-                self.hand.goto(search_url)
-                self._record_visit(search_url)
-                return {"done": False, "fallback": True, "reason": "Forced search on parse failure"}
-
-            return {"done": False, "error": "Parse failed", "recoverable": True}
 
         # Track target for action tracking
         element_id_for_tracking = args.get("_element_id")

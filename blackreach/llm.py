@@ -5,12 +5,11 @@ Connects to various LLM providers for the agent brain.
 Supports: Ollama (local), OpenAI, Anthropic, Google, Groq
 """
 
-import json
-import re
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
+from blackreach.decisions import LLMResponse, parse_action
 from blackreach.exceptions import ProviderError, ProviderNotInstalledError
 from blackreach.provider_support import (
     classify_error,
@@ -18,9 +17,6 @@ from blackreach.provider_support import (
     provider_error,
     settings_errors,
 )
-
-# P0-PERF: Pre-compiled regex for JSON extraction (used on every LLM response)
-_RE_JSON_OBJECT = re.compile(r'\{[\s\S]*\}')
 
 
 @dataclass
@@ -45,21 +41,6 @@ class LLMConfig:
         errors = settings_errors(self)
         if errors:
             raise provider_error(self.provider, "configuration", "; ".join(errors))
-
-
-@dataclass
-class LLMResponse:
-    """Parsed response from the LLM."""
-    thought: str
-    action: Optional[str]
-    args: Dict[str, Any]
-    done: bool
-    reason: Optional[str] = None
-    raw_response: str = ""
-
-    @property
-    def is_valid(self) -> bool:
-        return self.done or (self.action is not None)
 
 
 class LLM:
@@ -344,55 +325,5 @@ class LLM:
         return self._require_text(response.text)
 
     def parse_action(self, response_text: str) -> LLMResponse:
-        """Parse LLM response to extract action."""
-        cleaned = response_text.strip()
-
-        # Strip markdown code blocks
-        if cleaned.startswith("```json"):
-            cleaned = cleaned[7:]
-        if cleaned.startswith("```"):
-            cleaned = cleaned[3:]
-        if cleaned.endswith("```"):
-            cleaned = cleaned[:-3]
-        cleaned = cleaned.strip()
-
-        # Find JSON in response (using precompiled regex)
-        json_match = _RE_JSON_OBJECT.search(cleaned)
-
-        if not json_match:
-            return LLMResponse(
-                thought="Failed to parse response - no JSON found",
-                action=None,
-                args={},
-                done=False,
-                raw_response=response_text
-            )
-
-        try:
-            data = json.loads(json_match.group())
-
-            action = data.get("action")
-            done = data.get("done", False)
-            reason = data.get("reason")
-
-            # Handle action: "done" format
-            if action == "done":
-                done = True
-                reason = reason or data.get("args", {}).get("reason", "Goal complete")
-
-            return LLMResponse(
-                thought=data.get("thought", ""),
-                action=action,
-                args=data.get("args", {}),
-                done=done,
-                reason=reason,
-                raw_response=response_text
-            )
-        except json.JSONDecodeError as e:
-            return LLMResponse(
-                thought=f"JSON parse error: {str(e)}",
-                action=None,
-                args={},
-                done=False,
-                raw_response=response_text
-            )
+        """Use the same decoder as the live decision loop."""
+        return parse_action(response_text)

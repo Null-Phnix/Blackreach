@@ -1,0 +1,120 @@
+"""One interpretation of a model decision for the API and the executing agent."""
+
+import json
+from unittest.mock import MagicMock
+
+import pytest
+
+from blackreach.agent import Agent, AgentConfig
+from blackreach.llm import LLM
+
+
+@pytest.mark.parametrize(
+    ("message", "action", "args"),
+    [
+        (
+            {"action": "navigate", "url": "https://example.org/page"},
+            "navigate",
+            {"url": "https://example.org/page"},
+        ),
+        ({"action": {"type": "click", "element": "4"}}, "click", {"_element_id": 4}),
+        (
+            {
+                "actions": [
+                    {"action": "type", "element": "5", "text": "first", "submit": False},
+                    {"action": "done"},
+                ]
+            },
+            "type",
+            {"_element_id": 5, "text": "first", "submit": False},
+        ),
+        (
+            {"result": "outer", "actions": [{"action": "finish", "args": {"result": "inner"}}]},
+            "done",
+            {"result": "inner"},
+        ),
+        ([{"action": "complete", "result": "answer"}], "done", {"result": "answer"}),
+        (
+            {"action": "download", "sha256": "1" * 64, "expected_type": "pdf"},
+            "download",
+            {"sha256": "1" * 64, "expected_type": "pdf"},
+        ),
+        (
+            {"type": "navigate", "url": "https://example.org"},
+            "navigate",
+            {"url": "https://example.org"},
+        ),
+        ({"action": "input", "text": "a", "submit": False}, "type", {"text": "a", "submit": False}),
+        ({"click": {"selector": "#go"}}, "click", {"selector": "#go"}),
+        ({"done": True, "args": {"result": "nested answer"}}, "done", {"result": "nested answer"}),
+        ({"action": " CLICK ", "args": {"element": 7}}, "click", {"_element_id": 7}),
+    ],
+)
+def test_supported_action_shapes(message, action, args):
+    response = LLM.__new__(LLM).parse_action(json.dumps(message))
+    assert response.action == action and response.done == (action == "done")
+    assert all(response.args[k] == v for k, v in args.items())
+
+
+def test_embedded_json_preserves_braces_and_backticks_in_an_answer():
+    answer = 'Example {"nested": {"a": 3}} and a literal ``` fence.'
+    text = (
+        "Here is my result.\n"
+        + json.dumps({"actions": [{"action": "done", "args": {"result": answer}}]})
+        + "\nEnd."
+    )
+    assert LLM.__new__(LLM).parse_action(text).args["result"] == answer
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"action": "done", "done": False},
+        {"done": False},
+        {"actions": ["click"]},
+        {"type": 42},
+        {"action": {"type": ["type"]}},
+        {"action": "type", "element": True},
+        {"action": "click", "element": 1.5},
+        {"action": "click", "element": -1},
+        {"action": "click", "args": {"_element_id": 9}},
+        {"action": "wait", "seconds": -1},
+        {"action": "navigate", "url": {}, "done": True},
+        {"action": "download", "done": True},
+        {"action": "click", "text": 12},
+        {"action": "type", "text": "hi", "submit": "false"},
+        {"action": "type", "text": []},
+        {"action": "scroll", "amount": True},
+        {"action": "wait", "seconds": float("inf")},
+        {"action": "click", "element": 1, "args": {"element": 2}},
+        {"action": "not-an-action"},
+        None,
+        4,
+        ["done"],
+    ],
+)
+def test_malformed_decisions_are_not_valid_actions(value):
+    result = LLM.__new__(LLM).parse_action(json.dumps(value))
+    assert result.action is None and not result.is_valid
+
+
+def test_invalid_decision_never_leaves_the_requested_page(tmp_path, monkeypatch):
+    monkeypatch.setattr("blackreach.agent.LLM", MagicMock)
+    agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "fixture.db", use_adaptive=False))
+    agent.hand = MagicMock()
+    agent.hand.get_url.return_value = "https://example.org/report"
+    agent.hand.get_html.return_value = "<html><body>Monthly report</body></html>"
+    agent.hand.get_title.return_value = "Reports"
+    agent.check_browser_health = lambda: True
+    agent.detector = MagicMock()
+    agent.detector.detect_challenge.return_value.detected = False
+    monkeypatch.setattr(
+        "blackreach.agent.walk_dom", lambda *a, **k: {"elements": [], "text_summary": "Report"}
+    )
+    agent.llm.config.context_size = "large"
+    agent.llm.generate.return_value = json.dumps({"done": False, "thought": "wait"})
+    with agent.persistent_memory:
+        result = agent._step("Download a PDF", 1, quiet=True)
+    assert result.get("recoverable") and not result["done"]
+    agent.hand.goto.assert_not_called()
+    assert agent.session_memory.action_count == 0
