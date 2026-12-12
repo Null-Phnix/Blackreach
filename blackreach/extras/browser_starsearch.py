@@ -16,16 +16,14 @@ import logging
 import os
 import random
 import re
-import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 
+from blackreach.download_transport import fetch_download, sanitize_filename
 from blackreach.ssrf import _is_ssrf_safe, urlopen_guarded
 
 try:
@@ -69,33 +67,7 @@ MIN_TEXT_LENGTH_FOR_READY = 200
 # Challenge handling
 MAX_CHALLENGE_WAIT_S = 30
 
-# Filename sanitization
-_UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_PATH_TRAVERSAL = re.compile(r'(?:^|[\\/])\.\.(?:[\\/]|$)')
-
-_download_lock = threading.Lock()
-
-
-def _sanitize_filename(filename: str) -> str:
-    filename = os.path.basename(filename)
-    filename = _PATH_TRAVERSAL.sub('', filename)
-    filename = _UNSAFE_FILENAME_CHARS.sub('_', filename)
-    filename = filename.strip('. ')
-    if not filename:
-        filename = 'downloaded_file'
-    return filename
-
-
-def _reserve_unique_path(download_dir: Path, base_path: Path) -> Path:
-    with _download_lock:
-        save_path = base_path
-        counter = 1
-        while save_path.exists():
-            stem = base_path.stem
-            save_path = download_dir / f"{stem}_{counter}{base_path.suffix}"
-            counter += 1
-        save_path.touch()
-    return save_path
+_sanitize_filename = sanitize_filename
 
 
 # ── Exceptions (match Blackreach's) ──
@@ -634,57 +606,14 @@ class Hand:
 
     def _fetch_file_directly(self, url: str) -> dict:
         _is_ssrf_safe(url)
-        parsed = urlparse(url)
-        raw_filename = unquote(parsed.path.split('/')[-1]) or 'downloaded_file'
-        filename = _sanitize_filename(raw_filename)
-        base_path = self.download_dir / filename
-        save_path = _reserve_unique_path(self.download_dir, base_path)
-
-        try:
-            req = urllib.request.Request(url, headers={
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-            })
-            with urlopen_guarded(req, timeout=30) as response:
-                content_type = response.headers.get('Content-Type', '')
-                data = response.read()
-
-            # Order matters: epub and gzip types contain "zip" (application/epub+zip,
-            # application/gzip), so check them before the generic zip match.
-            # text/html is not given a suffix: that name makes a landing page
-            # look requested, and it deletes a PDF a server mislabeled as HTML.
-            if not save_path.suffix:
-                content_type_lower = content_type.lower()
-                ext_map = (
-                    ('epub', '.epub'), ('gzip', '.gz'), ('pdf', '.pdf'), ('zip', '.zip'),
-                    ('jpeg', '.jpg'), ('jpg', '.jpg'), ('png', '.png'),
-                )
-                for key, ext in ext_map:
-                    if key in content_type_lower:
-                        renamed = _reserve_unique_path(self.download_dir, save_path.with_suffix(ext))
-                        save_path.unlink(missing_ok=True)
-                        save_path = renamed
-                        break
-
-            with open(save_path, 'wb') as f:
-                f.write(data)
-        except urllib.error.HTTPError as e:
-            save_path.unlink(missing_ok=True)
-            raise DownloadError(url, reason=e.reason, status_code=e.code)
-        except ValueError:
-            save_path.unlink(missing_ok=True)
-            raise
-        except (urllib.error.URLError, OSError) as e:
-            save_path.unlink(missing_ok=True)
-            raise DownloadError(url, reason=str(e))
-
-        return {
-            "action": "download",
-            "filename": save_path.name,
-            "path": str(save_path),
-            "size": save_path.stat().st_size,
-            "hash": self._compute_hash(save_path),
-            "url": url,
-        }
+        return fetch_download(
+            self.download_dir,
+            url,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            opener=urlopen_guarded,
+            error_type=DownloadError,
+        )
 
     def click_and_download(self, selector: str, timeout: int = DOWNLOAD_TIMEOUT_MS) -> dict:
         return self.download_file(selector=selector, timeout=timeout)

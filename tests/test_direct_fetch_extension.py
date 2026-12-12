@@ -21,11 +21,11 @@ def _epub_bytes() -> bytes:
 
 class _Response:
     def __init__(self, payload: bytes, content_type: str):
-        self._payload = payload
+        self._payload = io.BytesIO(payload)
         self.headers = {"Content-Type": content_type}
 
-    def read(self):
-        return self._payload
+    def read(self, size: int) -> bytes:
+        return self._payload.read(size)
 
     def __enter__(self):
         return self

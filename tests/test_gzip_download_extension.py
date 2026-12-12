@@ -1,5 +1,6 @@
 """Extensionless gzip responses must stay gzip archives, not zip files."""
 import gzip
+import io
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,10 +15,10 @@ from blackreach.extras.browser_starsearch import Hand as StarSearchHand
 class _Response:
     def __init__(self, payload: bytes, content_type: str):
         self.headers = {"Content-Type": content_type}
-        self._payload = payload
+        self._payload = io.BytesIO(payload)
 
-    def read(self) -> bytes:
-        return self._payload
+    def read(self, size: int) -> bytes:
+        return self._payload.read(size)
 
     def __enter__(self):
         return self

@@ -1,5 +1,6 @@
 """Drop-in Hand interface contracts for the production StarSearch backend."""
 
+import io
 import socket
 from unittest.mock import Mock
 
@@ -99,8 +100,9 @@ def _public_dns(monkeypatch):
 def test_selector_download_saves_the_link_target(monkeypatch, tmp_path):
     payload = b"%PDF-1.4\nselector-download\n%%EOF"
     response = Mock()
+    response.status = 200
     response.headers = {"Content-Type": "application/pdf"}
-    response.read.return_value = payload
+    response.read.side_effect = io.BytesIO(payload).read
     response.__enter__ = Mock(return_value=response)
     response.__exit__ = Mock(return_value=False)
     opened = Mock(return_value=response)

@@ -24,18 +24,17 @@ except Exception:
 import hashlib
 import logging
 import random
-import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
+from blackreach.artifact_files import DownloadRoot
 from blackreach.cloudflare_bypass import CloudflareBypasser
 from blackreach.detection import SiteDetector, SiteType, get_site_characteristics
+from blackreach.download_transport import fetch_download, sanitize_filename, save_browser_download
 from blackreach.exceptions import (
     BrowserNotReadyError,
     DownloadError,
@@ -83,67 +82,8 @@ CHALLENGE_CLICK_AFTER_S = 10
 HUMAN_CLICK_PRE_DELAY = (0.1, 0.3)
 HUMAN_CLICK_POST_DELAY = (0.2, 0.5)
 
-# Precompiled regex for filename sanitization (P0-SEC fix)
-import re  # noqa: E402
-
-_UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_PATH_TRAVERSAL = re.compile(r'(?:^|[\\/])\.\.(?:[\\/]|$)')
-
-
-def _sanitize_filename(filename: str) -> str:
-    r"""
-    Sanitize a filename to prevent path traversal and injection attacks.
-
-    Security fixes:
-    1. Removes path traversal patterns (../, ..\, etc.)
-    2. Removes unsafe characters for all platforms
-    3. Uses only the basename (no directory components)
-    4. Falls back to safe default if filename becomes empty
-
-    Args:
-        filename: The potentially unsafe filename
-
-    Returns:
-        A sanitized filename safe for use on all platforms
-    """
-    import os
-    # Get only the base filename (removes any path components)
-    filename = os.path.basename(filename)
-
-    # Remove path traversal patterns that might remain
-    filename = _PATH_TRAVERSAL.sub('', filename)
-
-    # Remove characters that are unsafe on Windows/Linux/Mac
-    filename = _UNSAFE_FILENAME_CHARS.sub('_', filename)
-
-    # Remove leading/trailing dots and spaces (Windows issue)
-    filename = filename.strip('. ')
-
-    # Fall back to safe default if filename became empty
-    if not filename:
-        filename = 'downloaded_file'
-
-    return filename
-
-
-_download_lock = threading.Lock()
-
-
-def _reserve_unique_path(download_dir: Path, base_path: Path) -> Path:
-    """Atomically reserve a unique filename, avoiding TOCTOU races.
-
-    Holds a lock while checking existence and creating a placeholder file,
-    so two threads won't pick the same name.
-    """
-    with _download_lock:
-        save_path = base_path
-        counter = 1
-        while save_path.exists():
-            stem = base_path.stem
-            save_path = download_dir / f"{stem}_{counter}{base_path.suffix}"
-            counter += 1
-        save_path.touch()  # Reserve the name
-    return save_path
+# Compatibility import used by blackreach.browser and existing callers.
+_sanitize_filename = sanitize_filename
 
 
 class ProxyType(Enum):
@@ -617,6 +557,8 @@ class Hand:
 
         proxy_config = self._get_proxy_config()  # Priority: rotator > direct proxy > stealth config
 
+        # Leave Playwright's temporary transfers in its own browser-managed
+        # area. Only verified staged files get published in download_dir.
         if self.browser_type == "firefox":
             # Firefox-specific launch options
             self._browser = self._playwright.firefox.launch(
@@ -626,19 +568,16 @@ class Hand:
                     "useAutomationExtension": False,
                     "privacy.resistFingerprinting": False,  # We handle this ourselves
                 },
-                downloads_path=str(self.download_dir)
             )
         elif self.browser_type == "webkit":
             self._browser = self._playwright.webkit.launch(
                 headless=self.headless,
-                downloads_path=str(self.download_dir)
             )
         else:
             # Default to Chromium with full stealth args
             self._browser = self._playwright.chromium.launch(
                 headless=self.headless,
                 args=launch_args,
-                downloads_path=str(self.download_dir)
             )
 
         viewport = self.stealth.get_random_viewport() if self.stealth.config.randomize_viewport else {"width": 1280, "height": 800}
@@ -1598,26 +1537,20 @@ class Hand:
         """Set a callback for download events."""
         self._download_callback = callback
 
-    def _save_download_if_safe(self, download: Download, save_path: Path) -> None:
-        """Save a browser download only when its final URL is a public http(s) resource.
-
-        Chromium follows redirects before it emits the download. ``download.url``
-        is that final resource, so a public link that 302s to loopback must be
-        deleted instead of written into the download directory.
-        """
-        final_url = download.url if isinstance(getattr(download, "url", None), str) else ""
+    def _save_download_if_safe(self, download: Download, root: DownloadRoot) -> dict:
+        """Check Chromium's final URL before any file is staged for publication."""
+        final_url = getattr(download, "url", None)
         try:
             assert_download_url_safe(final_url)
         except ValueError:
-            save_path.unlink(missing_ok=True)
             delete = getattr(download, "delete", None)
             if callable(delete):
                 try:
                     delete()
                 except Exception:
-                    logger.debug("Failed to delete blocked download %s", final_url)
+                    logger.debug("Failed to discard blocked browser transfer")
             raise
-        download.save_as(str(save_path))
+        return save_browser_download(root, download, final_url, DownloadError)
 
     def download_file(self, selector: str = None, url: str = None, timeout: int = DOWNLOAD_TIMEOUT_MS) -> dict:
         """
@@ -1639,6 +1572,7 @@ class Hand:
             # Same gate as direct HTTP fetches. The browser would otherwise
             # save http://127.0.0.1 or a metadata address as a normal file.
             _is_ssrf_safe(url)
+            root = DownloadRoot.capture(self.download_dir)
             # Direct download via navigation
             # Note: page.goto() will throw "Download is starting" for direct file URLs
             # We catch this and wait for the download
@@ -1651,6 +1585,7 @@ class Hand:
                         raise
             download = download_info.value
         elif selector:
+            root = DownloadRoot.capture(self.download_dir)
             # Download by clicking
             with self.page.expect_download(timeout=timeout) as download_info:
                 self.page.locator(selector).first.click()
@@ -1658,14 +1593,7 @@ class Hand:
         else:
             raise InvalidActionArgsError("download", "Must provide either selector or url")
 
-        # Save to download directory (P0-SEC: sanitize filename to prevent path traversal)
-        suggested_name = _sanitize_filename(download.suggested_filename)
-        base_path = self.download_dir / suggested_name
-        save_path = _reserve_unique_path(self.download_dir, base_path)
-
-        self._save_download_if_safe(download, save_path)
-
-        return self._build_download_result(save_path, download.url)
+        return self._save_download_if_safe(download, root)
 
     def download_link(self, href: str, timeout: int = DOWNLOAD_TIMEOUT_MS) -> dict:
         """
@@ -1697,73 +1625,12 @@ class Hand:
             raise
 
     def _fetch_file_directly(self, url: str) -> dict:
-        """
-        Download a file using direct HTTP fetch (for inline content like images).
-
-        Security: Validates URL against SSRF attacks before fetching.
-        """
-        # P0-SEC: Validate URL is not targeting internal networks (SSRF protection).
-        # Checked before a file is reserved so a blocked URL leaves nothing behind.
+        """Stream an inline file through the guarded HTTP client."""
         _is_ssrf_safe(url)
-
-        # Get filename from URL (P0-SEC: sanitize to prevent path traversal)
-        parsed = urlparse(url)
-        raw_filename = unquote(parsed.path.split('/')[-1]) or 'downloaded_file'
-        filename = _sanitize_filename(raw_filename)
-
-        base_path = self.download_dir / filename
-        save_path = _reserve_unique_path(self.download_dir, base_path)
-
-        # Download the file with User-Agent to avoid 403 errors.
-        # urlopen_guarded re-checks every redirect; a public URL can 302 to loopback.
-        try:
-            req = urllib.request.Request(url, headers={
-                'User-Agent': self.stealth.get_random_user_agent()
-            })
-            with urlopen_guarded(req, timeout=30) as response:
-                content_type = response.headers.get('Content-Type', '')
-                data = response.read()
-
-            # Add extension based on Content-Type if filename has none.
-            # Order matters: epub and gzip types contain "zip" (application/epub+zip,
-            # application/gzip), so check them before the generic zip match.
-            if not save_path.suffix:
-                content_type_lower = content_type.lower()
-                ext = ''
-                if 'epub' in content_type_lower:
-                    ext = '.epub'
-                elif 'gzip' in content_type_lower:
-                    ext = '.gz'
-                elif 'pdf' in content_type_lower:
-                    ext = '.pdf'
-                elif 'zip' in content_type_lower:
-                    ext = '.zip'
-                elif 'jpeg' in content_type_lower or 'jpg' in content_type_lower:
-                    ext = '.jpg'
-                elif 'png' in content_type_lower:
-                    ext = '.png'
-                # Leave text/html extensionless. Naming it .html makes the
-                # verifier treat a landing page as a requested page, and a
-                # PDF that a server mislabels as text/html gets deleted.
-                if ext:
-                    renamed = _reserve_unique_path(self.download_dir, save_path.with_suffix(ext))
-                    save_path.unlink(missing_ok=True)
-                    save_path = renamed
-
-            with open(save_path, 'wb') as f:
-                f.write(data)
-        except urllib.error.HTTPError as e:
-            save_path.unlink(missing_ok=True)
-            raise DownloadError(url, reason=e.reason, status_code=e.code)
-        except ValueError:
-            # Redirect target failed the SSRF check after the file was reserved.
-            save_path.unlink(missing_ok=True)
-            raise
-        except (urllib.error.URLError, OSError) as e:
-            save_path.unlink(missing_ok=True)
-            raise DownloadError(url, reason=str(e))
-
-        return self._build_download_result(save_path, url)
+        return fetch_download(
+            self.download_dir, url, self.stealth.get_random_user_agent(),
+            opener=urlopen_guarded, error_type=DownloadError,
+        )
 
     def click_and_download(self, selector: str, timeout: int = DOWNLOAD_TIMEOUT_MS) -> dict:
         """
@@ -1784,30 +1651,13 @@ class Hand:
         Returns download info or None if timeout.
         """
         try:
+            root = DownloadRoot.capture(self.download_dir)
             with self.page.expect_download(timeout=timeout) as download_info:
                 pass  # Just wait
-            download = download_info.value
-
-            # P0-SEC: sanitize filename to prevent path traversal
-            safe_filename = _sanitize_filename(download.suggested_filename)
-            save_path = self.download_dir / safe_filename
-            self._save_download_if_safe(download, save_path)
-
-            return self._build_download_result(save_path, download.url)
-        except (PlaywrightError, OSError) as e:
+            return self._save_download_if_safe(download_info.value, root)
+        except (PlaywrightError, DownloadError, OSError) as e:
             logger.warning("Download failed or timed out: %s", e)
             return None
-
-    def _build_download_result(self, save_path: Path, url: str) -> dict:
-        """Build standardized download result dict."""
-        return {
-            "action": "download",
-            "filename": save_path.name,
-            "path": str(save_path),
-            "size": save_path.stat().st_size,
-            "hash": self._compute_hash(save_path),
-            "url": url,
-        }
 
     def _compute_hash(self, path: Path) -> str:
         """Compute SHA256 hash of a file."""
