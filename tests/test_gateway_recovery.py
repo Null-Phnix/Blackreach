@@ -192,7 +192,7 @@ def test_resume_uses_snapshot_not_fresh_browse_and_allows_only_the_new_leaf(gate
 def test_legacy_job_compares_saved_session_before_resume(gateway, monkeypatch, change):
     gateway._jobs[PARENT].pop("metadata")
     api = MagicMock()
-    state = {"goal": GOAL, "current_step": 3, "session_id": 19}
+    state = {"goal": GOAL, "current_step": 3, "session_id": 19, "legacy_checkpoint_id": CHECKPOINT}
     agent = api._get_agent.return_value
     agent.persistent_memory.load_session_state.return_value = (
         None if change is None else {**state, **change}
@@ -204,7 +204,7 @@ def test_legacy_job_compares_saved_session_before_resume(gateway, monkeypatch, c
     assert resume(gateway).status_code == 202
     child = run_next(gateway)
     if change == {}:
-        api.resume.assert_called_once_with(19, max_steps=5)
+        api.resume.assert_called_once_with(19, max_steps=5, expected_checkpoint_id=CHECKPOINT)
         assert child["success"] and child["result"] == "answer"
     else:
         api.resume.assert_not_called()

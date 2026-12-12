@@ -746,6 +746,10 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             return reject("state_load_failed", str(exc))
         if not state:
             raise SessionNotFoundError(str(session_id))
+        if state.get("checkpoint_id") is None and state.get("legacy_checkpoint_id"):
+            # Use the exact legacy row for the guarded comparison and final
+            # write, without upgrading the stored row on a read or failed goto.
+            state = {**state, "checkpoint_id": state["legacy_checkpoint_id"]}
         if expected_checkpoint_id is not None and (
             not isinstance(expected_checkpoint_id, str) or not expected_checkpoint_id
             or expected_checkpoint_id != state.get("checkpoint_id")

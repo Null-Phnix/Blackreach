@@ -11,6 +11,7 @@ This allows the agent to:
 - Learn from past failures
 """
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -30,6 +31,14 @@ _ACTION_NAMES = frozenset({
     "click", "link", "type", "input", "search", "enter", "press", "press_key",
     "scroll", "navigate", "go", "goto", "visit", "back", "wait", "download",
 })
+
+
+def _legacy_checkpoint_id(row: sqlite3.Row) -> str:
+    """Identify every field of the exact pre-revision snapshot without rewriting it."""
+    data = json.dumps(dict(row), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    # Match the 128-bit shape of modern checkpoint IDs, including when a
+    # navigation failure preserves a legacy row for another gateway attempt.
+    return hashlib.sha256(b"blackreach-legacy-checkpoint-v1\0" + data).hexdigest()[:32]
 
 
 def _checkpoint_history(actions: list) -> list:
@@ -520,16 +529,29 @@ class PersistentMemory:
         finally:
             self._memory_claim.release()
 
+    def _checkpoint_row(self, session_id: int) -> Optional[sqlite3.Row]:
+        """Use the same complete row for a legacy read and its later comparison."""
+        return self._conn.execute(
+            "SELECT * FROM session_state WHERE session_id = ?", (session_id,)
+        ).fetchone()
+
     def _begin_checkpoint_write(self, session_id: int, expected: Optional[str]) -> None:
         """Pin the compare-and-write transaction only for the short SQLite update."""
         if expected is None:
             return
         self._conn.execute("BEGIN IMMEDIATE")
-        row = self._conn.execute(
-            "SELECT memory_json FROM session_state WHERE session_id = ?", (session_id,)
-        ).fetchone()
-        if row is None or json.loads(row["memory_json"]).get("checkpoint_id") != expected:
-            raise CheckpointChangedError("The checkpoint changed during this run.")
+        row = self._checkpoint_row(session_id)
+        if row is not None:
+            try:
+                data = json.loads(row["memory_json"] or "{}")
+                if isinstance(data, dict):
+                    actual = data["checkpoint_id"] if "checkpoint_id" in data else _legacy_checkpoint_id(row)
+                    if actual == expected:
+                        return
+            except (TypeError, ValueError):
+                # A damaged replacement is also a different snapshot. Preserve it.
+                pass
+        raise CheckpointChangedError("The checkpoint changed during this run.")
 
     def end_session(
         self, session_id: int, steps: int, downloads: int, success: bool, *,
@@ -762,15 +784,7 @@ class PersistentMemory:
         Returns:
             Dict with session state or None if not found
         """
-        cursor = self._conn.cursor()
-        cursor.execute("""
-            SELECT session_id, goal, current_step, current_url, status,
-                   memory_json, start_url, max_steps, saved_at
-            FROM session_state
-            WHERE session_id = ?
-        """, (session_id,))
-
-        row = cursor.fetchone()
+        row = self._checkpoint_row(session_id)
         if not row:
             return None
 
@@ -812,6 +826,7 @@ class PersistentMemory:
             "status": row["status"],
             "session_memory": memory,
             "checkpoint_id": memory_data.get("checkpoint_id"),
+            **({"legacy_checkpoint_id": _legacy_checkpoint_id(row)} if "checkpoint_id" not in memory_data else {}),
             "requirements": memory_data.get("requirements"),
             "completion_plan": memory_data.get("completion_plan"),
             "start_url": row["start_url"],

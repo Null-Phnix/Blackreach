@@ -317,6 +317,8 @@ def _resume_run(api: BlackreachAPI, agent, job: dict) -> BrowseResult:
     if (
         not isinstance(state, dict)
         or state.get("checkpoint_id") is not None
+        or not isinstance(state.get("legacy_checkpoint_id"), str)
+        or not _CHECKPOINT_ID_RE.fullmatch(state["legacy_checkpoint_id"])
         or type(state.get("session_id")) is not int
         or state["session_id"] != session_id
         or state.get("goal") != job["goal"]
@@ -330,7 +332,11 @@ def _resume_run(api: BlackreachAPI, agent, job: dict) -> BrowseResult:
             errors=["Saved checkpoint is unavailable or no longer matches this job."],
             failures=1,
         )
-    return api.resume(session_id, max_steps=job["max_steps"])
+    # The guarded read must match this preflight, even for old journals.
+    return api.resume(
+        session_id, max_steps=job["max_steps"],
+        expected_checkpoint_id=state["legacy_checkpoint_id"],
+    )
 
 
 def _run_job(job_id: str) -> None:
