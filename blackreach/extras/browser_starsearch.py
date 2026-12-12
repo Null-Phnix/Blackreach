@@ -9,7 +9,6 @@ import hashlib
 import json
 import logging
 import os
-import random
 import re
 import time
 from pathlib import Path
@@ -62,12 +61,19 @@ LOAD_STATE_TIMEOUT_MS = 10_000
 ELEMENT_WAIT_TIMEOUT_MS = 3_000
 DOWNLOAD_TIMEOUT_MS = 60_000
 
-# Content readiness
-MIN_LINKS_FOR_READY = 3
-MIN_TEXT_LENGTH_FOR_READY = 200
-
-# Challenge handling
-MAX_CHALLENGE_WAIT_S = 30
+# Poll only while the document is genuinely empty or still loading.
+_READINESS = r"""
+(() => {
+    const body = document.body;
+    const text = body ? body.innerText.trim() : "";
+    const loading = /^(loading|please wait|working)\s*[.…!]*$/i.test(text);
+    const control = body && body.querySelector(
+        'a[href],button,input:not([type="hidden"]),select,textarea,[contenteditable="true"]'
+    );
+    return {ready: document.readyState !== "loading" && !!((text && !loading) || control),
+            url: location.href};
+})()
+"""
 
 _sanitize_filename = sanitize_filename
 
@@ -94,6 +100,8 @@ class Hand:
         self._session: Optional[StarSearchSession] = None
         self.download_dir = download_dir or Path("./downloads")
         self.headless = headless
+        self.browser_type = browser_type
+        self.use_cdp = kwargs.get("use_cdp", False)
 
         # Proxy
         self._proxy: Optional[ProxyConfig] = None
@@ -103,7 +111,6 @@ class Hand:
             self._proxy = ProxyConfig.from_url(proxy) if isinstance(proxy, str) else proxy
 
         # State
-        self._mouse_pos = (0, 0)
         self._wake_count = 0
         self._consecutive_errors = 0
         self._download_callback: Optional[Callable] = None
@@ -121,7 +128,7 @@ class Hand:
             self._session.evaluate("document.title")
             self._consecutive_errors = 0
             return True
-        except StarSearchError:
+        except (StarSearchError, OSError):
             self._consecutive_errors += 1
             return False
 
@@ -166,6 +173,10 @@ class Hand:
     def wake(self) -> None:
         if self._session is not None:
             return
+        if self.browser_type != "chromium" or self.use_cdp:
+            raise BrowserNotReadyError(
+                "StarSearch owns its Chromium session. Select Playwright for another browser or CDP."
+            )
         self.download_dir.mkdir(parents=True, exist_ok=True)
         proxy_options = None
         if self._proxy:
@@ -183,30 +194,38 @@ class Hand:
                     "Project_StarSearch/client package before selecting this backend"
                 )
             self._browser = StarSearch()
-        self._session = self._browser.new_session(
-            proxy=proxy_options,
-            locale="en-US",
-            human_level=int(os.environ.get("BLACKREACH_HUMAN_LEVEL", "1")),
-        )
+        try:
+            self._session = self._browser.new_session(
+                proxy=proxy_options,
+                locale="en-US",
+                human_level=int(os.environ.get("BLACKREACH_HUMAN_LEVEL", "1")),
+            )
+        except BaseException:
+            try:
+                self.close()
+            except Exception:
+                logger.warning("Could not close the failed StarSearch connection")
+            raise
         self._wake_count += 1
 
     def sleep(self, keep_alive: bool = False) -> None:
-        """Release the session unless the caller explicitly requested reuse."""
+        """Release the remote session and local connection, leaving the daemon running."""
         if keep_alive:
             return
-        if self._session:
-            self._session.close()
-            self._session = None
-        self._current_proxy = None
+        session, client = self._session, self._browser
+        self._session = self._browser = self._current_proxy = None
+        try:
+            if session is not None:
+                session.close()
+        finally:
+            if client is not None:
+                client.close()
 
     def _release_all_keys(self) -> None:
-        """Compatibility hook; StarSearch sends discrete key events per command."""
-        return None
+        """The daemon sends discrete events and retains no held modifier keys."""
 
     def close(self) -> None:
         self.sleep()
-        if self._browser:
-            self._browser.close()
 
     def __enter__(self) -> "Hand":
         self.wake()
@@ -246,7 +265,7 @@ class Hand:
             self._wait_for_dynamic_content()
         if handle_popups:
             self._try_dismiss_popups()
-        return {"action": "goto", "url": url}
+        return {"action": "goto", "url": self.get_url(), "requested_url": url}
 
     def get_title(self, retries: int = 3) -> str:
         self._ensure_session()
@@ -278,67 +297,57 @@ class Hand:
     def click(self, selector: Union[str, List[str]], human: bool = None, **kwargs) -> dict:
         self._ensure_session()
         selectors = selector if isinstance(selector, list) else [selector]
-        used = None
+        if not selectors or not all(isinstance(sel, str) and sel.strip() for sel in selectors):
+            raise InvalidActionArgsError("click", "Expected a non-empty selector")
         for sel in selectors:
             try:
                 self._session.click(sel, human=human if human is not None else True)
-                used = sel
-                break
+                return {"action": "click", "selector": sel}
             except StarSearchElementNotFound:
+                # Try another selector only when the daemon reports no target.
                 continue
-        if used is None:
-            raise ElementNotFoundError(selector=str(selectors[0]))
-        return {"action": "click", "selector": used}
+        raise ElementNotFoundError(selector=selectors[0])
 
     def type(self, selector: str, text: str, human: bool = None, clear: bool = True, **kwargs) -> dict:
         self._ensure_session()
-        selector_js = json.dumps(selector)
-        text_js = json.dumps(text)
-        # Focus and clear the element via JS first (works with data-br-id selectors)
-        if clear:
-            self._session.evaluate(f"""
-            (() => {{
-                const el = document.querySelector({selector_js});
-                if (el) {{ el.focus(); el.value = ''; }}
-            }})()
-            """)
-        # Try StarSearch native type first (better humanization)
-        try:
-            self._session.type(selector, text, human=human if human is not None else True)
-        except (StarSearchError, StarSearchElementNotFound):
-            # Fallback: set value via JS and dispatch events
-            self._session.evaluate(f"""
-            (() => {{
-                const el = document.querySelector({selector_js});
-                if (el) {{
-                    el.focus();
-                    el.value = {text_js};
-                    el.dispatchEvent(new Event('input', {{bubbles: true}}));
-                    el.dispatchEvent(new Event('change', {{bubbles: true}}));
-                }}
-            }})()
-            """)
+        # Check the target first. A missing or disabled field must not turn into
+        # a successful action. Never resend text if the native command fails.
+        ready = self._session.evaluate(f"""
+        (() => {{
+            const el = document.querySelector({json.dumps(selector)});
+            if (!el || el.disabled || el.readOnly || !el.getClientRects().length) return false;
+            if (!el.matches('input, textarea') && !el.isContentEditable) return false;
+            el.focus();
+            if ({json.dumps(clear)}) {{
+                if (el.isContentEditable) el.textContent = '';
+                else el.value = '';
+            }}
+            return true;
+        }})()
+        """)
+        if ready is not True:
+            raise ElementNotFoundError(selector=selector)
+        self._session.type(selector, text, human=human if human is not None else True)
         return {"action": "type", "selector": selector, "text": text}
 
     def press(self, key: str) -> dict:
         self._ensure_session()
-        key_js = json.dumps(key)
         self._session.evaluate(f"""
         (() => {{
-            const el = document.activeElement || document;
-            const opts = {{key: {key_js}, code: {key_js}, bubbles: true, cancelable: true}};
-            el.dispatchEvent(new KeyboardEvent('keydown', opts));
-            el.dispatchEvent(new KeyboardEvent('keypress', opts));
+            const el = document.activeElement || document.body;
+            if (!el) return false;
+            const key = {json.dumps(key)};
+            const opts = {{key, code: key, bubbles: true, cancelable: true}};
+            const allowed = el.dispatchEvent(new KeyboardEvent('keydown', opts)) &&
+                            el.dispatchEvent(new KeyboardEvent('keypress', opts));
             el.dispatchEvent(new KeyboardEvent('keyup', opts));
-            if ({key_js} === 'Enter') {{
+            if (allowed && key === 'Enter' && el.tagName !== 'TEXTAREA' && !el.isContentEditable) {{
                 const form = el.closest('form');
-                if (form) {{
-                    try {{ form.requestSubmit(); }} catch(e) {{ form.submit(); }}
-                }}
+                if (form && form.requestSubmit) form.requestSubmit();
             }}
+            return true;
         }})()
         """)
-        time.sleep(random.uniform(0.05, 0.15))
         return {"action": "press", "key": key}
 
     def scroll(self, direction: str = "down", amount: int = 500, human: bool = None, **kwargs) -> dict:
@@ -355,21 +364,22 @@ class Hand:
 
     def get_html(self, wait_for_load: bool = True, retries: int = 3, ensure_content: bool = False) -> str:
         self._ensure_session()
-        if wait_for_load:
-            self._wait_for_dynamic_content(timeout=LOAD_STATE_TIMEOUT_MS)
-        for attempt in range(retries):
+        attempts = max(1, retries)
+        for attempt in range(attempts):
             try:
-                html = self._session.get_content().html
-                if ensure_content and html and '<a ' not in html.lower() and attempt < retries - 1:
-                    time.sleep(2)
-                    continue
-                return html
-            except StarSearchError:
-                if attempt < retries - 1:
-                    time.sleep(1)
-                else:
+                content = self._session.get_content()
+            except StarSearchTimeoutError:
+                if attempt + 1 >= attempts:
                     raise
-        return ""
+                continue
+            html = content.html or ""
+            text = getattr(content, "text", "") or ""
+            # A receipt or article can be complete without a single link.
+            if not wait_for_load or text.strip() or (html and not ensure_content):
+                return html
+            if attempt + 1 < attempts:
+                self._wait_for_dynamic_content(timeout=1000)
+        return html
 
     def get_url(self) -> str:
         self._ensure_session()
@@ -578,55 +588,32 @@ class Hand:
             self.wake()
 
     def _wait_for_dynamic_content(self, timeout: int = LOAD_STATE_TIMEOUT_MS) -> bool:
-        """Wait for page to have meaningful content."""
+        """Observe short documents and forms without link or length quotas."""
         deadline = time.monotonic() + timeout / 1000
         while time.monotonic() < deadline:
-            try:
-                result = self._session.evaluate("""
-                (() => {
-                    const links = document.querySelectorAll('a').length;
-                    const text = document.body ? document.body.innerText.length : 0;
-                    return {links, text};
-                })()
-                """)
-                if result and result.get("links", 0) >= MIN_LINKS_FOR_READY and result.get("text", 0) >= MIN_TEXT_LENGTH_FOR_READY:
-                    return True
-            except StarSearchError:
-                pass
-            time.sleep(0.5)
+            result = self._session.evaluate(_READINESS)
+            if isinstance(result, dict) and result.get("ready") is True:
+                return True
+            time.sleep(min(0.15, max(0, deadline - time.monotonic())))
         return False
 
     def _try_dismiss_popups(self) -> dict:
-        """Try to dismiss common popups and cookie banners."""
-        dismissed = 0
+        """Dismiss a visible dialog only through an explicit close control."""
         try:
             result = self._session.evaluate("""
-            (() => {
-                let count = 0;
-                const selectors = [
-                    '[class*="cookie"] button', '[class*="consent"] button',
-                    '[id*="cookie"] button', '[id*="consent"] button',
-                    'button[class*="accept"]', 'button[class*="agree"]',
-                    'button[class*="close"]', '[class*="modal"] button[class*="close"]',
-                    '[class*="popup"] button[class*="close"]',
-                    '[aria-label="Close"]', '[aria-label="close"]',
-                ];
-                for (const sel of selectors) {
-                    const els = document.querySelectorAll(sel);
-                    for (const el of els) {
-                        if (el.offsetParent !== null) {
-                            el.click();
-                            count++;
-                        }
-                    }
-                }
-                return count;
-            })()
+                (() => {
+                    const buttons = document.querySelectorAll(
+                        '[role="dialog"] button[aria-label="close" i],dialog[open] button[aria-label="close" i]'
+                    );
+                    const button = Array.from(buttons).find(el => !el.disabled && el.getClientRects().length);
+                    if (!button) return 0;
+                    button.click();
+                    return 1;
+                })()
             """)
-            dismissed = result or 0
-        except StarSearchError:
-            pass
-        return {"action": "dismiss_popups", "dismissed": dismissed}
+        except StarSearchTimeoutError:
+            result = 0
+        return {"action": "dismiss_popups", "dismissed": result or 0}
 
     # ── properties for compatibility ──
 
@@ -634,7 +621,9 @@ class Hand:
     def page(self):
         """Return a compatibility shim that exposes evaluate() and keyboard
         so existing code (dom_walker, agent action dispatch) keeps working."""
-        return _PageShim(self._session)
+        if self._session is None:
+            raise BrowserNotReadyError()
+        return _PageShim(self)
 
     @property
     def selector(self):
@@ -649,154 +638,90 @@ class Hand:
         raise NotImplementedError("WaitConditions not available with StarSearch. Use wait_and_click() instead.")
 
 
-class _KeyboardShim:
-    """Minimal keyboard interface matching Playwright's page.keyboard."""
+class _Locator:
+    """Use the same checked click and input paths as direct Hand calls."""
 
-    def __init__(self, session):
-        self._session = session
-
-    def press(self, key: str):
-        # Dispatch key events on the currently focused element (not document)
-        # For Enter: also trigger form submission if the element is in a form
-        key_js = json.dumps(key)
-        self._session.evaluate(f"""
-        (() => {{
-            const el = document.activeElement || document;
-            const opts = {{key: {key_js}, code: {key_js}, bubbles: true, cancelable: true}};
-            el.dispatchEvent(new KeyboardEvent('keydown', opts));
-            el.dispatchEvent(new KeyboardEvent('keypress', opts));
-            el.dispatchEvent(new KeyboardEvent('keyup', opts));
-            if ({key_js} === 'Enter') {{
-                // Try to submit the form the element belongs to
-                const form = el.closest('form');
-                if (form) {{
-                    // requestSubmit respects validation, submit() bypasses it
-                    try {{ form.requestSubmit(); }} catch(e) {{ form.submit(); }}
-                }}
-            }}
-        }})()
-        """)
-        time.sleep(random.uniform(0.05, 0.15))
-
-
-class _LocatorShim:
-    """Minimal locator matching Playwright's page.locator()."""
-
-    def __init__(self, session, selector: str):
-        self._session = session
-        self._selector = selector
+    def __init__(self, page, selector):
+        self.page = page
+        self.selector = selector
 
     @property
     def first(self):
         return self
 
     def count(self) -> int:
-        try:
-            result = self._session.evaluate(
-                f"document.querySelectorAll({json.dumps(self._selector)}).length"
-            )
-            return int(result) if result else 0
-        except Exception:
-            return 0
+        return int(self.page.evaluate(f"document.querySelectorAll({json.dumps(self.selector)}).length"))
 
     def click(self, **kwargs):
-        # Try StarSearch native click first (better humanization, mouse events)
-        try:
-            self._session.click(self._selector)
-        except (StarSearchError, StarSearchElementNotFound, Exception):
-            # Fallback: JS click with scrollIntoView (works for data-br-id selectors)
-            clicked = self._session.evaluate(
-                f"(() => {{ const el = document.querySelector({json.dumps(self._selector)}); "
-                f"if (el) {{ el.scrollIntoView({{block:'center'}}); el.click(); return true; }} return false; }})()"
-            )
-            if not clicked:
-                raise ElementNotFoundError(selector=self._selector)
+        self.page.hand.click(self.selector)
 
-    def fill(self, value: str, **kwargs):
-        # Use JS to clear and set value, then dispatch input event
-        self._session.evaluate(
-            f"(() => {{ const el = document.querySelector({json.dumps(self._selector)}); "
-            f"if (el) {{ el.focus(); el.value = ''; el.value = {json.dumps(value)}; "
-            f"el.dispatchEvent(new Event('input', {{bubbles:true}})); "
-            f"el.dispatchEvent(new Event('change', {{bubbles:true}})); }} }})()"
-        )
+    def fill(self, value, **kwargs):
+        self.page.hand.type(self.selector, value, human=False)
 
-    def is_visible(self) -> bool:
-        try:
-            result = self._session.evaluate(
-                f"!!document.querySelector({json.dumps(self._selector)}) && "
-                f"document.querySelector({json.dumps(self._selector)}).offsetParent !== null"
-            )
-            return bool(result)
-        except Exception:
-            return False
+    def is_visible(self):
+        return bool(self.page.evaluate(
+            f"document.querySelector({json.dumps(self.selector)})?.getClientRects().length"
+        ))
 
 
-class _GetByTextShim:
-    """Minimal shim for page.get_by_text()."""
-
-    def __init__(self, session, text: str, exact: bool = False):
-        self._session = session
-        self._text = text
-        self._exact = exact
+class _TextLocator:
+    def __init__(self, page, text, exact):
+        self.page, self.text, self.exact = page, text, exact
 
     @property
     def first(self):
         return self
 
     def click(self, **kwargs):
-        script = f"""
-        (() => {{
-            const wanted = {json.dumps(self._text)};
-            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-            while (walker.nextNode()) {{
-                if (walker.currentNode.textContent.includes(wanted)) {{
-                    walker.currentNode.parentElement.click();
-                    return true;
-                }}
-            }}
-            return false;
-        }})()
-        """
-        self._session.evaluate(script)
+        clicked = self.page.evaluate("""
+            ({text, exact}) => {
+                const items = document.querySelectorAll('a,button,label,summary,[role="button"],[role="link"]');
+                const match = Array.from(items).find(el => {
+                    if (el.disabled || !el.getClientRects().length) return false;
+                    const label = (el.innerText || el.getAttribute('aria-label') || '').trim();
+                    return exact ? label === text : label.includes(text);
+                });
+                if (!text || !match) return false;
+                match.click();
+                return true;
+            }
+        """, {"text": self.text, "exact": self.exact})
+        if clicked is not True:
+            raise ElementNotFoundError(text=self.text)
 
 
 class _PageShim:
-    """Thin compatibility layer so code using hand.page.evaluate(),
-    hand.page.keyboard.press(), hand.page.locator(), and
-    hand.page.get_by_text() keeps working with StarSearch."""
+    """Narrow page interface bound to a single StarSearch session."""
 
-    def __init__(self, session):
-        self._session = session
-        self.keyboard = _KeyboardShim(session)
+    def __init__(self, hand):
+        self._hand, self._session = hand, hand._session
+        self.keyboard = self
 
     @property
-    def url(self) -> str:
-        try:
-            return self._session.evaluate("window.location.href") or ""
-        except Exception:
-            return ""
+    def hand(self):
+        if self._hand._session is not self._session:
+            raise BrowserNotReadyError("This page belongs to a closed StarSearch session")
+        return self._hand
+
+    @property
+    def url(self):
+        return self.hand.get_url()
 
     def evaluate(self, expression, arg=None):
+        # The client evaluates JavaScript strings. The DOM walker supplies a
+        # function plus a JSON argument, which Playwright would call for us.
         if arg is not None:
-            import json
-            arg_json = json.dumps(arg)
-            # Playwright evaluate: if expression is a function like (arg) => {...},
-            # it calls the function with the arg. We replicate this by wrapping
-            # the function expression as an IIFE with the arg injected.
-            stripped = expression.strip()
-            if stripped.startswith("(") or stripped.startswith("function"):
-                expression = f"({stripped})({arg_json})"
-            else:
-                expression = f"((__arg) => {{ {stripped} }})({arg_json})"
-        return self._session.evaluate(expression)
+            expression = f"({expression.strip()})({json.dumps(arg)})"
+        return self.hand._session.evaluate(expression)
 
-    def locator(self, selector: str):
-        return _LocatorShim(self._session, selector)
+    def press(self, key):
+        self.hand.press(key)
 
-    def get_by_text(self, text: str, exact: bool = False):
-        return _GetByTextShim(self._session, text, exact)
+    def locator(self, selector):
+        return _Locator(self, selector)
+
+    def get_by_text(self, text, exact=False):
+        return _TextLocator(self, text, exact)
 
 
-# Alias for backwards compatibility
 Browser = Hand
