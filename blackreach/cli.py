@@ -41,6 +41,7 @@ from blackreach.exceptions import BlackreachError, SessionNotFoundError
 from blackreach.job_cli import jobs
 from blackreach.requirement_cli import options_to_requirements, plan_command, requirement_options
 from blackreach.run_status import answer_text, describe_run
+from blackreach.verify_receipt import verify_command
 
 # Global reference to active agent for cleanup
 _active_agent = None
@@ -255,6 +256,7 @@ def cli(ctx):
 
 cli.add_command(plan_command)
 cli.add_command(jobs)
+cli.add_command(verify_command)
 
 
 def _make_llm_config(provider: str, model: str, cfg=None):

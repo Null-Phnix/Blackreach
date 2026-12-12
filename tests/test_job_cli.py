@@ -448,3 +448,68 @@ def test_registered_command_does_not_start_interactive_setup(transport, monkeypa
     result = CliRunner().invoke(cli, ["jobs", "status", JOB, "--json"])
     assert result.exit_code == 0 and json.loads(result.output)["job_id"] == JOB
     setup.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "name, hashes",
+    [
+        ("../paper.pdf", {"paper.pdf": "a" * 64}),
+        ("/private/report.pdf", {"/private/report.pdf": "a" * 64}),
+        ("file.txt", {"file.txt": "not-a-hash"}),
+        ("report.pdf", {"another.pdf": "a" * 64}),
+        ("data.pdf", {"data.pdf": "a" * 64, "extra.pdf": "a" * 64}),
+        ("control\nname", {"control\nname": "a" * 64}),
+    ],
+)
+def test_receipt_is_not_rebound_to_a_sanitized_or_different_name(transport, name, hashes):
+    transport.responses.append(
+        (
+            200,
+            {
+                "job_id": JOB,
+                "status": "done",
+                "run_status": "success",
+                "success": True,
+                "downloads": [name],
+                "metadata": {"download_hashes": hashes},
+            },
+        )
+    )
+    response = as_json("status", JOB, exit_code=1)
+    assert response["code"] == "invalid_response"
+    assert "download_hashes" not in response and "private" not in response["error"]
+
+
+def test_receipt_exports_no_extra_worker_fields(transport):
+    name = "paper.pdf"
+    transport.responses.append(
+        (
+            200,
+            {
+                "job_id": JOB,
+                "status": "done",
+                "run_status": "success",
+                "success": True,
+                "downloads": [name],
+                "metadata": {
+                    "download_hashes": {name: "A" * 64},
+                    "completion_plan": {
+                        "minimum_files": 1,
+                        "expected_type": "pdf",
+                        "minimum_sources": 0,
+                        "require_answer": False,
+                    },
+                    "private_note": "hidden-annotation",
+                    "checkpoint_id": "hidden-annotation",
+                },
+            },
+        )
+    )
+    response = as_json("status", JOB)
+    assert response["download_hashes"] == {name: "a" * 64}
+    assert response["completion_plan"] == {
+        "minimum_files": 1,
+        "expected_type": "pdf",
+        "sha256": None,
+    }
+    assert "hidden-annotation" not in str(response)

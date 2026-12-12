@@ -231,6 +231,47 @@ def _sources(metadata: object, token: str) -> list[dict]:
     return result
 
 
+def _include_file_proof(data: dict, result: dict, token: str) -> None:
+    """Export receipts only for exact, safe names. Never bind hashes to a shortened path."""
+    from blackreach.verify_receipt import is_receipt_filename, receipt_criteria
+
+    metadata = data.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise _JobError("invalid_response")
+    hashes = metadata.get("download_hashes")
+    if hashes is None:
+        return  # Older workers supplied a display list only.
+    if not isinstance(hashes, dict):
+        raise _JobError("invalid_response")
+    names = data.get("downloads", [])
+    if not names and not hashes:
+        return
+    if (
+        not isinstance(names, list)
+        or names != result.get("downloads")
+        or not all(is_receipt_filename(name) for name in names)
+        or len(set(names)) != len(names)
+        or set(names) != set(hashes)
+    ):
+        raise _JobError("invalid_response")
+    if any(
+        not isinstance(value, str)
+        or not re.fullmatch(r"[0-9a-fA-F]{64}", value)
+        or (token and token in value)
+        for value in hashes.values()
+    ):
+        raise _JobError("invalid_response")
+    try:
+        policy, minimum = receipt_criteria(data, metadata)
+    except (TypeError, ValueError):
+        raise _JobError("invalid_response") from None
+    if token and policy.sha256 and token in policy.sha256:
+        raise _JobError("invalid_response")
+    result["download_hashes"] = {name: digest.lower() for name, digest in hashes.items()}
+    if minimum is not None:
+        result["completion_plan"] = {**policy.to_dict(), "minimum_files": minimum}
+
+
 def _summary(data: dict, token: str) -> dict:
     """Select public result fields. Never copy raw diagnostics, request data or secrets."""
     job_id, status = data["job_id"], data["status"]
@@ -277,7 +318,8 @@ def _summary(data: dict, token: str) -> dict:
     # Finalization can fail after the model supplied an answer. Keep that
     # evidence alongside the failure without reflecting raw worker diagnostics.
     has_answer = status == "done" or (
-        status == "failed" and run_status == "error"
+        status == "failed"
+        and run_status == "error"
         and result.get("stop_reason") in ("cleanup_failed", "log_write_failed")
     )
     if has_answer and isinstance(data.get("result"), str) and data["result"]:
@@ -288,6 +330,7 @@ def _summary(data: dict, token: str) -> dict:
             for item in data["downloads"]
             if isinstance(item, str)
         ]
+    _include_file_proof(data, result, token)
     sources = _sources(data.get("metadata"), token)
     if sources:
         result["sources"] = sources
