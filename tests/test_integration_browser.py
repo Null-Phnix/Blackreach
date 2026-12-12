@@ -19,7 +19,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def browser(tmp_path):
+def browser(chromium_runtime, tmp_path):
     """Create a browser instance for testing."""
     hand = Hand(
         headless=True,
@@ -301,6 +301,7 @@ class TestBrowserHelperProperties:
 class TestBrowserDownloadSetup:
     """Integration tests for download configuration."""
 
+    @pytest.mark.usefixtures("chromium_runtime")
     def test_download_dir_created(self, download_dir):
         """Download directory is created on wake."""
         hand = Hand(headless=True, download_dir=download_dir)
@@ -310,16 +311,16 @@ class TestBrowserDownloadSetup:
 
         hand.sleep()
 
-    def test_set_download_callback(self, browser):
+    def test_set_download_callback(self, unstarted_browser):
         """Download callback can be set."""
         callback_called = []
 
         def callback(download):
             callback_called.append(download)
 
-        browser.set_download_callback(callback)
+        unstarted_browser.set_download_callback(callback)
 
-        assert browser._download_callback is not None
+        assert unstarted_browser._download_callback is not None
 
 
 # =============================================================================
@@ -329,10 +330,10 @@ class TestBrowserDownloadSetup:
 class TestBrowserHumanBehavior:
     """Integration tests for human-like behavior."""
 
-    def test_human_delay_waits(self, browser):
+    def test_human_delay_waits(self, unstarted_browser):
         """_human_delay() actually waits."""
         start = time.time()
-        browser._human_delay(0.1, 0.2)
+        unstarted_browser._human_delay(0.1, 0.2)
         elapsed = time.time() - start
 
         assert elapsed >= 0.1
@@ -345,6 +346,7 @@ class TestBrowserHumanBehavior:
 class TestBrowserCleanup:
     """Integration tests for browser cleanup."""
 
+    @pytest.mark.usefixtures("chromium_runtime")
     def test_sleep_closes_browser(self):
         """sleep() properly closes the browser."""
         hand = Hand(headless=True)
@@ -406,35 +408,35 @@ class TestBrowserErrorHandling:
 class TestBrowserHashComputation:
     """Integration tests for file hash computation."""
 
-    def test_compute_hash_returns_string(self, browser, tmp_path):
+    def test_compute_hash_returns_string(self, unstarted_browser, tmp_path):
         """_compute_hash() returns a hash string."""
         # Create a test file
         test_file = tmp_path / "test.txt"
         test_file.write_text("test content")
 
-        hash_val = browser._compute_hash(test_file)
+        hash_val = unstarted_browser._compute_hash(test_file)
 
         assert isinstance(hash_val, str)
         assert len(hash_val) == 64  # SHA-256 hex length
 
-    def test_compute_hash_consistent(self, browser, tmp_path):
+    def test_compute_hash_consistent(self, unstarted_browser, tmp_path):
         """_compute_hash() returns same hash for same content."""
         test_file = tmp_path / "test.txt"
         test_file.write_text("same content")
 
-        hash1 = browser._compute_hash(test_file)
-        hash2 = browser._compute_hash(test_file)
+        hash1 = unstarted_browser._compute_hash(test_file)
+        hash2 = unstarted_browser._compute_hash(test_file)
 
         assert hash1 == hash2
 
-    def test_compute_hash_different_content(self, browser, tmp_path):
+    def test_compute_hash_different_content(self, unstarted_browser, tmp_path):
         """_compute_hash() returns different hash for different content."""
         file1 = tmp_path / "file1.txt"
         file2 = tmp_path / "file2.txt"
         file1.write_text("content 1")
         file2.write_text("content 2")
 
-        hash1 = browser._compute_hash(file1)
-        hash2 = browser._compute_hash(file2)
+        hash1 = unstarted_browser._compute_hash(file1)
+        hash2 = unstarted_browser._compute_hash(file2)
 
         assert hash1 != hash2

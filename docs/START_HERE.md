@@ -15,12 +15,19 @@ uv sync --locked --extra dev --extra server
 .venv/bin/python -m playwright install chromium
 export BLACKREACH_BROWSER_BACKEND=playwright
 .venv/bin/blackreach doctor --offline --probe-browser --json
-.venv/bin/python -m pytest -q
+.venv/bin/python -m pytest -q --require-chromium
 ```
 
-The full suite exercises real browser sessions against local fixtures. A
-Python environment with the Playwright module alone cannot run those tests.
-The host needs the Chromium executable and its system libraries.
+The full suite exercises real browser sessions against local fixtures. Use
+`--require-chromium` for release checks and workstation verification. The
+GitHub workflow installs the browser and system libraries and runs this same
+strict suite on each supported CI Python version.
+
+On a host without a browser binary, `.venv/bin/python -m pytest -q -rs`
+runs the portable tests and reports which cases need Chromium. A missing
+Playwright driver, a broken installation, missing system libraries and
+unexpected launch errors still fail. A portable run alone cannot verify the
+browser. Record the strict result against the same revision separately.
 
 ## Check an installed StarSearch engine
 

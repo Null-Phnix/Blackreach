@@ -178,11 +178,11 @@ A saved decision budget is cumulative: `blackreach run --resume 7 --steps 60`
 allows up to 60 decisions in total. Resume restores task progress, not logged-in
 browser cookies, and does not promise exactly-once side effects across a crash.
 
-Run offline unit tests and the loopback navigation integration test:
+Run the complete suite, including Chromium on local fixtures. The
+[testing guide](CONTRIBUTING.md#running-tests) also covers browser-free hosts.
 
 ```bash
-uv run pytest tests/ -m "not integration and not network"
-uv run pytest tests/test_runtime_navigation_integration.py
+.venv/bin/python -m pytest tests/ --require-chromium -q
 ```
 
 ## Public boundary

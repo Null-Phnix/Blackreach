@@ -365,6 +365,7 @@ def test_browser_rejects_non_string_metadata_before_staging(tmp_path):
 
 
 @pytest.mark.integration
+@pytest.mark.usefixtures("chromium_runtime")
 def test_offline_chromium_blob_download_preserves_an_existing_file(tmp_path):
     """Exercise Playwright's real save_as with no web server, live site or persistent profile."""
     from playwright.sync_api import sync_playwright

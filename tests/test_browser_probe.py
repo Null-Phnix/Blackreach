@@ -88,6 +88,7 @@ def test_starsearch_doctor_does_not_require_a_playwright_install(monkeypatch):
 
 
 @pytest.mark.integration
+@pytest.mark.usefixtures("chromium_runtime")
 def test_installed_chromium_can_complete_the_probe():
     response = invoke("--probe-browser")
     body = json.loads(response.output)

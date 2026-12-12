@@ -11,6 +11,7 @@ from blackreach.agent import Agent, BrowserMode
 
 
 @pytest.mark.integration
+@pytest.mark.usefixtures("chromium_runtime")
 def test_lightweight_keeps_origin_relative_script_and_link(tmp_path):
     (tmp_path / "index.html").write_text(
         "<html><head><title>Source</title><script src='/app.js'></script></head>"

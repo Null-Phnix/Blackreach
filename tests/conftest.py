@@ -618,6 +618,41 @@ def mock_server_with_pages(mock_server, simple_html, form_page_html, dynamic_con
 # FIXTURES: Browser Testing
 # =============================================================================
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--require-chromium",
+        action="store_true",
+        help="Fail browser tests if the Playwright Chromium executable is missing.",
+    )
+
+
+@pytest.fixture(scope="session")
+def chromium_runtime(pytestconfig):
+    """Only an absent headless executable is optional in a portable test run."""
+    from playwright.sync_api import Error, sync_playwright
+
+    with sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(headless=True)
+        except Error as exc:
+            # The headless shell can be installed without the desktop executable.
+            # Preserve every other failure, including unusable browser installations.
+            if pytestconfig.getoption("--require-chromium") or not str(exc).startswith(
+                "BrowserType.launch: Executable doesn't exist at "
+            ):
+                raise
+            pytest.skip("Playwright Chromium absent. Run python -m playwright install chromium")
+        browser.close()
+
+
+@pytest.fixture
+def unstarted_browser(tmp_path):
+    """Methods that need no page should still be tested on browser-free hosts."""
+    from blackreach.browser import Hand
+
+    return Hand(headless=True, download_dir=tmp_path / "downloads")
+
+
 @pytest.fixture
 def browser_config():
     """Default browser configuration for testing."""
@@ -641,7 +676,7 @@ def browser_config():
 
 
 @pytest.fixture
-def browser(browser_config, download_dir):
+def browser(chromium_runtime, browser_config, download_dir):
     """
     Create a real browser instance for integration testing.
 

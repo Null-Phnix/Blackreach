@@ -60,6 +60,7 @@ class TestBrowserInitialization:
         assert hand._browser is None
         assert hand._page is None
 
+    @pytest.mark.usefixtures("chromium_runtime")
     def test_browser_wake_initializes_playwright(self, download_dir):
         """wake() initializes playwright and browser."""
         hand = Hand(headless=True, download_dir=download_dir)
@@ -72,6 +73,7 @@ class TestBrowserInitialization:
         finally:
             hand.sleep()
 
+    @pytest.mark.usefixtures("chromium_runtime")
     def test_browser_sleep_cleans_up(self, download_dir):
         """sleep() properly cleans up browser resources."""
         hand = Hand(headless=True, download_dir=download_dir)
@@ -83,6 +85,7 @@ class TestBrowserInitialization:
         assert hand._page is None
         assert not hand.is_awake
 
+    @pytest.mark.usefixtures("chromium_runtime")
     def test_browser_double_sleep_safe(self, download_dir):
         """Calling sleep() twice is safe."""
         hand = Hand(headless=True, download_dir=download_dir)
@@ -99,6 +102,7 @@ class TestBrowserInitialization:
         """Browser reports healthy after wake."""
         assert browser.is_healthy()
 
+    @pytest.mark.usefixtures("chromium_runtime")
     def test_browser_ensure_awake_when_asleep(self, download_dir):
         """ensure_awake() starts browser if not awake."""
         hand = Hand(headless=True, download_dir=download_dir)
@@ -378,16 +382,16 @@ class TestDownloadFlow:
         with pytest.raises(InvalidActionArgsError):
             browser.download_file()
 
-    def test_set_download_callback(self, browser):
+    def test_set_download_callback(self, unstarted_browser):
         """Download callback can be set."""
         callback = Mock()
-        browser.set_download_callback(callback)
+        unstarted_browser.set_download_callback(callback)
 
-        assert browser._download_callback is callback
+        assert unstarted_browser._download_callback is callback
 
-    def test_get_pending_downloads_returns_list(self, browser):
+    def test_get_pending_downloads_returns_list(self, unstarted_browser):
         """get_pending_downloads() returns a list."""
-        downloads = browser.get_pending_downloads()
+        downloads = unstarted_browser.get_pending_downloads()
 
         assert isinstance(downloads, list)
 
@@ -799,35 +803,35 @@ class TestBrowserHelperProperties:
 class TestHashComputation:
     """Tests for file hash computation."""
 
-    def test_compute_hash_returns_string(self, browser, temp_dir):
+    def test_compute_hash_returns_string(self, unstarted_browser, temp_dir):
         """_compute_hash() returns a hex string."""
         test_file = temp_dir / "hash_test.txt"
         test_file.write_text("Test content")
 
-        hash_val = browser._compute_hash(test_file)
+        hash_val = unstarted_browser._compute_hash(test_file)
 
         assert isinstance(hash_val, str)
         assert len(hash_val) == 64  # SHA-256 produces 64 hex chars
 
-    def test_compute_hash_consistent(self, browser, temp_dir):
+    def test_compute_hash_consistent(self, unstarted_browser, temp_dir):
         """_compute_hash() returns same hash for same content."""
         test_file = temp_dir / "consistent.txt"
         test_file.write_text("Same content")
 
-        hash1 = browser._compute_hash(test_file)
-        hash2 = browser._compute_hash(test_file)
+        hash1 = unstarted_browser._compute_hash(test_file)
+        hash2 = unstarted_browser._compute_hash(test_file)
 
         assert hash1 == hash2
 
-    def test_compute_hash_different_for_different_content(self, browser, temp_dir):
+    def test_compute_hash_different_for_different_content(self, unstarted_browser, temp_dir):
         """_compute_hash() returns different hash for different content."""
         file1 = temp_dir / "file1.txt"
         file2 = temp_dir / "file2.txt"
         file1.write_text("Content A")
         file2.write_text("Content B")
 
-        hash1 = browser._compute_hash(file1)
-        hash2 = browser._compute_hash(file2)
+        hash1 = unstarted_browser._compute_hash(file1)
+        hash2 = unstarted_browser._compute_hash(file2)
 
         assert hash1 != hash2
 
@@ -839,10 +843,10 @@ class TestHashComputation:
 class TestHumanBehavior:
     """Tests for human-like behavior features."""
 
-    def test_human_delay_waits(self, browser):
+    def test_human_delay_waits(self, unstarted_browser):
         """_human_delay() actually waits."""
         start = time.time()
-        browser._human_delay(0.1, 0.2)
+        unstarted_browser._human_delay(0.1, 0.2)
         elapsed = time.time() - start
 
         assert elapsed >= 0.1

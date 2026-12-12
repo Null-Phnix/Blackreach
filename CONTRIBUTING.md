@@ -9,14 +9,14 @@ Thank you for your interest in contributing to Blackreach! This document explain
 1. **Clone the repository**
 
    ```bash
-   git clone https://github.com/phnix/blackreach
-   cd blackreach
+   git clone https://github.com/Null-Phnix/Blackreach
+   cd Blackreach
    ```
 
 2. **Install in editable mode with dev dependencies**
 
    ```bash
-   pip install -e ".[dev]"
+   pip install -e ".[dev,server]"
    ```
 
 3. **Install the Playwright browser**
@@ -29,33 +29,30 @@ Thank you for your interest in contributing to Blackreach! This document explain
 
    ```bash
    blackreach --version
-   pytest tests/ -q --tb=short -x --ignore=tests/test_integration.py --ignore=tests/test_agent_e2e.py
+   python -m pytest tests/ -q --require-chromium
    ```
 
 ---
 
 ## Running Tests
 
-Run the full unit test suite:
+Run the complete suite with a real Chromium browser. This is the required
+browser check for a release or a change to either adapter.
 
 ```bash
-pytest tests/ -q --tb=short
+python -m pytest tests/ --require-chromium -q
 ```
 
-Run with coverage:
+For a host without the Chromium executable, run the portable checks and
+inspect the missing prerequisites. Tests that launch Chromium use the
+`chromium_runtime` fixture directly or through `browser`. Keep browser-free
+checks independent of that fixture. See [setup](docs/START_HERE.md).
 
 ```bash
-pytest tests/ --cov=blackreach --cov-report=term-missing -q
+python -m pytest tests/ -q -rs
 ```
 
-Skip slow integration tests (which require a live browser):
-
-```bash
-pytest tests/ -q --ignore=tests/test_integration.py \
-    --ignore=tests/test_agent_e2e.py \
-    --ignore=tests/test_integration_browser.py \
-    --ignore=tests/test_integration_agent.py
-```
+To collect coverage, add `--cov=blackreach --cov-report=term-missing`.
 
 Run a single test file:
 
@@ -99,7 +96,7 @@ Keep pull requests focused on a single concern. If you have multiple unrelated i
 
 ## Reporting Bugs
 
-Please use the [GitHub Issues](https://github.com/phnix/blackreach/issues) tracker. Before opening a new issue, search to see if it has already been reported.
+Please use the [GitHub Issues](https://github.com/Null-Phnix/Blackreach/issues) tracker. Before opening a new issue, search to see if it has already been reported.
 
 When filing a bug report, use the **Bug Report** issue template and include:
 

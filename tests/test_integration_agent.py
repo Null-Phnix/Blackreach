@@ -438,6 +438,7 @@ class TestAgentActionNormalization:
 # Integration with Browser Tests
 # =============================================================================
 
+@pytest.mark.usefixtures("chromium_runtime")
 class TestAgentBrowserIntegration:
     """Tests for Agent integration with browser."""
 

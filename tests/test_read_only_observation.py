@@ -68,6 +68,7 @@ def test_loading_shell_cannot_become_a_cited_observation(agent):
 
 
 @pytest.mark.integration
+@pytest.mark.usefixtures("chromium_runtime")
 def test_chromium_keeps_short_static_text_and_omits_prefilled_and_hidden_values():
     from playwright.sync_api import sync_playwright
 
