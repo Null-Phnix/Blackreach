@@ -1200,12 +1200,14 @@ def sources(content_type: str):
 
 @cli.command()
 @click.option('--browser', type=click.Choice(['chromium', 'firefox', 'webkit']), default='chromium')
-@click.option('--offline', is_flag=True, help='Check installed files only; do not contact model services')
+@click.option('--offline', is_flag=True, help='Do not contact model services.')
+@click.option('--probe-browser', is_flag=True, help='Exercise a disposable blank page in the selected browser backend.')
 @click.option('--json', 'json_output', is_flag=True, help='Print diagnostic data without terminal formatting')
 @click.option('--compare-health', type=click.File('rb'), metavar='FILE',
               help='Compare code and backend with saved health JSON. Use - for stdin.')
-def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool = False, compare_health=None):
-    """Check this Python environment. A present executable is not a launch test."""
+def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool = False,
+           compare_health=None, probe_browser=False):
+    """Check this installation and optionally exercise its browser adapter."""
     import importlib.util
     import json
     import platform
@@ -1228,13 +1230,29 @@ def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool =
     checks = []
     py_version = platform.python_version()
     checks.append(('Python >= 3.10', tuple(map(int, py_version.split('.')[:2])) >= (3, 10), py_version))
-    pw_installed = importlib.util.find_spec('playwright') is not None
-    checks.append(('Playwright SDK', pw_installed, 'installed in this environment' if pw_installed else 'missing'))
-    browser_ok = check_playwright_browsers(browser) if pw_installed else False
-    checks.append((f'{browser} executable', browser_ok,
-                   'present and executable; launch not tested' if browser_ok else 'required SDK revision is missing or not executable'))
     backend = runtime['backend'] or 'unavailable'
     checks.append(('Browser client', runtime['client_importable'], backend))
+    browser_ok = True
+    if backend == 'starsearch':
+        from blackreach.browser import _starsearch_available
+
+        browser_ok = browser == 'chromium' and _starsearch_available()
+        checks.append(('StarSearch socket', browser_ok,
+                       'present' if browser_ok else 'requires Chromium and an active daemon socket'))
+    else:
+        pw_installed = importlib.util.find_spec('playwright') is not None
+        checks.append(('Playwright SDK', pw_installed, 'installed' if pw_installed else 'missing'))
+        browser_ok = check_playwright_browsers(browser) if pw_installed else False
+        checks.append((f'{browser} executable', browser_ok,
+                       'present and executable' if browser_ok else 'required SDK revision is missing or not executable'))
+    probe = None
+    if probe_browser:
+        from blackreach.browser_probe import probe_browser as exercise_browser
+
+        probe = exercise_browser(browser, runtime)
+        checks.append(('Browser exercise', probe['success'], probe['code'].replace('_', ' ')))
+        if not probe['success']:
+            exit_code = 1
     config_ok = CONFIG_FILE.exists()
     checks.append(('Config file', config_ok, str(CONFIG_FILE) if config_ok else 'not created; defaults available'))
     provider = config_manager.load().default_provider
@@ -1243,6 +1261,8 @@ def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool =
         ollama_ok = check_ollama_running()
         checks.append(('Ollama running', ollama_ok, 'running' if ollama_ok else 'not reachable'))
     recommendations = []
+    if backend == 'starsearch' and not browser_ok:
+        recommendations.append('Check the StarSearch daemon and socket selection. StarSearch uses Chromium.')
     if backend == 'starsearch' and not runtime['client_importable']:
         recommendations.append('Install the StarSearch client in this Python environment.')
     if not browser_ok and backend != 'starsearch':
@@ -1253,9 +1273,12 @@ def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool =
         recommendations.append('blackreach setup')
     payload = {'python': sys.executable, 'provider': provider, 'browser': browser,
                'runtime': runtime, 'package_path': str(PACKAGE_PATH), 'checkout_revision': revision,
-               'offline': offline, 'provider_access_tested': False, 'browser_launch_tested': False,
+               'offline': offline, 'provider_access_tested': False,
+               'browser_launch_tested': probe is not None and 'elapsed_ms' in probe,
                'checks': [{'name': name, 'ok': ok, 'detail': str(detail)} for name, ok, detail in checks],
                'recommendations': recommendations}
+    if probe is not None:
+        payload['browser_probe'] = probe
     if comparison:
         payload['comparison'] = comparison
     if json_output:
@@ -1281,7 +1304,9 @@ def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool =
     console.print(table)
     for instruction in recommendations:
         console.print(Text('→ ' + instruction, style='yellow'))
-    console.print(Text('Provider account access and browser launch are not tested by doctor.', style='dim'))
+    if not probe_browser:
+        console.print(Text('Use --probe-browser to check a disposable browser page.', style='dim'))
+    console.print(Text('Provider account access was not tested.', style='dim'))
     if exit_code:
         raise click.exceptions.Exit(exit_code)
 
