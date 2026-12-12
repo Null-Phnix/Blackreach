@@ -86,3 +86,17 @@ the answer. A navigation-only request can still finish without an answer.
 This check recognizes a limited set of English requests at clause boundaries.
 It checks that an answer exists. It cannot establish factual accuracy, quality
 or citation support. An explicit `done: false` by itself is never a completion.
+
+## How many files count
+
+Planning and both completion paths use the same interpretation in
+`blackreach/goal_requirements.py`. “Get the PDF” requires one verified file.
+“Download three PDFs” requires three. A grouped number such as 1,000 is a
+single count. A large request produces one download subtask carrying that
+count, so the planner can start without allocating one object per file.
+
+For a year naming a document, a dotted paper ID, an unexpanded range or a
+vague quantity, the engine requires at least one file and waits for an explicit
+completion decision. It cannot prove all parts of a range were covered. Counts
+apply to distinct file contents. They do not establish which titles were
+requested. These English rules describe progress and grant no permissions.

@@ -260,3 +260,33 @@ def test_empty_summary_keeps_a_resumable_checkpoint(make_agent):
     resumed = make_agent({"action": "done", "args": {"result": "The report covers May."}})
     end = resumed.resume(result["session_id"], max_steps=2, quiet=True)
     assert end["success"] and end["result"] == "The report covers May."
+
+
+@pytest.mark.parametrize("goal", ["Get the PDF", "Download the top 1,000 PDFs"])
+def test_zero_files_cannot_satisfy_a_positive_request(make_agent, goal):
+    result = make_agent(DONE).run(goal, start_url=PAGE, quiet=True)
+    assert not result["success"] and result["resumable"]
+
+
+@pytest.mark.parametrize("goal", ["Download three PDFs", "Download 1,000 files"])
+def test_both_completion_paths_respect_the_planned_count(make_agent, goal):
+    agent = make_agent(SAVE, WAIT, DONE)
+    result = agent.run(goal, start_url=PAGE, quiet=True)
+    assert not result["success"] and result["resumable"] and result["steps_taken"] == 3
+    assert result["downloads"] == ["report.pdf"]
+
+
+@pytest.mark.parametrize("goal", ["Download the 2024 paper", "Download 2401.12345"])
+def test_identifier_requires_a_file_and_explicit_completion(make_agent, goal):
+    agent = make_agent(SAVE, WAIT, DONE)
+    result = agent.run(goal, start_url=PAGE, quiet=True)
+    assert result["success"] and result["steps_taken"] == 3
+    assert result["downloads"] == ["report.pdf"] and result["result"] == "Saved"
+
+
+def test_file_substring_cannot_end_an_unrelated_task(make_agent):
+    agent = make_agent(SAVE, WAIT, DONE)
+    result = agent.run(
+        "Open the author's profile and list their papers", start_url=PAGE, quiet=True
+    )
+    assert result["steps_taken"] == 3 and result["result"] == "Saved"

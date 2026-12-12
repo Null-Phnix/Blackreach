@@ -37,7 +37,10 @@ from blackreach.exceptions import (
     NetworkError,
     SessionNotFoundError,
 )
-from blackreach.goal_engine import GoalDecomposition, get_goal_engine, requires_written_answer
+from blackreach.goal_engine import GoalDecomposition, get_goal_engine
+from blackreach.goal_requirements import download_quota as download_quota
+from blackreach.goal_requirements import goal_needs_download as goal_needs_download
+from blackreach.goal_requirements import requirements_for
 from blackreach.knowledge import (
     find_best_sources,
     get_all_urls_for_source,
@@ -90,16 +93,6 @@ RE_URL = re.compile(r'https?://\S+')
 RE_DOMAIN = re.compile(r'\b([a-zA-Z0-9][-a-zA-Z0-9]*\.)+[a-zA-Z]{2,}\b')
 RE_JSON_BLOCK = re.compile(r'```json\s*')
 RE_CODE_BLOCK = re.compile(r'```\s*')
-RE_NUMBER = re.compile(r'\b(\d+)\b')
-# A quota is a number tied to the request ("download 5", "5 files").
-# Other numbers are identifiers or ranges, not a file count.
-RE_DOWNLOAD_COUNT = re.compile(
-    r"\b(?:download|fetch|save|get|grab|need|want)\s+(\d+)\b"
-    r"|\b(\d+)\s+(?:files?|pdfs?|epubs?|mobis?|images?|photos?|pictures?"
-    r"|wallpapers?|papers?|books?|ebooks?|documents?|chapters?|volumes?"
-    r"|copies|items?)\b",
-    re.IGNORECASE,
-)
 RE_QUOTED_TEXT = re.compile(r"['\"]([^'\"]+)['\"]")
 RE_ARXIV_ID = re.compile(r'arxiv\.org/(?:abs|pdf)/(\d+\.\d+)')
 RE_CLICK_PATTERN = re.compile(
@@ -110,83 +103,6 @@ RE_SLOW_DOWNLOAD = re.compile(r'(slow\s+download)', re.IGNORECASE)
 RE_FAST_DOWNLOAD = re.compile(r'(fast\s+download)', re.IGNORECASE)
 RE_SLOW_PARTNER = re.compile(r'(slow\s+partner\s+server)', re.IGNORECASE)
 RE_FAST_PARTNER = re.compile(r'(fast\s+partner\s+server)', re.IGNORECASE)
-
-# Negation has to attach to the obtain verb. "not" inside "notes"/"another",
-# and a later contrast ("download the PDF, not the HTML"), are not refusals.
-_GOAL_OBTAIN = re.compile(r"\b(?:download|fetch|save)\b")
-_NEGATION_PREFIX = re.compile(
-    r"\b(?:dont|never|cannot|do\s+not|not|without|no)\s+(?:\w+\s+){0,2}$"
-)
-_NEGATED_ACTIVITY = re.compile(
-    r"\b(?:dont|never|cannot|do\s+not|not|without)\s+"
-    r"(?:download(?:ing)?|fetch(?:ing)?|sav(?:e|ing))\b"
-)
-_OBTAIN_NOTHING = re.compile(r"nothing\b(?!\s+(?:but|except)\b)|no\s+(?:files?|downloads?)\b")
-_GOAL_FILE_REQUEST = re.compile(r"\b(?:epubs?|pdfs?|wallpapers?|pictures?|photos?)\b")
-_GOAL_INFO_ONLY = re.compile(r"\bdownloaded\b|\bdownload counts?\b|\bmost downloaded\b")
-_GOAL_INFO_VERB = re.compile(r"\b(?:list|find|search|show)\b|\bget the\b")
-# "fetch the download count" asks for a metric. A ranking used as a modifier
-# ("download the most downloaded PDF") does not, so this stays narrow.
-_GOAL_STAT_REQUEST = re.compile(
-    r"\b(?:download|fetch|save|get|show|list|find)\b(?:\s+\w+){0,3}\s+download counts?\b"
-)
-_GOAL_STAT_PHRASE = re.compile(r"\b(?:most downloaded|downloaded|download counts?)\b")
-
-
-def _positive_obtain(text: str) -> bool:
-    """True when an obtain verb is a request rather than a refusal of one."""
-    for match in _GOAL_OBTAIN.finditer(text):
-        prefix = text[max(0, match.start() - 48):match.start()]
-        if _NEGATION_PREFIX.search(prefix):
-            continue
-        if _OBTAIN_NOTHING.match(text[match.end():].lstrip()):
-            continue
-        return True
-    return False
-
-
-def goal_needs_download(goal: str) -> bool:
-    """Return whether finishing with zero files would miss the goal.
-
-    An explicit obtain verb still counts when the goal also says "find",
-    "search", or "most downloaded". Only a negation attached to that verb
-    ("don't download", "never save") cancels it, so "download the PDF, not
-    the HTML" still needs a file. Queries that only ask for a download count
-    stay informational.
-    """
-    text = goal.lower().replace("'", "")
-    if _GOAL_INFO_ONLY.search(text):
-        # Drop the ranking or metric, then see if a real save verb remains.
-        # "Download the most downloaded PDF" still needs a file. "What is
-        # the download count" and "fetch the download count" do not.
-        remaining = _GOAL_STAT_PHRASE.sub(" ", text)
-        if _positive_obtain(remaining) and not _GOAL_STAT_REQUEST.search(text):
-            return True
-        return False
-    if _positive_obtain(text):
-        return True
-    # A refused obtain must not be revived by a file-type word inside it
-    # ("don't download the pdf"). "download nothing" is the same refusal.
-    if _NEGATED_ACTIVITY.search(text) or _GOAL_OBTAIN.search(text):
-        return False
-    if _GOAL_INFO_VERB.search(text) or requires_written_answer(goal):
-        return False
-    return _GOAL_FILE_REQUEST.search(text) is not None
-
-
-def download_quota(goal: str) -> Optional[int]:
-    """How many saved files allow a download goal to auto-complete.
-
-    Returns None when the goal contains numbers that are not a file count.
-    "Download chapters 1-10" must not succeed after a single file.
-    """
-    match = RE_DOWNLOAD_COUNT.search(goal)
-    if match:
-        return int(next(group for group in match.groups() if group))
-    if RE_NUMBER.search(goal):
-        return None
-    return 1
-
 
 @dataclass
 class AgentCallbacks:
@@ -1855,6 +1771,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
 
         self._record_visit(url, title=title)
 
+        requirements = requirements_for(goal)
         # A document can change or disappear while the model is deciding.
         # Hash only at a potential completion, not after every browser action.
         if action == "done":
@@ -1862,22 +1779,13 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             reason = args.get("reason", thought or "Goal complete")
             download_count = len(self.session_memory.downloaded_files)
 
-            # An explicit count is a quota: "download 3 files" must not finish at 1.
-            # Zero files still blocks a download goal. A year or a chapter range is
-            # not a quota, so one saved file can finish those.
-            needs_file = goal_needs_download(goal)
-            target = download_quota(goal) if needs_file else None
-            shortfall = needs_file and (
-                download_count < target if target is not None else download_count == 0
-            )
-            if shortfall:
-                have = f"{download_count}/{target}" if target is not None else "0"
-                log(f"  [BLOCKED: Goal needs downloads but have {have} - continuing search]")
-                self._record_failure(url, "premature_done", f"LLM tried to quit: {reason}")
-                # Return a non-done result to force loop to continue
+            if download_count < requirements.minimum_files:
+                message = f"Only {download_count} of {requirements.minimum_files} required files verified."
+                log(f"  [BLOCKED: {message}]")
+                self._record_failure(url, "premature_done", message)
                 return {"done": False, "blocked": True, "reason": "Premature done blocked"}
             answer = args.get("result", "")
-            if requires_written_answer(goal) and not (isinstance(answer, str) and answer.strip()):
+            if requirements.written_answer and not (isinstance(answer, str) and answer.strip()):
                 message = "The requested answer is missing. Include it as text in args.result."
                 self._record_failure(url, "missing_answer", message)
                 return {"done": False, "blocked": True, "error": message, "recoverable": True}
@@ -1885,19 +1793,13 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                 self._logger.act(step_num, "done", {"reason": reason}, success=True)
             return {"done": True, "reason": reason, "result": answer}
 
-        # Auto-completion check for download goals
-        download_count = len(self.session_memory.downloaded_files)
-        goal_lower = goal.lower()
-        if download_count and not requires_written_answer(goal) and any(word in goal_lower for word in (
-            "download", "wallpaper", "image", "file", "picture", "photo"
-        )):
-            target = download_quota(goal)
-            if target is not None and download_count >= target:
-                self._reconcile_downloads()
-                download_count = len(self.session_memory.downloaded_files)
-                if download_count and download_count >= target:
-                    log(f" [AUTO-COMPLETE: Downloaded {download_count}/{target}]")
-                    return {"done": True, "reason": f"Downloaded {download_count} files"}
+        target = requirements.auto_complete_at
+        if target is not None and len(self.session_memory.downloaded_files) >= target:
+            self._reconcile_downloads()
+            download_count = len(self.session_memory.downloaded_files)
+            if download_count >= target:
+                log(f" [AUTO-COMPLETE: Downloaded {download_count}/{target}]")
+                return {"done": True, "reason": f"Downloaded {download_count} files"}
 
         # Execute the action
         if not action:

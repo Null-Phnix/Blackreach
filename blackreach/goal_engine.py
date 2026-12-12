@@ -34,33 +34,12 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional, Set
 
+from blackreach.goal_requirements import requested_clauses, requirements_for
 from blackreach.knowledge import extract_subject, find_best_sources
 
 # P0-PERF: Pre-compiled regex patterns for goal parsing
-_RE_NUMBERS = re.compile(r'\b(\d+)\b')
 _RE_URL = re.compile(r'https?://\S+')
 _RE_DOMAIN = re.compile(r'\b([a-zA-Z0-9][-a-zA-Z0-9]*\.)+[a-zA-Z]{2,}\b')
-_RE_GOAL_CLAUSE = re.compile(r"[.!?;](?:\s+|$)|\b(?:but|instead)\b", re.IGNORECASE)
-_RE_GOAL_NEGATION = re.compile(
-    r"\b(?:not|don['’]?t|never|avoid|without|cannot|can['’]?t)\b"
-    r"|\bno\s+(?:downloads?|saving|fetching)\b", re.IGNORECASE,
-)
-
-
-# Match requests at the start of a clause. "Open the summary page" and
-# "Click Compare" describe browser actions, not written deliverables.
-_WRITTEN_ANSWER = re.compile(
-    r"(?:^|[.!?;,]\s+|\b(?:and|then|also|but)\s+)(?:please\s+)?"
-    r"(?:summari[sz]e|summize|compare|explain|"
-    r"(?:provide|give me|return|write)\s+(?:(?:a|an|the|brief|short)\s+){0,2}"
-    r"(?:summary|comparison|overview|explanation))\b",
-    re.IGNORECASE,
-)
-
-
-def requires_written_answer(goal: str) -> bool:
-    """Detect explicit summary, explanation and comparison requests, including mixed goals."""
-    return bool(_WRITTEN_ANSWER.search(_RE_URL.sub(" ", goal).strip()))
 
 
 class SubtaskStatus(Enum):
@@ -235,12 +214,6 @@ class GoalEngine:
 
     # Patterns for goal type detection
     GOAL_PATTERNS = {
-        GoalType.DOWNLOAD: [
-            r"download",
-            r"get\s+(me\s+)?(a\s+)?(\d+\s+)?(file|paper|book|ebook|image|pdf|epub)",
-            r"save",
-            r"fetch",
-        ],
         GoalType.SEARCH: [
             r"search\s+for",
             r"find\s+(information|info|data)",
@@ -294,11 +267,9 @@ class GoalEngine:
         original goal intact for execution. A later affirmative clause may
         still request a download after an earlier prohibition.
         """
-        requested = []
-        for clause in _RE_GOAL_CLAUSE.split(goal):
-            negation = _RE_GOAL_NEGATION.search(clause)
-            requested.append(clause[:negation.start()] if negation else clause)
-        positive_goal = " ".join(requested)
+        if requirements_for(goal).minimum_files:
+            return GoalType.DOWNLOAD
+        positive_goal = requested_clauses(goal)
         for goal_type, patterns in self._compiled_patterns.items():
             for pattern in patterns:
                 if pattern.search(positive_goal):
@@ -310,24 +281,8 @@ class GoalEngine:
         return self.detect_goal_type(goal)
 
     def extract_quantity(self, goal: str) -> int:
-        """Extract quantity from goal (e.g., 'download 5 papers' -> 5)."""
-        # Look for explicit numbers (uses pre-compiled pattern)
-        numbers = _RE_NUMBERS.findall(goal)
-        if numbers:
-            return int(numbers[0])
-
-        # Look for words
-        word_numbers = {
-            "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-            "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-            "a few": 3, "some": 3, "several": 5, "many": 10,
-        }
-        goal_lower = goal.lower()
-        for word, num in word_numbers.items():
-            if word in goal_lower:
-                return num
-
-        return 1  # Default to 1
+        """Minimum files required by the same rule used at completion."""
+        return requirements_for(goal).minimum_files
 
     def decompose(self, goal: str) -> GoalDecomposition:
         """
@@ -373,6 +328,7 @@ class GoalEngine:
         subtasks = []
 
         # Find best sources for this content
+        prerequisites = []
         sources = find_best_sources(goal, max_sources=3)
 
         # Subtask 1: Navigate to best source
@@ -399,31 +355,20 @@ class GoalEngine:
                 search_query=subject,
             )
             subtasks.append(search_task)
+            prerequisites.append(search_task.id)
 
-            # Subtask 3+: Download each item
-            for i in range(quantity):
-                download_task = EnhancedSubtask(
-                    id=self._generate_id(f"download_{i}"),
-                    description=f"Download item {i+1} of {quantity}",
-                    expected_outcome=f"File {i+1} downloaded successfully",
-                    task_type=GoalType.DOWNLOAD,
-                    priority=8 - i,  # Decreasing priority
-                    depends_on=[search_task.id],
-                    expected_count=1,
-                    optional=i >= 1,  # First download required, rest optional
-                )
-                subtasks.append(download_task)
-
-        else:
-            # Fallback: generic download task
-            subtasks.append(EnhancedSubtask(
-                id=self._generate_id("download"),
-                description=f"Download {quantity} items matching '{subject}'",
-                expected_outcome=f"{quantity} files downloaded",
-                task_type=GoalType.DOWNLOAD,
-                priority=10,
-                expected_count=quantity,
-            ))
+        # The number of requested files must not determine how many objects
+        # are allocated before the first decision. Keep the full target intact.
+        files = "file" if quantity == 1 else "files"
+        subtasks.append(EnhancedSubtask(
+            id=self._generate_id("download"),
+            description=f"Download {quantity} {files} matching '{subject}'",
+            expected_outcome=f"{quantity} {files} downloaded",
+            task_type=GoalType.DOWNLOAD,
+            priority=8 if sources else 10,
+            depends_on=prerequisites,
+            expected_count=quantity,
+        ))
 
         return subtasks
 
