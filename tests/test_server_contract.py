@@ -50,7 +50,9 @@ def test_async_gateway_screenshot_requires_owned_job_id(monkeypatch, tmp_path):
     gateway._job_screenshot_path(unknown_id).write_bytes(b"png")
 
     client = gateway.app.test_client()
-    assert client.get(f"/jobs/{known_id}/screenshot").status_code == 200
+    with client.get(f"/jobs/{known_id}/screenshot") as screenshot:
+        assert screenshot.status_code == 200
+        assert screenshot.data == b"png"
     assert client.get(f"/jobs/{unknown_id}/screenshot").status_code == 404
     with pytest.raises(ValueError, match="invalid job id"):
         gateway._job_screenshot_path("..\\outside")
