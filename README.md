@@ -12,6 +12,11 @@ outcomes.**
 · [Read the engineering case study](https://phnix.dev/posts/how-blackreach-works)
 · [Inspect the source](https://github.com/Null-Phnix/Blackreach)
 
+This repository contains the Python agent, CLI and HTTP worker. The native
+**Blackreach Browser** desktop application has its own repository. The agent
+can use StarSearch or Playwright independently of the desktop app.
+See [how the projects fit together](docs/ARCHITECTURE.md).
+
 ## Check the goal before running it
 
 Blackreach plans a task, drives a browser and checks the requested outcome.
@@ -148,7 +153,11 @@ Start with the public command surface:
 uv run blackreach --help
 uv run blackreach setup
 uv run blackreach doctor --offline
+BLACKREACH_BROWSER_BACKEND=playwright .venv/bin/blackreach doctor --offline --probe-browser
 ```
+
+The opt-in probe reads and operates a disposable blank page. For a running
+StarSearch daemon, follow the [client setup and verification steps](docs/START_HERE.md#check-an-installed-starsearch-engine).
 
 For OpenAI, install the optional SDK and choose a model your API account can use:
 

@@ -371,10 +371,13 @@ rejects new jobs with `job_store_unavailable` instead of overwriting state.
 
 ## Runbook
 
-Build and install StarSearch atomically:
+For a read-only check of the installed engine, use [the browser probe](START_HERE.md).
+For an authorized deployment, set `STARSEARCH_ROOT` to the checkout supplying
+both the daemon and its matching client. The following commands replace the
+daemon and restart services.
 
 ```bash
-cd /mnt/WorkDrive/AI_Projects/Project_StarSearch
+cd "${STARSEARCH_ROOT:?Set STARSEARCH_ROOT}"
 cargo test --manifest-path daemon/Cargo.toml
 cargo build --release --manifest-path daemon/Cargo.toml
 install -m 755 daemon/target/release/starsearch-daemon ~/.starsearch/bin/starsearch-daemon.new
@@ -393,7 +396,7 @@ docker compose up -d --force-recreate huginn
 
 cd /mnt/WorkDrive/AI_Projects/Blackreach
 uv sync --locked --extra server
-uv pip install --python .venv -e /mnt/WorkDrive/AI_Projects/Project_StarSearch/client
+uv pip install --python .venv/bin/python "${STARSEARCH_ROOT:?Set STARSEARCH_ROOT}/client"
 install -m 644 deploy/systemd/blackreach-http.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user restart blackreach-http

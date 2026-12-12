@@ -1,44 +1,59 @@
-# Start Here — Blackreach Web-Tool Suite
+# Start with the Python agent
 
-Blackreach is the goal-driven orchestrator. For search, scrape, crawl,
-extraction, batch jobs, caching, screenshots, and browser-session lifecycle,
-agents should call `blackreach-mcp`, which routes deterministic work through
-Huginn and browser execution through StarSearch.
+Use this checkout to work on the Blackreach agent or its HTTP worker.
+[Architecture](ARCHITECTURE.md) explains where the separate Blackreach Browser
+desktop project, StarSearch daemon and Huginn services fit.
 
-Read [WEB_TOOL_SUITE.md](WEB_TOOL_SUITE.md) first. It is the ground-truth
-architecture, route, environment, security, deployment, validation, and
-remaining-boundary document.
+## Run the standalone tests
+
+From the repository root, install the locked environment and Chromium.
+These steps use Playwright for the browser tests. No StarSearch installation
+or desktop browser source tree is required.
+
+```bash
+uv sync --locked --extra dev --extra server
+.venv/bin/python -m playwright install chromium
+export BLACKREACH_BROWSER_BACKEND=playwright
+.venv/bin/blackreach doctor --offline --probe-browser --json
+.venv/bin/python -m pytest -q
+```
+
+The full suite exercises real browser sessions against local fixtures. A
+Python environment with the Playwright module alone cannot run those tests.
+The host needs the Chromium executable and its system libraries.
+
+## Check an installed StarSearch engine
+
+Use the client from the checkout that supplies the running daemon. Set
+`STARSEARCH_ROOT` to that checkout before installing the client. Install it
+after `uv sync`, which may remove packages outside the lockfile.
+
+```bash
+uv pip install --python .venv/bin/python "${STARSEARCH_ROOT:?Set STARSEARCH_ROOT}/client"
+export BLACKREACH_BROWSER_BACKEND=starsearch
+.venv/bin/blackreach doctor --offline --json
+.venv/bin/blackreach doctor --offline --probe-browser --json
+```
+
+The first check reports the loaded package, source digest, backend and client
+availability. The second check opens a fresh blank page, reads a local
+fixture, fills a field, clicks once and closes the session. It returns a
+nonzero exit code on failure. Look for `browser_probe.success` and
+`browser_probe.released`. Neither check sends a goal to a model or visits
+an external website. A successful probe does not verify a provider account.
+
+Explicit StarSearch selection keeps failures visible. Start a fresh process
+after changing the backend. To compare the CLI with an existing worker,
+follow the [health comparison guide](RUNTIME_OUTCOMES.md#compare-a-terminal-with-a-worker).
 
 ## Verify the installed suite
 
+The installed agent tools use blackreach-mcp. Huginn handles deterministic
+search, scraping and batch requests. Blackreach runs goals. See the
+[suite guide](WEB_TOOL_SUITE.md) for service configuration and route details.
+
 ```bash
 systemctl --user status starsearch-daemon blackreach-http
-docker compose -f /mnt/WorkDrive/AI_Projects/BlackCrawl/docker-compose.yml ps
 curl --fail http://127.0.0.1:7432/health/ready
 curl --fail http://127.0.0.1:7434/health
-cd /mnt/WorkDrive/AI_Projects/blackreach-mcp && npm run check
 ```
-
-## Develop Blackreach
-
-```bash
-cd /mnt/WorkDrive/AI_Projects/Blackreach
-uv sync --locked --extra dev --extra server
-uv pip install --python .venv -e /mnt/WorkDrive/AI_Projects/Project_StarSearch/client
-.venv/bin/pytest -q
-```
-
-Production sets `BLACKREACH_BROWSER_BACKEND=starsearch`. An explicit
-`start_url` must be honored exactly. If StarSearch is unavailable, explicit
-production mode fails closed instead of weakening to a different browser.
-
-## Give agents one entry point
-
-Register only:
-
-```text
-node /mnt/WorkDrive/AI_Projects/blackreach-mcp/dist/index.js
-```
-
-The older per-repository Python MCP servers are compatibility code, not the
-installed agent surface.
