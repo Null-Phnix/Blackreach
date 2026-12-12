@@ -79,7 +79,7 @@ _RUNTIME = runtime_info()
 # Timing constants (in seconds)
 STEP_PAUSE_SECONDS = 0.5          # Pause between agent steps
 CHALLENGE_WAIT_SECONDS = 15       # Max wait for challenge page resolution
-RENDER_WAIT_SECONDS = 3           # Wait for page render
+RENDER_RECHECK_SECONDS = (0.2, 0.6, 1.2)  # Passive retries for a blank document
 SCROLL_WAIT_SECONDS = 2           # Wait after scrolling
 EXPANSION_WAIT_SECONDS = 0.8      # Wait after clicking expansion buttons
 DYNAMIC_CONTENT_TIMEOUT_MS = 10000  # Timeout for dynamic content loading
@@ -106,6 +106,16 @@ RE_SLOW_DOWNLOAD = re.compile(r'(slow\s+download)', re.IGNORECASE)
 RE_FAST_DOWNLOAD = re.compile(r'(fast\s+download)', re.IGNORECASE)
 RE_SLOW_PARTNER = re.compile(r'(slow\s+partner\s+server)', re.IGNORECASE)
 RE_FAST_PARTNER = re.compile(r'(fast\s+partner\s+server)', re.IGNORECASE)
+
+def _readable_text(snapshot: dict) -> str:
+    """Ignore blank documents and generic loading indicators as source evidence."""
+    text = snapshot.get("text_summary")
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    if re.fullmatch(r"(?:loading|please wait|working)\s*[.…!]*", text.strip(), re.IGNORECASE):
+        return ""
+    return text
+
 
 @dataclass
 class AgentCallbacks:
@@ -1435,30 +1445,17 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         context_size = getattr(self.llm.config, 'context_size', 'large')
         dom_result = walk_dom(self.hand.page, context_size=context_size)
 
+        # A static document may have no controls. Never click the body or
+        # replay navigation to find them, especially after a form submission.
+        for delay in RENDER_RECHECK_SECONDS:
+            if dom_result.get("elements") or _readable_text(dom_result):
+                break
+            time.sleep(delay)
+            html = self.hand.get_html()
+            dom_result = walk_dom(self.hand.page, context_size=context_size)
+
         elements = format_elements(dom_result, context_size=context_size)
         text_summary = format_text_summary(dom_result, context_size=context_size)
-
-        # If DOM walker found nothing, try render recovery then re-walk
-        if not dom_result.get("elements"):
-            log("  [No elements found - render recovery...]")
-
-            for attempt in range(2):
-                if attempt == 0:
-                    time.sleep(RENDER_WAIT_SECONDS)
-                    self.hand.force_render()
-                else:
-                    self.hand.refresh()
-                    time.sleep(RENDER_WAIT_SECONDS)
-                    self.hand._wait_for_dynamic_content(timeout=DYNAMIC_CONTENT_TIMEOUT_MS)
-
-                html = self.hand.get_html()
-                dom_result = walk_dom(self.hand.page, context_size=context_size)
-                elements = format_elements(dom_result, context_size=context_size)
-                text_summary = format_text_summary(dom_result, context_size=context_size)
-
-                if dom_result.get("elements"):
-                    log(f"  [Content loaded on attempt {attempt+1}]")
-                    break
 
         # The DOM snapshot binds text to its source, including after redirects
         # or recovery changed the page since the beginning of this decision.
@@ -1468,11 +1465,11 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             title = dom_result.get("title", title)
         # Only the DOM's own URL and raw readable text can establish provenance.
         # A formatted placeholder or the original requested URL is not enough.
-        # Direct decision tests may not start a run. A real run always has a frozen plan.
+        # Standalone decisions can also run outside a saved session.
         plan = self._completion_plan or RunRequirements().resolve(goal)
         requirements = plan.goal
-        readable = dom_result.get("text_summary")
-        if isinstance(readable, str) and readable.strip():
+        readable = _readable_text(dom_result)
+        if readable:
             self._remember_page_evidence(url, title, text_summary)
         if requirements.minimum_sources:
             current_source = self._sources.observe(snapshot_url, readable, step_num)

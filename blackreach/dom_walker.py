@@ -71,29 +71,57 @@ DOM_WALK_JS = """
         );
     }
 
-    // Get clean text content (direct text, not deep children for containers)
+    // Read the live tree without copying field contents, hidden elements or styles
+    // into an observation. Stop at the context cap instead of cloning the whole page.
+    const omitText = 'script, style, noscript, template, input, textarea, select, ' +
+        '[hidden], [aria-hidden="true"], [contenteditable]:not([contenteditable="false"])';
+    const omitChrome = 'nav, header, footer, [role="menu"], [role="listbox"], ' +
+        '[role="dialog"], .dropdown-menu, .SelectMenu, .select-menu, dialog';
+
+    function suppressed(el, contentOnly) {
+        if (el.matches(omitText) || (contentOnly && el.matches(omitChrome))) return true;
+        const style = window.getComputedStyle(el);
+        return style.display === 'none' || style.visibility === 'hidden' ||
+            style.opacity === '0' || style.contentVisibility === 'hidden';
+    }
+
+    function readableText(root, cap, contentOnly) {
+        for (let ancestor = root; ancestor; ancestor = ancestor.parentElement) {
+            if (suppressed(ancestor, contentOnly)) return '';
+            if (ancestor.parentElement?.matches('details:not([open])') &&
+                ancestor.tagName !== 'SUMMARY') return '';
+        }
+        let text = '';
+        const walker = document.createTreeWalker(
+            root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+                acceptNode(node) {
+                    if (node.parentElement?.matches('details:not([open])') &&
+                        node.nodeName !== 'SUMMARY') return NodeFilter.FILTER_REJECT;
+                    if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+                    return suppressed(node, contentOnly) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+                }
+            }
+        );
+        while (text.length < cap && walker.nextNode()) {
+            const part = walker.currentNode.nodeValue.replace(/\\s+/g, ' ').trim();
+            if (part) text += (text ? ' ' : '') + part.substring(0, cap - text.length);
+        }
+        return text.substring(0, cap);
+    }
+
     function getText(el) {
-        // For links and buttons, get all nested text
-        if (el.tagName === 'A' || el.tagName === 'BUTTON' || el.tagName === 'SUMMARY') {
-            let text = el.textContent || '';
-            text = text.replace(/\\s+/g, ' ').trim();
-            return text.substring(0, MAX_TEXT_LEN);
-        }
-        // For inputs, get value or placeholder
-        if (el.tagName === 'INPUT') {
-            return el.value || el.placeholder || '';
-        }
-        if (el.tagName === 'TEXTAREA') {
-            return el.value || el.placeholder || '';
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+            // Button labels are UI text. Other values may be filled by the user.
+            if (['button', 'submit', 'reset'].includes(el.type)) {
+                return (el.value || '').substring(0, MAX_TEXT_LEN);
+            }
+            return (el.placeholder || '').substring(0, MAX_TEXT_LEN);
         }
         if (el.tagName === 'SELECT') {
             const selected = el.options[el.selectedIndex];
-            return selected ? selected.text : '';
+            return selected ? selected.text.substring(0, MAX_TEXT_LEN) : '';
         }
-        // For other elements, get direct text
-        let text = el.textContent || '';
-        text = text.replace(/\\s+/g, ' ').trim();
-        return text.substring(0, MAX_TEXT_LEN);
+        return readableText(el, MAX_TEXT_LEN, false);
     }
 
     // Get key attributes for an element
@@ -259,18 +287,6 @@ DOM_WALK_JS = """
     // cleanest, most relevant text (not dropdown/menu junk).
     let textSummary = '';
 
-    function extractCleanText(root) {
-        if (!root) return '';
-        const clone = root.cloneNode(true);
-        clone.querySelectorAll(
-            'script, style, noscript, nav, header, footer, ' +
-            '[role="menu"], [role="listbox"], [role="dialog"], ' +
-            '.dropdown-menu, .SelectMenu, .select-menu, ' +
-            'details > :not(summary), dialog, [aria-hidden="true"]'
-        ).forEach(el => el.remove());
-        return clone.textContent.replace(/\\s+/g, ' ').trim();
-    }
-
     // Priority order for text extraction
     const textCandidates = [
         document.querySelector('[role="main"]'),
@@ -283,11 +299,10 @@ DOM_WALK_JS = """
 
     for (const candidate of textCandidates) {
         if (!candidate) continue;
-        const text = extractCleanText(candidate);
-        if (text.length > 50) {
-            textSummary = text.substring(0, TEXT_SUMMARY_LEN);
-            break;
-        }
+        const text = readableText(candidate, TEXT_SUMMARY_LEN, true);
+        // A receipt number or a status line can be the entire useful page.
+        if (text && (!textSummary || text.length > 50)) textSummary = text;
+        if (text.length > 50) break;
     }
 
     return {
