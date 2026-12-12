@@ -16,7 +16,12 @@ import zipfile
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Optional, Tuple
+
+from blackreach.artifact_files import DownloadRoot
+
+if TYPE_CHECKING:
+    from blackreach.artifact_requirements import ArtifactRequirement
 
 
 class VerificationStatus(Enum):
@@ -411,7 +416,11 @@ class ContentVerifier:
                 status=VerificationStatus.WRONG_FORMAT,
                 file_type=expected_type,
                 detected_type=detected_type,
-                message="Downloaded HTML page instead of expected file (landing page, not actual content)",
+                message=(
+                    "Downloaded an unexpected HTML page"
+                    if expected_type == FileType.UNKNOWN
+                    else f"Expected {expected_type.value} but got an HTML page"
+                ),
                 confidence=0.95
             )
 
@@ -419,17 +428,6 @@ class ContentVerifier:
         placeholder_result = self._check_placeholder(data, detected_type)
         if placeholder_result:
             return placeholder_result
-
-        # Check minimum size
-        min_size = MIN_SIZES.get(expected_type, 100)
-        if len(data) < min_size:
-            return VerificationResult(
-                status=VerificationStatus.TOO_SMALL,
-                file_type=expected_type,
-                detected_type=detected_type,
-                message=f"File too small ({len(data)} bytes, expected at least {min_size})",
-                details={"size": len(data), "min_size": min_size}
-            )
 
         # Check the requested type BEFORE accepting a valid but different format.
         if (
@@ -441,6 +439,17 @@ class ContentVerifier:
                 file_type=expected_type,
                 detected_type=detected_type,
                 message=f"Expected {expected_type.value} but got {detected_type.value}"
+            )
+
+        # Check minimum size
+        min_size = MIN_SIZES.get(expected_type, 100)
+        if len(data) < min_size:
+            return VerificationResult(
+                status=VerificationStatus.TOO_SMALL,
+                file_type=expected_type,
+                detected_type=detected_type,
+                message=f"File too small ({len(data)} bytes, expected at least {min_size})",
+                details={"size": len(data), "min_size": min_size}
             )
 
         # Type-specific verification
@@ -679,21 +688,35 @@ def compute_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def matches_download(directory: Path, filename: str, digest: str) -> bool:
-    """Only a regular file directly inside the download directory can count."""
-    if not isinstance(filename, str) or not filename or Path(filename).name != filename:
-        return False
+def matches_download(
+    directory: Path,
+    filename: str,
+    digest: str,
+    requirement: "ArtifactRequirement | None" = None,
+) -> bool:
+    """Revalidate a receipt against current bytes and any run-level criteria."""
     if not isinstance(digest, str) or len(digest) != 64:
         return False
-    path = Path(directory) / filename
+    digest = digest.lower()
+    if requirement and requirement.sha256 and requirement.sha256 != digest:
+        return False
     try:
-        if path.is_symlink() or not path.is_file():
-            return False
-        actual = hashlib.sha256()
-        with path.open("rb") as stream:
-            while chunk := stream.read(256 * 1024):
-                actual.update(chunk)
-        return actual.hexdigest() == digest
+        with DownloadRoot.capture(directory).open(filename) as artifact:
+            if requirement and requirement.file_type:
+                data = artifact.stream.read()
+                if compute_hash(data) != digest:
+                    return False
+                checked = get_verifier().verify_data(data, requirement.file_type)
+                if checked.status != VerificationStatus.VALID:
+                    return False
+            else:
+                actual = hashlib.sha256()
+                while chunk := artifact.stream.read(256 * 1024):
+                    actual.update(chunk)
+                if actual.hexdigest() != digest:
+                    return False
+            artifact.check_current()
+            return True
     except (OSError, ValueError):
         return False
 

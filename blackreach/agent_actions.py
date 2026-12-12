@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urljoin, urlparse
 
-from blackreach.content_verify import FileType, VerificationStatus, matches_download
+from blackreach.artifact_files import ArtifactRejectedError, DownloadRoot
+from blackreach.artifact_requirements import ArtifactRequirement, artifact_requirement_for_goal
+from blackreach.content_verify import VerificationStatus, compute_hash, matches_download
 from blackreach.exceptions import (
     BrowserError,
     DownloadError,
@@ -38,6 +40,90 @@ RE_QUOTED_TEXT = re.compile(r"['\"]([^'\"]+)['\"]")
 # Minimal image-size thresholds
 MIN_FULL_IMAGE_SIZE = 200000
 MIN_EBOOK_SIZE = 50000
+
+
+def _download_requirement(agent, args: dict, url: str) -> ArtifactRequirement:
+    """A model hint can narrow a request. It cannot change caller constraints."""
+    policy = getattr(agent, "_artifact_requirement", None)
+    if policy is None:
+        policy = artifact_requirement_for_goal(getattr(agent, "_current_goal", ""))
+    try:
+        for field in ("expected_type", "sha256"):
+            if field in args and args[field] is None:
+                raise ValueError(f"{field} cannot be null")
+        hint = ArtifactRequirement(args.get("expected_type"), args.get("sha256"))
+    except ValueError as exc:
+        raise InvalidActionArgsError("download", str(exc)) from exc
+    expected = policy.expected_type
+    if expected is None and url and urlparse(url).path.lower().endswith(".pdf"):
+        expected = "pdf"
+    if expected and hint.expected_type and expected != hint.expected_type:
+        raise ArtifactRejectedError(
+            "requirement_conflict",
+            f"Expected {expected}, but the action requests {hint.expected_type}",
+        )
+    if policy.sha256 and hint.sha256 and policy.sha256 != hint.sha256:
+        raise ArtifactRejectedError(
+            "requirement_conflict", "Action SHA-256 conflicts with the required digest"
+        )
+    return ArtifactRequirement(expected or hint.expected_type, policy.sha256 or hint.sha256)
+
+
+def _reject_download(agent, rejection: ArtifactRejectedError) -> dict:
+    message = str(rejection)
+    logger.warning("Rejected download: %s", message)
+    agent.session_memory.add_failure(message)
+    return {"action": "download", "skipped": True, "reason": rejection.reason, "verification": message}
+
+
+def _accept_download(
+    agent, result: dict, url: str, root: DownloadRoot | None, requirement: ArtifactRequirement
+) -> None:
+    """Bind validation, duplicate detection and the history write to the same file."""
+    if not isinstance(result, dict) or not isinstance(result.get("path"), (str, Path)):
+        raise ArtifactRejectedError("invalid", "Missing browser download path")
+    path = Path(result["path"])
+    if result.get("filename") != path.name:
+        raise ArtifactRejectedError("download changed", "Download name differs from the receipt")
+    # Standalone mixin users without an AgentConfig supply the root in the receipt.
+    # Real Agent instances always capture their configured root before transport.
+    if root is None:
+        root = DownloadRoot.capture(path.parent)
+    if path.absolute().parent != root.path:
+        raise ArtifactRejectedError("unsafe_path", "File is outside the configured download directory")
+
+    with root.open(path.name) as artifact:
+        data = artifact.stream.read()
+        digest = compute_hash(data)
+        size = len(data)
+        reported_hash = result.get("hash")
+        if (
+            not isinstance(reported_hash, str)
+            or reported_hash.lower() != digest
+            or type(result.get("size")) is not int
+            or result["size"] != size
+        ):
+            # Even a rejected file might be an unrelated replacement. Leave it alone.
+            raise ArtifactRejectedError("download changed", "Download bytes differ from the receipt")
+
+        checked = agent.content_verifier.verify_data(data, requirement.file_type, path.suffix.lower())
+        if checked.status != VerificationStatus.VALID:
+            artifact.discard()
+            raise ArtifactRejectedError(checked.status.value, checked.message)
+        if requirement.sha256 and requirement.sha256 != digest:
+            artifact.discard()
+            raise ArtifactRejectedError("sha256_mismatch", "File does not match the required SHA-256")
+        if agent.persistent_memory.has_downloaded(file_hash=digest):
+            if AgentActionsMixin._recorded_copy_exists(
+                agent, file_hash=digest, excluding=path, requirement=requirement
+            ):
+                artifact.discard()
+                raise ArtifactRejectedError("duplicate content", "A verified copy already exists")
+
+        artifact.check_current()
+        agent._record_download(
+            filename=path.name, url=result.get("url", url), file_hash=digest, file_size=size,
+        )
 
 
 class AgentActionsMixin:
@@ -221,30 +307,21 @@ class AgentActionsMixin:
         elif action == "download":
             url = args.get("url", "")
             selector = args.get("selector", "")
-            expected_type = None
-            if "expected_type" in args:
-                try:
-                    expected_type = FileType(args["expected_type"])
-                except (ValueError, TypeError):
-                    raise InvalidActionArgsError("download", "expected_type must be a known file type")
-                if expected_type == FileType.UNKNOWN:
-                    raise InvalidActionArgsError("download", "expected_type must specify a concrete file type")
-
             # Resolve relative URLs to absolute
             if url and not url.startswith(('http://', 'https://')):
                 base_url = self.hand.get_url()
                 url = urljoin(base_url, url)
                 logger.debug("Resolved download URL: %s", url[:70])
 
-            # Preserve an obvious URL expectation even if the server supplies
-            # a misleading filename. Extensionless links need explicit intent.
-            if expected_type is None and url and urlparse(url).path.lower().endswith(".pdf"):
-                expected_type = FileType.PDF
+            try:
+                requirement = _download_requirement(self, args, url)
+            except ArtifactRejectedError as exc:
+                return _reject_download(self, exc)
 
             # Skip only when a previous copy is still on disk. A database row
             # whose file was removed must not block replacing it.
             if url and self.persistent_memory.has_downloaded(url=url):
-                if AgentActionsMixin._recorded_copy_exists(self, url=url):
+                if AgentActionsMixin._recorded_copy_exists(self, url=url, requirement=requirement):
                     logger.info("SKIP: Already downloaded %s", url[:50])
                     self.session_memory.add_failure(f"Already downloaded {url[:50]}... Try a different item!")
                     return {"action": "download", "skipped": True, "reason": "already downloaded"}
@@ -256,6 +333,8 @@ class AgentActionsMixin:
                 return {"action": "download", "skipped": True, "reason": "previously failed"}
 
             try:
+                config = getattr(self, "config", None)
+                root = DownloadRoot.capture(config.download_dir) if config is not None else None
                 logger.info("Starting download...")
                 download_start = time.time()
 
@@ -269,39 +348,7 @@ class AgentActionsMixin:
                 download_time = time.time() - download_start
                 logger.info("Download completed in %.1fs", download_time)
 
-                # Use centralized content verification
-                file_path = Path(result["path"])
-                verification = self.content_verifier.verify_file(file_path, expected_type)
-
-                if verification.status != VerificationStatus.VALID:
-                    # Missing and rejected artifacts must never become progress.
-                    file_path.unlink(missing_ok=True)
-                    logger.warning("INVALID download: %s", verification.message)
-                    self.session_memory.add_failure(verification.message)
-                    return {
-                        "action": "download",
-                        "skipped": True,
-                        "reason": verification.status.value,
-                        "verification": verification.message
-                    }
-
-                digest = verification.details["sha256"]
-                size = verification.details["size"]
-                if digest != result["hash"] or size != result["size"] or file_path.name != result["filename"]:
-                    self.session_memory.add_failure("Download changed before it could be recorded")
-                    return {"action": "download", "skipped": True, "reason": "download changed"}
-
-                if self.persistent_memory.has_downloaded(file_hash=digest):
-                    if AgentActionsMixin._recorded_copy_exists(
-                        self, file_hash=digest, excluding=file_path
-                    ):
-                        file_path.unlink(missing_ok=True)
-                        logger.info("SKIP: Duplicate content (same hash)")
-                        return {"action": "download", "skipped": True, "reason": "duplicate content"}
-
-                self._record_download(
-                    filename=file_path.name, url=result.get("url", url), file_hash=digest, file_size=size,
-                )
+                _accept_download(self, result, url, root, requirement)
 
                 # Reset selector click counts on successful download (we made progress!)
                 self._selector_click_counts = {}
@@ -324,6 +371,8 @@ class AgentActionsMixin:
                     "path": result["path"],
                     "size": result["size"]
                 }
+            except ArtifactRejectedError as exc:
+                return _reject_download(self, exc)
             except (DownloadError, BrowserError, NetworkError, OSError) as e:
                 error_str = str(e)
                 current_url = self.hand.get_url()
@@ -369,6 +418,7 @@ class AgentActionsMixin:
         url: str = "",
         file_hash: str = "",
         excluding: Optional[Path] = None,
+        requirement: ArtifactRequirement | None = None,
     ) -> bool:
         """True when a matching download record still points at the original bytes.
 
@@ -392,7 +442,7 @@ class AgentActionsMixin:
             name = record.get("filename")
             if excluding is not None and name == excluding.name:
                 continue
-            if matches_download(download_dir, name, record.get("file_hash")):
+            if matches_download(download_dir, name, record.get("file_hash"), requirement):
                 return True
         return False
 
