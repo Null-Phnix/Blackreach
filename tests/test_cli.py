@@ -1617,16 +1617,33 @@ class TestUpdateCommandBehavior:
 
     @patch('blackreach.cli.console')
     @patch('subprocess.run')
-    def test_update_runs_git_pull(self, mock_run, mock_console):
-        """update command runs git pull."""
+    def test_update_runs_git_pull(self, mock_run, mock_console, tmp_path):
+        """A checkout pulls from its own repository, even when pytest runs from an archive."""
         mock_run.return_value = MagicMock(returncode=0, stdout="Already up to date", stderr="")
-
         from blackreach.cli import cli
-        runner = CliRunner()
-        runner.invoke(cli, ['update'])
 
-        # Should run git pull
-        assert any('git' in str(call) for call in mock_run.call_args_list)
+        (tmp_path / "pyproject.toml").touch()
+        (tmp_path / ".git").mkdir()
+        with patch("blackreach.cli.__file__", str(tmp_path / "blackreach" / "cli.py")):
+            result = CliRunner().invoke(cli, ["update"])
+
+        assert result.exit_code == 0
+        assert mock_run.call_args_list[0].args[0] == ["git", "pull"]
+        assert mock_run.call_args_list[0].kwargs["cwd"] == tmp_path
+
+    @patch("blackreach.cli.console")
+    @patch("subprocess.run")
+    def test_update_from_source_archive_has_no_git_pull(self, mock_run, mock_console, tmp_path):
+        """An exported source tree can install without attempting Git operations."""
+        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        from blackreach.cli import cli
+
+        (tmp_path / "pyproject.toml").touch()
+        with patch("blackreach.cli.__file__", str(tmp_path / "blackreach" / "cli.py")):
+            result = CliRunner().invoke(cli, ["update", "--force"])
+
+        assert result.exit_code == 0
+        assert [call.args[0][:2] for call in mock_run.call_args_list] == [["pip", "install"]]
 
     @patch('blackreach.cli.console')
     @patch('subprocess.run')

@@ -1,3 +1,4 @@
-# Compatibility entry point for tools that still require a requirements file.
-# pyproject.toml is the sole dependency declaration; production uses uv.lock.
--e .
+# Compatibility entry point for fresh source-tree checks using pip and pytest.
+# The server tests import both HTTP frameworks at collection time.
+# pyproject.toml remains the dependency source. Production uses its own extras.
+-e .[dev,server]
