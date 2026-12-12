@@ -326,6 +326,11 @@ class AgentActionsMixin:
             except ArtifactRejectedError as exc:
                 return _reject_download(self, exc)
 
+            if url or selector:
+                reused = AgentActionsMixin._adopt_existing_download(self, requirement)
+                if reused is not None:
+                    return reused
+
             # Skip only when a previous copy is still on disk. A database row
             # whose file was removed must not block replacing it.
             if url and self.persistent_memory.has_downloaded(url=url):
@@ -420,6 +425,42 @@ class AgentActionsMixin:
 
         else:
             raise UnknownActionError(action)
+
+    def _adopt_existing_download(self, requirement: ArtifactRequirement) -> dict | None:
+        """Credit a matching historical file only when the caller fixed its exact bytes."""
+        policy = getattr(self, "_artifact_requirement", None)
+        if not isinstance(policy, ArtifactRequirement) or not policy.sha256:
+            return None  # A URL, filename or model-supplied digest is insufficient.
+        digest = policy.sha256
+        finder = getattr(self.persistent_memory, "find_downloads", None)
+        directory = getattr(getattr(self, "config", None), "download_dir", None)
+        if directory is None or not callable(finder):
+            return None
+        records = finder(file_hash=digest)
+        if not isinstance(records, list):
+            return None
+        memory = self.session_memory
+        for record in records:
+            if not isinstance(record, dict) or record.get("file_hash") != digest:
+                continue
+            name = record.get("filename")
+            if not matches_download(directory, name, digest, requirement):
+                continue
+            # A different copy might already have credit in this session. If it
+            # vanished between decisions, replace its stale entry with this one.
+            if digest in memory.download_hashes.values() and name not in memory.downloaded_files:
+                self._reconcile_downloads()
+            if digest not in memory.download_hashes.values():
+                memory.add_download(name, file_hash=digest)
+            else:
+                name = next(key for key, value in memory.download_hashes.items() if value == digest)
+            # No transfer occurred. Do not insert history, attach a new URL,
+            # teach a selector, or mark the current page as a successful source.
+            return {
+                "action": "download", "skipped": True, "reason": "already downloaded",
+                "reused": True, "filename": name,
+            }
+        return None
 
     def _recorded_copy_exists(
         self,

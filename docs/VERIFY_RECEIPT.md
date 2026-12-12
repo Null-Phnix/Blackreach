@@ -33,6 +33,20 @@ change during the read. It also rejects linked directories and linked result
 files. `BLACKREACH_MAX_DOWNLOAD_BYTES` sets the per-file read limit. The
 default is 256 MiB.
 
+## Reuse a file with a caller-supplied digest
+
+When a run specifies an exact SHA-256, a download action can reuse a copy
+already recorded in local history. The agent checks the file in the current
+download directory against the digest, format and byte limit. If it passes,
+the result includes the existing filename and digest. The agent skips the
+transfer and writes no new history row. Multiple copies of the same bytes
+still count once.
+
+This also works after a pause if the original file disappeared but another
+recorded copy of the required bytes remains. A URL match or a digest supplied
+only by the model cannot give a new run credit. The agent does not scan
+unrelated files or claim the current page supplied the reused copy.
+
 ## Read the result
 
 `integrity` describes the files at the time of the check. `run_status` and
