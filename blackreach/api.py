@@ -163,6 +163,8 @@ class BlackreachAPI:
         self.config = config or ApiConfig()
         self._agent = None
         self._initialized = False
+        self._in_context = False
+        self._context_result: Optional[BrowseResult] = None
 
     def _get_agent(self):
         """Get or create the agent instance."""
@@ -268,32 +270,45 @@ class BlackreachAPI:
             session_id=session_id, on_progress=on_progress,
         )
 
-    @staticmethod
-    def _failure(reason: str, error: str, goal: str = "", session_id: Optional[int] = None) -> BrowseResult:
+    def _remember_result(self, result: BrowseResult) -> BrowseResult:
+        """Keep only the current context's last outcome until resources have closed."""
+        if self._in_context:
+            self._context_result = result
+        return result
+
+    def _failure(self, reason: str, error: str, goal: str = "", session_id: Optional[int] = None) -> BrowseResult:
         failure = BrowseResult(
             success=False, goal=goal, errors=[error], status="error",
             stop_reason=reason, session_id=session_id, failures=1,
         )
         failure.metadata = {**failure.outcome(), "runtime": runtime_info()}
-        return failure
+        return self._remember_result(failure)
 
     def _execute(self, operation, *, goal="", session_id=None, on_progress=None) -> BrowseResult:
         """Use the same outcome and callback boundary for fresh and continued runs."""
         from blackreach.exceptions import SessionNotFoundError
 
-        agent, previous_callback = None, None
+        agent, previous_callback, previous_settings = None, None, None
         try:
             agent = self._get_agent()
             previous_callback = agent.callbacks.on_step
+            # The engine mutates both fields while running and checkpointing.
+            # A reused API must start the next operation with its own defaults.
+            config = getattr(agent, "config", None)
+            if config is not None:
+                previous_settings = config.max_steps, config.start_url
             if on_progress:
                 agent.callbacks.on_step = lambda step, max_s, phase, detail: on_progress(step, max_s, phase)
-            return self._browse_result(operation(agent), goal, session_id)
+            result = self._browse_result(operation(agent), goal, session_id)
+            return self._remember_result(result)
         except SessionNotFoundError as exc:
             return self._failure("state_load_failed", safe_browse_error(exc), goal, session_id)
         except Exception as exc:
             reason = "startup_error" if agent is None else "permanent_error"
             return self._failure(reason, safe_browse_error(exc), goal, session_id)
         finally:
+            if previous_settings is not None:
+                config.max_steps, config.start_url = previous_settings
             if agent is not None and on_progress:
                 agent.callbacks.on_step = previous_callback
 
@@ -359,6 +374,9 @@ class BlackreachAPI:
             goal += " (prefer high quality)"
 
         result = self.browse(goal)
+        # The caller gets a list, so a close error cannot be reported through
+        # this internal BrowseResult.
+        self._context_result = None
 
         downloads = []
         for recorded in result.downloads:
@@ -486,6 +504,8 @@ class BlackreachAPI:
         from blackreach.browser import _is_ssrf_safe
         _is_ssrf_safe(url)  # Raises ValueError if unsafe
 
+        # Page access takes over the browser from any earlier browse operation.
+        self._context_result = None
         agent = self._get_agent()
 
         # Initialize browser if needed
@@ -531,12 +551,34 @@ class BlackreachAPI:
                 agent.persistent_memory.close()
 
     def __enter__(self):
-        """Context manager entry."""
+        """Retain the latest typed outcome only while the context is active."""
+        self._in_context = True
+        self._context_result = None
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        """Context manager exit."""
-        self.close()
+        """Preserve a caller exception or a completed answer if final cleanup fails."""
+        result = self._context_result
+        self._context_result = None
+        self._in_context = False
+        try:
+            self.close()
+        except Exception as exc:
+            if exc_type is not None:
+                logger.warning("API cleanup also failed (%s)", type(exc).__name__)
+                return
+            if result is None:
+                raise
+            # Agent._finish_run may have already reported this browser failure.
+            if result.status == "error" and result.stop_reason == "cleanup_failed":
+                return
+            result.success = False
+            if result.status != "error":
+                result.stop_reason = "cleanup_failed"
+            result.status = "error"
+            result.errors.append("Failed to close Blackreach API resources.")
+            result.failures += 1
+            result.metadata.update(result.outcome())
 
 
 # Convenience functions

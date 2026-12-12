@@ -273,7 +273,13 @@ def _summary(data: dict, token: str) -> dict:
     elif status == "failed" or data.get("errors"):
         reason = describe_run({"stop_reason": result.get("stop_reason")})["reason"]
         result["errors"] = [reason or "The worker reported an error. Check the local session log."]
-    if status == "done" and isinstance(data.get("result"), str) and data["result"]:
+    # Finalization can fail after the model supplied an answer. Keep that
+    # evidence alongside the failure without reflecting raw worker diagnostics.
+    has_answer = status == "done" or (
+        status == "failed" and run_status == "error"
+        and result.get("stop_reason") in ("cleanup_failed", "log_write_failed")
+    )
+    if has_answer and isinstance(data.get("result"), str) and data["result"]:
         result["result"] = _safe_text(data["result"], token)
     if isinstance(data.get("downloads"), list):
         result["downloads"] = [
