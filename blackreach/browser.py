@@ -4,6 +4,7 @@
 ``playwright``. Auto selection checks installation and daemon socket presence;
 it never creates a browser session at import time.
 """
+
 import importlib.util
 import logging
 import os
@@ -11,6 +12,15 @@ from pathlib import Path
 
 # Both backends use this one guard. Import it from its home so a backend that
 # fails to load can never leave the guard missing or replaced.
+from blackreach.browser_config import ProxyConfig, ProxyRotator, ProxyType
+from blackreach.download_transport import sanitize_filename as _sanitize_filename
+from blackreach.exceptions import (
+    BrowserNotReadyError,
+    DownloadError,
+    ElementNotFoundError,
+    InvalidActionArgsError,
+    UnknownActionError,
+)
 from blackreach.ssrf import _is_ssrf_safe
 
 logger = logging.getLogger(__name__)
@@ -23,6 +33,7 @@ def _choose_backend(requested: str, starsearch_available: bool) -> str:
     if requested == "auto" and starsearch_available:
         return "starsearch"
     return "playwright"
+
 
 def _starsearch_available() -> bool:
     if importlib.util.find_spec("starsearch") is None:
@@ -39,59 +50,46 @@ def _starsearch_available() -> bool:
 
 _requested_backend = os.environ.get("BLACKREACH_BROWSER_BACKEND", "auto").strip().lower()
 if _requested_backend not in {"auto", "starsearch", "playwright"}:
-    logger.warning(
-        "Unknown BLACKREACH_BROWSER_BACKEND=%r; using auto", _requested_backend
-    )
+    logger.warning("Unknown BLACKREACH_BROWSER_BACKEND=%r; using auto", _requested_backend)
     _requested_backend = "auto"
 
-_backend = _choose_backend(_requested_backend, _starsearch_available())
+_backend = _choose_backend(
+    _requested_backend, _requested_backend == "auto" and _starsearch_available()
+)
+if _backend == "starsearch":
+    try:
+        from blackreach.extras.browser_starsearch import Hand
+    except ImportError as exc:
+        if _requested_backend == "starsearch":
+            raise RuntimeError("The requested StarSearch adapter could not be loaded") from exc
+        _backend = "playwright"
 
-try:
-    if _backend != "starsearch":
-        raise ImportError("Playwright explicitly selected")
-    # The error classes are re-exported for callers of blackreach.browser.
-    from blackreach.extras.browser_starsearch import (  # noqa: F401
-        BrowserNotReadyError,
-        DownloadError,
-        ElementNotFoundError,
-        Hand,
-        InvalidActionArgsError,
-        ProxyConfig,
-        ProxyRotator,
-        ProxyType,
-        UnknownActionError,
-    )
-    _backend = "starsearch"
-    logger.info("Using StarSearch browser backend (stealth daemon)")
+if _backend == "playwright":
+    from blackreach.browser_playwright import Hand
 
-except (ImportError, ModuleNotFoundError) as exc:
-    if _requested_backend == "starsearch":
-        raise RuntimeError(
-            "BLACKREACH_BROWSER_BACKEND=starsearch but the StarSearch backend "
-            "could not be loaded; refusing silent Playwright fallback"
-        ) from exc
-    from blackreach.browser_playwright import (
-        Hand,
-        ProxyConfig,
-        ProxyRotator,
-        ProxyType,
-    )
-    _backend = "playwright"
-    logger.info("Using Playwright browser backend")
+logger.info("Using %s browser backend", _backend)
 
 
 def get_backend() -> str:
-    """Return which backend is active: 'starsearch' or 'playwright'."""
+    """Return the active browser adapter."""
     return _backend
 
-
-# _sanitize_filename is always from the Playwright backend (shared utility)
-from blackreach.browser_playwright import _sanitize_filename  # noqa: E402
 
 # Backwards compatibility
 Browser = Hand
 
 __all__ = [
-    "Hand", "Browser", "ProxyConfig", "ProxyType", "ProxyRotator",
-    "get_backend", "_is_ssrf_safe", "_sanitize_filename",
+    "Hand",
+    "Browser",
+    "ProxyConfig",
+    "ProxyType",
+    "ProxyRotator",
+    "get_backend",
+    "_is_ssrf_safe",
+    "_sanitize_filename",
+    "BrowserNotReadyError",
+    "DownloadError",
+    "ElementNotFoundError",
+    "InvalidActionArgsError",
+    "UnknownActionError",
 ]

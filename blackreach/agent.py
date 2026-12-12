@@ -21,7 +21,8 @@ from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from blackreach.action_tracker import ActionTracker
-from blackreach.adaptive_browser import BrowserMode, BrowserRouter, _require_web_url
+from blackreach.adaptive_browser import BrowserMode as BrowserMode
+from blackreach.adaptive_browser import BrowserRouter, _require_web_url
 from blackreach.agent_actions import AgentActionsMixin
 from blackreach.agent_format import AgentFormatMixin
 from blackreach.browser import Hand
@@ -58,7 +59,6 @@ from blackreach.nav_context import NavigationContext, PageValue
 from blackreach.observer import Eyes
 from blackreach.rate_limiter import get_rate_limiter
 from blackreach.research_sources import ObservedSources
-from blackreach.resilience import RetryConfig
 from blackreach.run_requirements import CompletionPlan, RunRequirements
 from blackreach.runtime_info import runtime_info
 from blackreach.search_intel import (
@@ -69,7 +69,6 @@ from blackreach.search_intel import (
 )
 from blackreach.site_handlers import get_site_hints
 from blackreach.source_manager import get_source_manager
-from blackreach.stealth import StealthConfig
 from blackreach.stuck_detector import RecoveryStrategy, StuckDetector, compute_content_hash
 from blackreach.timeout_manager import get_timeout_manager
 
@@ -304,38 +303,19 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         # Reject file: and other local schemes before the route probe. urllib
         # will open file:///etc/passwd during that probe.
         _require_web_url(url)
-        if not self.config.use_adaptive or self._router is None:
-            # Fallback: normal browser goto
-            self.hand.goto(url)
-            return True
+        # StarSearch owns all navigation for its session. A separate HTTP
+        # probe would visit the site twice, outside the selected runtime.
+        if self.config.use_adaptive and self._router is not None and getattr(
+            self.hand, "backend_name", None
+        ) != "starsearch":
+            plan = self._router.plan_for(url)
+            if log:
+                log(f"  [ROUTE] {plan.mode.value} score={plan.confidence:.2f} ({','.join(plan.reasons[:3])})")
 
-        plan = self._router.plan_for(url)
-
-        if log:
-            log(f"  [ROUTE] {plan.mode.value} score={plan.confidence:.2f} ({','.join(plan.reasons[:3])})")
-
-        if plan.mode == BrowserMode.LIGHTWEIGHT:
-            # Interactive actions require a real document URL and origin.
-            # Bulk HTML/set_content cannot preserve relative links, assets or scripts.
-            self.hand.goto(url)
-            return True
-
-        elif plan.mode == BrowserMode.HEADLESS:
-            # Normal headless with extra headers
-            extra = plan.suggested_headers
-            if extra:
-                # Inject headers via page.goto options if supported
-                try:
-                    self.hand.goto(url, extra_http_headers=extra)
-                except TypeError:
-                    self.hand.goto(url)
-            else:
-                self.hand.goto(url)
-            return True
-
-        else:  # FULL_STEALTH
-            self.hand.goto(url)
-            return True
+        # Both backends require a real document URL. Neither accepts per-call
+        # headers here. Retrying a TypeError could repeat a completed navigation.
+        self.hand.goto(url)
+        return True
 
     # ------------------------------------------------------------------
     # Domain skills (v5.0+) — learned selectors per site
@@ -487,8 +467,6 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         """
         return Hand(
             headless=self.config.headless,
-            stealth_config=StealthConfig(),
-            retry_config=RetryConfig(),
             download_dir=self.config.download_dir,
             browser_type=self.config.browser_type,
             use_cdp=self.config.use_cdp,

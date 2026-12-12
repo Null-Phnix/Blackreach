@@ -25,13 +25,13 @@ import hashlib
 import logging
 import random
 import time
-from dataclasses import dataclass
-from enum import Enum
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
-from urllib.parse import urlparse
 
 from blackreach.artifact_files import DownloadRoot
+from blackreach.browser_config import ProxyConfig, ProxyRotator
+from blackreach.browser_config import ProxyType as ProxyType
 from blackreach.cloudflare_bypass import CloudflareBypasser
 from blackreach.detection import SiteDetector, SiteType, get_site_characteristics
 from blackreach.download_transport import fetch_download, sanitize_filename, save_browser_download
@@ -84,236 +84,6 @@ HUMAN_CLICK_POST_DELAY = (0.2, 0.5)
 
 # Compatibility import used by blackreach.browser and existing callers.
 _sanitize_filename = sanitize_filename
-
-
-class ProxyType(Enum):
-    """Supported proxy types."""
-    HTTP = "http"
-    HTTPS = "https"
-    SOCKS5 = "socks5"
-    SOCKS4 = "socks4"
-
-
-@dataclass
-class ProxyConfig:
-    """Configuration for proxy connection.
-
-    Supports HTTP, HTTPS, SOCKS4, and SOCKS5 proxies.
-
-    Examples:
-        # HTTP proxy
-        ProxyConfig(host="proxy.example.com", port=8080)
-
-        # SOCKS5 proxy with auth
-        ProxyConfig(
-            host="socks.example.com",
-            port=1080,
-            proxy_type=ProxyType.SOCKS5,
-            username="user",
-            password="pass"
-        )
-
-        # From URL string
-        ProxyConfig.from_url("socks5://user:pass@proxy.example.com:1080")
-    """
-    host: str
-    port: int
-    proxy_type: ProxyType = ProxyType.HTTP
-    username: Optional[str] = None
-    password: Optional[str] = None
-    bypass: Optional[List[str]] = None  # Domains to bypass proxy
-
-    def to_playwright_proxy(self) -> Dict[str, Any]:
-        """Convert to Playwright proxy configuration format."""
-        # Build proxy URL
-        scheme = self.proxy_type.value
-        if scheme == "https":
-            scheme = "http"  # Playwright uses http for HTTPS proxies
-
-        if self.username and self.password:
-            server = f"{scheme}://{self.host}:{self.port}"
-            return {
-                "server": server,
-                "username": self.username,
-                "password": self.password,
-                "bypass": ",".join(self.bypass) if self.bypass else None
-            }
-        else:
-            server = f"{scheme}://{self.host}:{self.port}"
-            result = {"server": server}
-            if self.bypass:
-                result["bypass"] = ",".join(self.bypass)
-            return result
-
-    @classmethod
-    def from_url(cls, url: str) -> "ProxyConfig":
-        """
-        Create ProxyConfig from a proxy URL string.
-
-        Supported formats:
-            - http://host:port
-            - http://user:pass@host:port
-            - socks5://host:port
-            - socks5://user:pass@host:port
-        """
-        parsed = urlparse(url)
-
-        # Determine proxy type
-        scheme = parsed.scheme.lower()
-        proxy_type_map = {
-            "http": ProxyType.HTTP,
-            "https": ProxyType.HTTPS,
-            "socks5": ProxyType.SOCKS5,
-            "socks4": ProxyType.SOCKS4,
-            "socks": ProxyType.SOCKS5,  # Default socks to socks5
-        }
-        proxy_type = proxy_type_map.get(scheme, ProxyType.HTTP)
-
-        # Extract host and port
-        host = parsed.hostname or "localhost"
-        port = parsed.port or (1080 if "socks" in scheme else 8080)
-
-        return cls(
-            host=host,
-            port=port,
-            proxy_type=proxy_type,
-            username=parsed.username,
-            password=parsed.password
-        )
-
-    def __str__(self) -> str:
-        """String representation (without password)."""
-        auth = f"{self.username}:***@" if self.username else ""
-        return f"{self.proxy_type.value}://{auth}{self.host}:{self.port}"
-
-
-class ProxyRotator:
-    """
-    Manages a pool of proxies with rotation and health tracking.
-
-    Features:
-    - Round-robin rotation
-    - Health checking and automatic removal of bad proxies
-    - Sticky sessions (same proxy for a domain)
-    - Weighted selection based on performance
-    """
-
-    def __init__(self, proxies: Optional[List[Union[str, ProxyConfig]]] = None):
-        self._proxies: List[ProxyConfig] = []
-        self._current_index = 0
-        self._health: Dict[str, Dict[str, Any]] = {}  # proxy_str -> health info
-        self._domain_sticky: Dict[str, str] = {}  # domain -> proxy_str
-
-        if proxies:
-            for proxy in proxies:
-                self.add_proxy(proxy)
-
-    def add_proxy(self, proxy: Union[str, ProxyConfig]):
-        """Add a proxy to the pool."""
-        if isinstance(proxy, str):
-            proxy = ProxyConfig.from_url(proxy)
-        self._proxies.append(proxy)
-        self._health[str(proxy)] = {
-            "successes": 0,
-            "failures": 0,
-            "last_used": None,
-            "avg_response_time": 0,
-            "enabled": True
-        }
-
-    def remove_proxy(self, proxy: Union[str, ProxyConfig]):
-        """Remove a proxy from the pool."""
-        proxy_str = str(proxy) if isinstance(proxy, ProxyConfig) else proxy
-        self._proxies = [p for p in self._proxies if str(p) != proxy_str]
-        self._health.pop(proxy_str, None)
-
-    def get_next(self, domain: Optional[str] = None) -> Optional[ProxyConfig]:
-        """
-        Get the next proxy in rotation.
-
-        Args:
-            domain: If provided, uses sticky session for this domain
-        """
-        if not self._proxies:
-            return None
-
-        # Check for sticky session
-        if domain and domain in self._domain_sticky:
-            sticky_str = self._domain_sticky[domain]
-            for proxy in self._proxies:
-                if str(proxy) == sticky_str and self._health[sticky_str]["enabled"]:
-                    return proxy
-
-        # Get enabled proxies
-        enabled = [p for p in self._proxies if self._health[str(p)]["enabled"]]
-        if not enabled:
-            # Re-enable all if none available
-            for proxy_str in self._health:
-                self._health[proxy_str]["enabled"] = True
-            enabled = self._proxies
-
-        if not enabled:
-            return None
-
-        # Round-robin selection
-        self._current_index = self._current_index % len(enabled)
-        proxy = enabled[self._current_index]
-        self._current_index += 1
-
-        # Update sticky session
-        if domain:
-            self._domain_sticky[domain] = str(proxy)
-
-        self._health[str(proxy)]["last_used"] = time.time()
-        return proxy
-
-    def report_success(self, proxy: Union[str, ProxyConfig], response_time: float = 0):
-        """Report a successful request through a proxy."""
-        proxy_str = str(proxy) if isinstance(proxy, ProxyConfig) else proxy
-        if proxy_str in self._health:
-            health = self._health[proxy_str]
-            health["successes"] += 1
-            # Update rolling average response time
-            total = health["successes"] + health["failures"]
-            health["avg_response_time"] = (
-                (health["avg_response_time"] * (total - 1) + response_time) / total
-            )
-
-    def report_failure(self, proxy: Union[str, ProxyConfig], disable_threshold: int = 5):
-        """
-        Report a failed request through a proxy.
-
-        Args:
-            proxy: The proxy that failed
-            disable_threshold: Number of consecutive failures before disabling
-        """
-        proxy_str = str(proxy) if isinstance(proxy, ProxyConfig) else proxy
-        if proxy_str in self._health:
-            health = self._health[proxy_str]
-            health["failures"] += 1
-
-            # Disable if too many consecutive failures
-            recent_failure_rate = health["failures"] / (health["successes"] + health["failures"])
-            if health["failures"] >= disable_threshold and recent_failure_rate > 0.5:
-                health["enabled"] = False
-
-    def get_stats(self) -> Dict[str, Any]:
-        """Get statistics for all proxies."""
-        return {
-            "total_proxies": len(self._proxies),
-            "enabled": sum(1 for h in self._health.values() if h["enabled"]),
-            "proxies": {
-                str(p): self._health.get(str(p), {})
-                for p in self._proxies
-            }
-        }
-
-    def clear_sticky_sessions(self):
-        """Clear all domain sticky sessions."""
-        self._domain_sticky.clear()
-
-    def __len__(self) -> int:
-        return len(self._proxies)
 
 
 class Hand:
@@ -484,7 +254,19 @@ class Hand:
             return False
 
     def wake(self) -> None:
-        """Start the browser with stealth configuration."""
+        """Recover the Playwright driver even when browser startup fails halfway."""
+        if self.is_awake:
+            return
+        try:
+            self._start_browser()
+        except BaseException:
+            try:
+                self.sleep(keep_alive=self.use_cdp)
+            except Exception:
+                logger.warning("Browser startup cleanup failed", exc_info=True)
+            raise
+
+    def _start_browser(self) -> None:
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
         # ---- CDP mode: connect to persistent Chrome (browser-harness style) ----
@@ -724,20 +506,19 @@ class Hand:
             keep_alive: If True, only closes the page/context but leaves
                        Chrome running (used in CDP persistent mode).
         """
-        # IMPORTANT: Release all modifier keys before closing
-        # This prevents the host keyboard from getting stuck
         self._release_all_keys()
-
-        if self._context:
-            self._context.close()
-        if self._browser and not keep_alive:
-            self._browser.close()
-        if self._playwright and not keep_alive:
-            self._playwright.stop()
-        self._playwright = None
-        self._browser = None
-        self._context = None
-        self._page = None
+        context, browser, driver = self._context, self._browser, self._playwright
+        self._context = self._browser = self._playwright = self._page = None
+        self._selector = self._popups = self._waits = None
+        # ExitStack attempts every close even if an earlier resource raises.
+        # Disconnecting a CDP client must not terminate the shared browser.
+        with ExitStack() as stack:
+            if driver is not None:
+                stack.callback(driver.stop)
+            if browser is not None and not keep_alive:
+                stack.callback(browser.close)
+            if context is not None:
+                stack.callback(context.close)
 
     # P1-ARCH: Context manager support for proper resource cleanup
     def __enter__(self) -> "Hand":
