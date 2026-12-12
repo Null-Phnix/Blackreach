@@ -8,11 +8,10 @@ it never creates a browser session at import time.
 import importlib.util
 import logging
 import os
-from pathlib import Path
 
 # Both backends use this one guard. Import it from its home so a backend that
 # fails to load can never leave the guard missing or replaced.
-from blackreach.browser_config import ProxyConfig, ProxyRotator, ProxyType
+from blackreach.browser_config import ProxyConfig, ProxyRotator, ProxyType, starsearch_socket
 from blackreach.download_transport import sanitize_filename as _sanitize_filename
 from blackreach.exceptions import (
     BrowserNotReadyError,
@@ -36,16 +35,7 @@ def _choose_backend(requested: str, starsearch_available: bool) -> str:
 
 
 def _starsearch_available() -> bool:
-    if importlib.util.find_spec("starsearch") is None:
-        return False
-    socket_path = os.environ.get("STARSEARCH_SOCKET")
-    if not socket_path:
-        pointer = Path.home() / ".starsearch" / "daemon.sock_path"
-        try:
-            socket_path = pointer.read_text().strip()
-        except OSError:
-            return False
-    return bool(socket_path and Path(socket_path).is_socket())
+    return importlib.util.find_spec("starsearch") is not None and starsearch_socket() is not None
 
 
 _requested_backend = os.environ.get("BLACKREACH_BROWSER_BACKEND", "auto").strip().lower()

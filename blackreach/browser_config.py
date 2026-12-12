@@ -1,10 +1,23 @@
 """Browser configuration shared by the agent's execution backends."""
 
+import os
 import time
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlparse
+
+
+def starsearch_socket() -> Optional[str]:
+    """Find the daemon socket without opening a connection or starting a process."""
+    try:
+        path = os.environ.get("STARSEARCH_SOCKET") or (
+            Path.home() / ".starsearch" / "daemon.sock_path"
+        ).read_text().strip()
+        return path if path and Path(path).is_socket() else None
+    except (OSError, ValueError):
+        return None
 
 
 class ProxyType(Enum):
