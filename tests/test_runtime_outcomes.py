@@ -396,7 +396,9 @@ def test_terminal_save_failure_invalidates_older_checkpoint(agent):
     result = agent._run_loop("read source", start_step=3, quiet=True)
     assert result["status"] == "error"
     assert result["resumable"] is False
-    agent.persistent_memory.delete_session_state.assert_called_once_with(7)
+    # The stale row is now retired in the same transaction as the failure.
+    assert agent.persistent_memory.end_session.call_args.args[0] == 7
+    assert agent.persistent_memory.end_session.call_args.kwargs["clear_checkpoint"] is True
 
 
 def test_exhausted_resume_retains_saved_url_without_browser(agent, monkeypatch):

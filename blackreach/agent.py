@@ -25,6 +25,11 @@ from blackreach.adaptive_browser import BrowserMode, BrowserRouter, _require_web
 from blackreach.agent_actions import AgentActionsMixin
 from blackreach.agent_format import AgentFormatMixin
 from blackreach.browser import Hand
+from blackreach.checkpoint_guard import (
+    CheckpointBusyError,
+    CheckpointChangedError,
+    CheckpointLockError,
+)
 from blackreach.content_verify import get_verifier, matches_download
 from blackreach.detection import SiteDetector
 from blackreach.dom_walker import format_elements, format_text_summary, walk_dom
@@ -688,6 +693,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             status=status,
             requirements=self._run_requirements.to_dict() if getattr(self, "_run_requirements", None) else None,
             completion_plan=self._completion_plan.to_dict() if getattr(self, "_completion_plan", None) else None,
+            expected_checkpoint_id=getattr(self, "_checkpoint_id", None),
         )
         return True
 
@@ -706,6 +712,23 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         Returns:
             Dict with results
         """
+        try:
+            with self.persistent_memory.resume_guard(session_id):
+                return self._resume_owned(session_id, quiet, max_steps, expected_checkpoint_id)
+        except (CheckpointBusyError, CheckpointLockError) as exc:
+            # Do not touch the browser or in-memory state of the active owner.
+            return {
+                "goal": "", "success": False, "paused": False,
+                "status": "error", "resumable": False, "error": str(exc),
+                "stop_reason": "checkpoint_busy" if isinstance(exc, CheckpointBusyError) else "state_load_failed",
+                "steps_taken": 0, "actions_taken": 0, "actions_count_estimated": False,
+                "session_id": session_id, "downloads": [], "download_hashes": {}, "sources": [],
+                "runtime": _RUNTIME.copy(), "result": "", "failures": 1, "pages_visited": 0,
+                "checkpoint_id": None, "requirements": None, "completion_plan": None,
+            }
+
+    def _resume_owned(self, session_id, quiet, max_steps, expected_checkpoint_id):
+        """Load and run while holding the session-specific claim."""
         self._run_requirements = self._completion_plan = self._artifact_requirement = None
         self._checkpoint_id = None
 
@@ -1073,9 +1096,13 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             try:
                 self.persistent_memory.end_session(
                     self.session_id, steps=self._current_step,
-                    downloads=len(self.session_memory.downloaded_files), success=status == "success")
-                if status == "success" or (status == "error" and not resumable):
-                    self.persistent_memory.delete_session_state(self.session_id)
+                    downloads=len(self.session_memory.downloaded_files), success=status == "success",
+                    expected_checkpoint_id=getattr(self, "_checkpoint_id", None),
+                    clear_checkpoint=status == "success" or (status == "error" and not resumable),
+                )
+            except CheckpointChangedError:
+                status, stop_reason, resumable = "error", "stale_checkpoint", False
+                error = "Another writer changed the checkpoint. Its progress was preserved."
             except Exception as exc:
                 cleanup_errors.append(f"Session persistence failed: {exc}")
         if cleanup_errors:

@@ -29,6 +29,7 @@ _REASONS = (
     "initialization_failed",
     "state_load_failed",
     "stale_checkpoint",
+    "checkpoint_busy",
     "invalid_request",
     "log_write_failed",
     "permanent_error",

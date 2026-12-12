@@ -55,3 +55,6 @@ deep_work_logs/
 portfolio/
 .coverage
 domain-skills/
+
+# Local checkpoint ownership markers
+.*.resume-locks/

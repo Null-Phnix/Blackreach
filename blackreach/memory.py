@@ -13,10 +13,14 @@ This allows the agent to:
 
 import json
 import sqlite3
+import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from blackreach.checkpoint_guard import CheckpointBusyError, CheckpointChangedError, file_claim
 
 # =============================================================================
 # SESSION MEMORY (RAM only - dies when program ends)
@@ -176,6 +180,8 @@ class PersistentMemory:
                      Defaults to ./memory.db
         """
         self.db_path = db_path or Path("./memory.db")
+        self._memory_claim = threading.Lock()
+        self._lock_database = None if str(self.db_path) == ":memory:" else Path(self.db_path).resolve()
         self._conn: Optional[sqlite3.Connection] = None
         self._init_db()
 
@@ -500,18 +506,48 @@ class PersistentMemory:
         self._conn.commit()
         return cursor.lastrowid
 
-    def end_session(self, session_id: int, steps: int, downloads: int, success: bool):
-        """End a session with stats."""
-        cursor = self._conn.cursor()
-        cursor.execute("""
-            UPDATE sessions
-            SET end_time = CURRENT_TIMESTAMP,
-                steps_taken = ?,
-                downloads_count = ?,
-                success = ?
-            WHERE id = ?
-        """, (steps, downloads, success, session_id))
-        self._conn.commit()
+    @contextmanager
+    def resume_guard(self, session_id: int):
+        """Allow only one local owner to navigate and act on a checkpoint at a time."""
+        if self._lock_database is not None:
+            with file_claim(self._lock_database, session_id):
+                yield
+            return
+        if not self._memory_claim.acquire(blocking=False):
+            raise CheckpointBusyError("Another caller is resuming this session.")
+        try:
+            yield
+        finally:
+            self._memory_claim.release()
+
+    def _begin_checkpoint_write(self, session_id: int, expected: Optional[str]) -> None:
+        """Pin the compare-and-write transaction only for the short SQLite update."""
+        if expected is None:
+            return
+        self._conn.execute("BEGIN IMMEDIATE")
+        row = self._conn.execute(
+            "SELECT memory_json FROM session_state WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None or json.loads(row["memory_json"]).get("checkpoint_id") != expected:
+            raise CheckpointChangedError("The checkpoint changed during this run.")
+
+    def end_session(
+        self, session_id: int, steps: int, downloads: int, success: bool, *,
+        expected_checkpoint_id: Optional[str] = None, clear_checkpoint: bool = False,
+    ):
+        """Finish the session and retire its checkpoint in a single transaction."""
+        with self._conn:
+            self._begin_checkpoint_write(session_id, expected_checkpoint_id)
+            self._conn.execute("""
+                UPDATE sessions
+                SET end_time = CURRENT_TIMESTAMP,
+                    steps_taken = ?,
+                    downloads_count = ?,
+                    success = ?
+                WHERE id = ?
+            """, (steps, downloads, success, session_id))
+            if clear_checkpoint:
+                self._conn.execute("DELETE FROM session_state WHERE session_id = ?", (session_id,))
 
     def get_sessions(self, limit: int = 50) -> List[Dict]:
         """Get recent sessions with their stats.
@@ -683,6 +719,7 @@ class PersistentMemory:
         *,
         requirements: Optional[Dict[str, Any]] = None,
         completion_plan: Optional[Dict[str, Any]] = None,
+        expected_checkpoint_id: Optional[str] = None,
     ) -> str:
         """
         Save session state and return a fresh revision ID for this checkpoint.
@@ -709,12 +746,13 @@ class PersistentMemory:
             raise ValueError("Cannot save run requirements without the resolved plan")
         memory_json = json.dumps(payload)
 
-        cursor.execute("""
-            INSERT OR REPLACE INTO session_state
-            (session_id, goal, current_step, current_url, status, memory_json, start_url, max_steps, saved_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-        """, (session_id, goal, current_step, current_url, status, memory_json, start_url, max_steps))
-        self._conn.commit()
+        with self._conn:
+            self._begin_checkpoint_write(session_id, expected_checkpoint_id)
+            cursor.execute("""
+                INSERT OR REPLACE INTO session_state
+                (session_id, goal, current_step, current_url, status, memory_json, start_url, max_steps, saved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """, (session_id, goal, current_step, current_url, status, memory_json, start_url, max_steps))
         return checkpoint_id
 
     def load_session_state(self, session_id: int) -> Optional[Dict[str, Any]]:
@@ -739,6 +777,10 @@ class PersistentMemory:
         memory_data = json.loads(row["memory_json"]) if row["memory_json"] else {}
         if not isinstance(memory_data, dict):
             raise ValueError("Invalid session checkpoint")
+        if "checkpoint_id" in memory_data:
+            revision = memory_data["checkpoint_id"]
+            if not isinstance(revision, str) or len(revision) != 32 or any(c not in "0123456789abcdef" for c in revision):
+                raise ValueError("Invalid checkpoint ID")
         if "completion_plan" in memory_data or "requirements" in memory_data:
             if "requirements" not in memory_data or not isinstance(memory_data.get("completion_plan"), dict):
                 raise ValueError("Incomplete checkpoint requirements")

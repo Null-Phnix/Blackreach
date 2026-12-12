@@ -180,3 +180,23 @@ an index page cited in place of the document containing the code. It compares
 hyphenated and underscored alphanumeric identifiers during this run. It cannot
 prove the meaning of a sentence, validate every number or detect an identifier
 that no observed page contained. The check stores no extra excerpts on disk.
+
+## Concurrent resume
+
+A resume takes an exclusive, nonblocking operating-system lock before it
+loads the checkpoint. A second local caller gets `checkpoint_busy` without
+opening a browser or dispatching a decision. Other session IDs can continue
+independently. The empty local marker in `.<database>.resume-locks` can
+remain after exit. Its existence says nothing about whether a run is active.
+The operating system releases the lock when the descriptor closes or the
+process exits. Do not remove markers while clients are running.
+
+Before saving or retiring a versioned checkpoint the engine rechecks its
+revision in a short SQLite write transaction. An unexpected change produces
+`stale_checkpoint` and preserves the newer row. No database write lock is
+held while a model thinks or a browser is open.
+
+These are local coordination mechanisms. Use a private writable directory,
+one gateway process per journal and the same database path across callers.
+They cannot coordinate unrelated database copies or guarantee that an external
+site received a form exactly once after a process dies mid-action.
