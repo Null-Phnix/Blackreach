@@ -47,6 +47,22 @@ _RE_GOAL_NEGATION = re.compile(
 )
 
 
+# Match requests at the start of a clause. "Open the summary page" and
+# "Click Compare" describe browser actions, not written deliverables.
+_WRITTEN_ANSWER = re.compile(
+    r"(?:^|[.!?;,]\s+|\b(?:and|then|also|but)\s+)(?:please\s+)?"
+    r"(?:summari[sz]e|summize|compare|explain|"
+    r"(?:provide|give me|return|write)\s+(?:(?:a|an|the|brief|short)\s+){0,2}"
+    r"(?:summary|comparison|overview|explanation))\b",
+    re.IGNORECASE,
+)
+
+
+def requires_written_answer(goal: str) -> bool:
+    """Detect explicit summary, explanation and comparison requests, including mixed goals."""
+    return bool(_WRITTEN_ANSWER.search(_RE_URL.sub(" ", goal).strip()))
+
+
 class SubtaskStatus(Enum):
     """Status of a subtask."""
     PENDING = "pending"

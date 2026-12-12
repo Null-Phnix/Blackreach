@@ -243,3 +243,20 @@ def test_same_content_outside_download_dir_cannot_count(make_agent):
     )
     result = agent.resume(session_id, quiet=True)
     assert not result["success"] and result["downloads"] == []
+
+
+def test_download_plus_summary_requires_both_deliverables(make_agent):
+    answer = "The report covers May."
+    agent = make_agent(SAVE, WAIT, {"action": "done"}, {"action": "done", "result": answer})
+    result = agent.run("Download one PDF, then summarize it", start_url=PAGE, quiet=True)
+    assert result["success"] and result["steps_taken"] == 4
+    assert result["downloads"] == ["report.pdf"] and result["result"] == answer
+
+
+def test_empty_summary_keeps_a_resumable_checkpoint(make_agent):
+    agent = make_agent({"action": "done", "args": {"reason": "Finished reading"}})
+    result = agent.run("Summarize this page", start_url=PAGE, quiet=True)
+    assert not result["success"] and result["resumable"] and result["status"] == "max_steps"
+    resumed = make_agent({"action": "done", "args": {"result": "The report covers May."}})
+    end = resumed.resume(result["session_id"], max_steps=2, quiet=True)
+    assert end["success"] and end["result"] == "The report covers May."

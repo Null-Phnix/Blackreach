@@ -155,3 +155,45 @@ def test_new_goal_does_not_inherit_page_evidence(agent):
 def test_invalid_or_empty_observation_is_not_remembered(agent, url, text):
     agent._remember_page_evidence(url, "Title", text)
     assert agent._page_evidence == {}
+
+
+@pytest.mark.parametrize("answer", [None, "", "   \n ", [], {}, False])
+def test_summary_without_an_answer_is_recoverable(agent, answer):
+    agent.llm.generate = MagicMock(return_value=json.dumps({
+        "action": "done", "args": {"reason": "I finished reading", "result": answer}
+    }))
+    result = agent._step("Summarize the report with a source", 1, quiet=True)
+    assert not result["done"] and result["recoverable"]
+    assert "args.result" in agent.session_memory.last_failure
+
+
+def test_empty_answer_can_be_repaired_on_the_next_decision(agent):
+    agent.llm.generate = MagicMock(side_effect=[
+        json.dumps({"done": True, "reason": "Read it"}),
+        json.dumps({"actions": [{"action": "finish"}], "result": "Both support Python."}),
+    ])
+    result = agent._run_loop("Please compare the two reports", quiet=True)
+    assert result["success"] and result["result"] == "Both support Python."
+    assert result["steps_taken"] == 2 and result["actions_taken"] == 0
+    assert "args.result" in agent.llm.generate.call_args.args[1]
+
+
+@pytest.mark.parametrize("goal", [
+    "Open the summary page", "Visit the page and do not summarize it",
+    "Open https://example.org/compare", "Click the Compare button",
+])
+def test_navigation_only_can_finish_without_an_answer(agent, goal):
+    agent.llm.generate = MagicMock(return_value=json.dumps({"done": True}))
+    assert agent._step(goal, 1, quiet=True)["done"]
+
+
+def test_reading_a_pdf_does_not_require_saving_a_copy(agent):
+    agent.llm.generate = MagicMock(return_value=json.dumps({
+        "action": "done", "args": {"result": "The report covers May."},
+    }))
+    assert agent._step("Summarise the PDF", 1, quiet=True)["done"]
+
+
+def test_false_completion_flag_is_not_an_action(agent):
+    agent.llm.generate = MagicMock(return_value=json.dumps({"done": False, "reason": "Still reading"}))
+    assert not agent._step("Open the source", 1, quiet=True)["done"]

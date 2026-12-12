@@ -37,7 +37,7 @@ from blackreach.exceptions import (
     NetworkError,
     SessionNotFoundError,
 )
-from blackreach.goal_engine import GoalDecomposition, get_goal_engine
+from blackreach.goal_engine import GoalDecomposition, get_goal_engine, requires_written_answer
 from blackreach.knowledge import (
     find_best_sources,
     get_all_urls_for_source,
@@ -169,7 +169,7 @@ def goal_needs_download(goal: str) -> bool:
     # ("don't download the pdf"). "download nothing" is the same refusal.
     if _NEGATED_ACTIVITY.search(text) or _GOAL_OBTAIN.search(text):
         return False
-    if _GOAL_INFO_VERB.search(text):
+    if _GOAL_INFO_VERB.search(text) or requires_written_answer(goal):
         return False
     return _GOAL_FILE_REQUEST.search(text) is not None
 
@@ -1747,8 +1747,11 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
         if not action:
             for key in data:
                 if key in ("navigate", "click", "type", "download", "scroll", "done"):
-                    action = key
                     val = data[key]
+                    # Boolean true was handled above. False cannot signal success.
+                    if key == "done" and not isinstance(val, dict):
+                        continue
+                    action = key
                     args = val if isinstance(val, dict) else {"value": val}
                     break
 
@@ -1873,15 +1876,19 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                 self._record_failure(url, "premature_done", f"LLM tried to quit: {reason}")
                 # Return a non-done result to force loop to continue
                 return {"done": False, "blocked": True, "reason": "Premature done blocked"}
-            else:
-                if hasattr(self, '_logger'):
-                    self._logger.act(step_num, "done", {"reason": reason}, success=True)
-                return {"done": True, "reason": reason, "result": args.get("result", "")}
+            answer = args.get("result", "")
+            if requires_written_answer(goal) and not (isinstance(answer, str) and answer.strip()):
+                message = "The requested answer is missing. Include it as text in args.result."
+                self._record_failure(url, "missing_answer", message)
+                return {"done": False, "blocked": True, "error": message, "recoverable": True}
+            if hasattr(self, '_logger'):
+                self._logger.act(step_num, "done", {"reason": reason}, success=True)
+            return {"done": True, "reason": reason, "result": answer}
 
         # Auto-completion check for download goals
         download_count = len(self.session_memory.downloaded_files)
         goal_lower = goal.lower()
-        if download_count and any(word in goal_lower for word in (
+        if download_count and not requires_written_answer(goal) and any(word in goal_lower for word in (
             "download", "wallpaper", "image", "file", "picture", "photo"
         )):
             target = download_quota(goal)

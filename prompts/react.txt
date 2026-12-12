@@ -37,7 +37,9 @@ Downloads so far: {download_count}
   {{"thought":"...","action":"back"}}
 
 - done: Mark the goal as complete
-  {{"thought":"...","action":"done","args":{{"reason":"what was accomplished"}}}}
+  {{"action":"done","args":{{"reason":"what was accomplished","result":"the requested answer"}}}}
+  For a summary, comparison or explanation, put the actual answer in result.
+  If the goal also requires files, finish both parts before reporting done.
 
 == INSTRUCTIONS ==
 1. Read the page content and element list above carefully.

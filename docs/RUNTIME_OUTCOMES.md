@@ -73,3 +73,16 @@ digest per filename in the saved URLs' history. It cannot give credit when
 that evidence is missing or contradictory. Existing duplicate history rows
 are preserved. A digest proves byte identity at check time. It cannot tell
 whether the document answers the request or prevent a later edit.
+
+## Written answers
+
+For explicit summary, comparison and explanation requests, a completion reason
+alone cannot finish the run. The model must supply nonblank text in `result`.
+An empty answer consumes a decision and gives the model a correction. If the
+budget runs out, the usual checkpoint and resume rules apply. A combined
+request such as “Download one PDF, then summarize it” needs both the file and
+the answer. A navigation-only request can still finish without an answer.
+
+This check recognizes a limited set of English requests at clause boundaries.
+It checks that an answer exists. It cannot establish factual accuracy, quality
+or citation support. An explicit `done: false` by itself is never a completion.
