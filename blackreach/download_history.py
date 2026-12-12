@@ -12,11 +12,12 @@ import json
 import logging
 import sqlite3
 import threading
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -111,11 +112,12 @@ class DownloadHistory:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_md5 ON download_history(md5_hash)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sha256 ON download_history(sha256_hash)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_filename ON download_history(filename)")
-            conn.commit()
 
-    def _get_connection(self) -> sqlite3.Connection:
-        """Get a database connection."""
-        return sqlite3.connect(self.db_path, timeout=10.0)
+    @contextmanager
+    def _get_connection(self) -> Iterator[sqlite3.Connection]:
+        """Finish the transaction before releasing its SQLite connection."""
+        with closing(sqlite3.connect(self.db_path, timeout=10.0)) as conn, conn:
+            yield conn
 
     def add_entry(
         self,
@@ -151,7 +153,6 @@ class DownloadHistory:
                     source.value,
                     json.dumps(metadata or {})
                 ))
-                conn.commit()
                 return cursor.lastrowid
 
     def check_url_exists(self, url: str) -> Optional[HistoryEntry]:
@@ -360,7 +361,6 @@ class DownloadHistory:
                     "DELETE FROM download_history WHERE id = ?",
                     (entry_id,)
                 )
-                conn.commit()
                 return cursor.rowcount > 0
 
     def clear_history(self, before_date: datetime = None) -> int:
@@ -381,7 +381,6 @@ class DownloadHistory:
                     )
                 else:
                     cursor = conn.execute("DELETE FROM download_history")
-                conn.commit()
                 return cursor.rowcount
 
     def export_history(self, output_path: Path) -> int:

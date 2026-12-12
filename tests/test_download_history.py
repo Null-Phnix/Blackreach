@@ -3,6 +3,7 @@ Tests for Download History System
 """
 
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -285,3 +286,38 @@ class TestDuplicateInfo:
         assert info.is_duplicate is True
         assert info.duplicate_type == "url"
         assert info.original_entry is None
+
+
+def test_history_closes_every_connection_after_each_operation(temp_db, monkeypatch):
+    original_connect = sqlite3.connect
+    connections = []
+
+    def observed_connect(*args, **kwargs):
+        connection = original_connect(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr("blackreach.download_history.sqlite3.connect", observed_connect)
+    try:
+        history = DownloadHistory(temp_db)
+        entry_id = history.add_entry("https://example.org/a", "a", Path("a"))
+        assert history.get_statistics()["total_downloads"] == 1
+        assert history.delete_entry(entry_id)
+        assert len(connections) == 4
+        for connection in connections:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                connection.execute("SELECT 1")
+    finally:
+        for connection in connections:
+            connection.close()
+
+
+def test_history_rolls_back_and_closes_on_error(history):
+    entry_id = history.add_entry("https://example.org/sample", "sample", Path("sample"))
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with history._get_connection() as connection:
+            connection.execute("DELETE FROM download_history")
+            raise RuntimeError("interrupted")
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")
+    assert history.get_entry_by_id(entry_id).filename == "sample"
