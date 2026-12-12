@@ -169,3 +169,37 @@ def test_failed_checkpoint_save_does_not_leave_old_actions_resumable(checkpoint,
         result = agent.resume(sid, quiet=True, max_steps=2, expected_checkpoint_id=revision)
         assert result["stop_reason"] == "state_save_failed" and not result["resumable"]
         assert db.load_session_state(sid) is None
+
+
+def test_concurrent_calls_on_one_api_cannot_interleave_agent_state(checkpoint):
+    from blackreach.api import BlackreachAPI
+
+    cfg, sid, revision = checkpoint
+    agent = agent_for(cfg)
+    db = agent.persistent_memory
+    other = db.start_session("Other report")
+    other_rev = db.save_session_state(other, "Other report", 1, PAGE, SessionMemory())
+    started, release = threading.Event(), threading.Event()
+    api = BlackreachAPI()
+    api._agent = agent
+
+    def decide(goal, *args, **kwargs):
+        if goal == GOAL:
+            started.set()
+            assert release.wait(5)
+        return {"done": True, "result": "Read the page."}
+
+    agent._step = decide
+    with api, ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(api.resume, sid, max_steps=2, expected_checkpoint_id=revision)
+        try:
+            assert started.wait(5)
+            blocked = api.resume(other, max_steps=2, expected_checkpoint_id=other_rev)
+            assert blocked.stop_reason == "client_busy" and not blocked.success
+            assert db.load_session_state(other)["checkpoint_id"] == other_rev
+        finally:
+            release.set()
+        result = task.result(timeout=5)
+        assert result.success and result.session_id == sid and result.goal == GOAL
+        assert db.load_session_state(sid) is None
+        assert api.resume(other, max_steps=2, expected_checkpoint_id=other_rev).success

@@ -290,3 +290,28 @@ def test_file_substring_cannot_end_an_unrelated_task(make_agent):
         "Open the author's profile and list their papers", start_url=PAGE, quiet=True
     )
     assert result["steps_taken"] == 3 and result["result"] == "Saved"
+
+
+@pytest.mark.parametrize("change", ["missing", "replaced"])
+def test_browser_shutdown_cannot_finalize_a_disappeared_delivery(make_agent, change):
+    sid, path = checkpoint(make_agent)
+    resumed = make_agent(DONE)
+
+    def change_after_decision(**_):
+        if change == "missing":
+            path.unlink()
+        else:
+            path.write_bytes(PDF.replace(b"1.7", b"1.6"))
+
+    resumed.hand.sleep.side_effect = change_after_decision
+    result = resumed.resume(sid, max_steps=2, quiet=True)
+    assert not result["success"] and result["status"] == "error"
+    assert result["stop_reason"] == "artifact_changed"
+    assert result["resumable"] and result["checkpoint_id"]
+    assert not result["downloads"] and not result["download_hashes"]
+    saved = resumed.persistent_memory.load_session_state(sid)
+    assert saved["current_step"] == 2 and not saved["session_memory"].downloaded_files
+    assert saved["checkpoint_id"] == result["checkpoint_id"]
+    assert not resumed.persistent_memory.get_session_by_id(sid)["success"]
+    if change == "replaced":
+        assert path.read_bytes() == PDF.replace(b"1.7", b"1.6")

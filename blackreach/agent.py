@@ -1094,6 +1094,22 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 self.hand.sleep(keep_alive=keep)
             except Exception as exc:
                 cleanup_errors.append(f"Browser cleanup failed: {exc}")
+        # Browser-managed files can disappear as the session closes. Check
+        # again before retiring the checkpoint or marking the run successful.
+        if status == "success" and self.session_memory.downloaded_files:
+            self._reconcile_downloads()
+            plan = getattr(self, "_completion_plan", None)
+            if plan and len(self.session_memory.downloaded_files) < plan.goal.minimum_files:
+                status, stop_reason = "error", "artifact_changed"
+                error = "A required download disappeared or changed during browser shutdown."
+                try:
+                    if self.save_state() is False:
+                        raise RuntimeError("Could not save progress after browser shutdown")
+                except Exception as exc:
+                    stop_reason = "state_save_failed"
+                    error = f"{error} {exc}"
+                else:
+                    resumable = True
         if cleanup_errors and status != "error":
             status, stop_reason = "error", "cleanup_failed"
         if self.session_id and not paused and not preserve_checkpoint:

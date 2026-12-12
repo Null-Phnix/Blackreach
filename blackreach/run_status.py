@@ -19,6 +19,8 @@ def describe_run(result: Dict[str, Any]) -> Dict[str, str]:
         "startup_error": "The run could not start. Check the reported configuration error.",
         "initialization_failed": "The session could not be initialized.",
         "state_load_failed": "Saved progress could not be read.",
+        "artifact_changed": "A required file changed or disappeared as the browser closed.",
+        "client_busy": "This API client is already running a task.",
         "checkpoint_busy": "Another caller is resuming this session. Check its result before retrying.",
         "stale_checkpoint": "A newer checkpoint exists. Use the most recent run result.",
         "invalid_request": "The request could not be started with these options.",

@@ -11,6 +11,7 @@ Provides a clean programmatic API for Blackreach:
 import json
 import logging
 import os
+import threading
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -165,6 +166,7 @@ class BlackreachAPI:
         self._initialized = False
         self._in_context = False
         self._context_result: Optional[BrowseResult] = None
+        self._operation_lock = threading.Lock()
 
     def _get_agent(self):
         """Get or create the agent instance."""
@@ -285,6 +287,21 @@ class BlackreachAPI:
         return self._remember_result(failure)
 
     def _execute(self, operation, *, goal="", session_id=None, on_progress=None) -> BrowseResult:
+        """One client owns one mutable agent, even when two sessions are unrelated."""
+        if not self._operation_lock.acquire(blocking=False):
+            blocked = BrowseResult(
+                success=False, goal=goal, session_id=session_id, status="error",
+                stop_reason="client_busy", failures=1,
+                errors=["This API client is busy. Use a separate client for parallel runs."],
+            )
+            blocked.metadata = {**blocked.outcome(), "runtime": runtime_info()}
+            return blocked
+        try:
+            return self._execute_owned(operation, goal=goal, session_id=session_id, on_progress=on_progress)
+        finally:
+            self._operation_lock.release()
+
+    def _execute_owned(self, operation, *, goal, session_id, on_progress) -> BrowseResult:
         """Use the same outcome and callback boundary for fresh and continued runs."""
         from blackreach.exceptions import SessionNotFoundError
 

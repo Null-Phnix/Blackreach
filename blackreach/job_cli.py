@@ -30,6 +30,8 @@ _REASONS = (
     "state_load_failed",
     "stale_checkpoint",
     "checkpoint_busy",
+    "client_busy",
+    "artifact_changed",
     "invalid_request",
     "log_write_failed",
     "permanent_error",
@@ -320,7 +322,7 @@ def _summary(data: dict, token: str) -> dict:
     has_answer = status == "done" or (
         status == "failed"
         and run_status == "error"
-        and result.get("stop_reason") in ("cleanup_failed", "log_write_failed")
+        and result.get("stop_reason") in ("cleanup_failed", "log_write_failed", "artifact_changed")
     )
     if has_answer and isinstance(data.get("result"), str) and data["result"]:
         result["result"] = _safe_text(data["result"], token)
