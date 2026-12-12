@@ -33,6 +33,11 @@ budget remains in effect unless the caller supplies `resume(..., max_steps=N)`.
 An exhausted saved budget does not start a browser or call a provider. To make
 additional progress, the new total budget must exceed `steps_taken`.
 
+When the caller supplies a starting URL, failure to open that URL ends the run
+with `navigation_failed` before the first decision. This also applies to a search
+results URL. If the planner selected the initial search itself, it may still
+retry with another search provider.
+
 Successful completion removes its checkpoint. Max-step, pause, interruption,
 and terminal decision-error exits save checkpoints; save failure produces an error and cannot claim that a
 new checkpoint is resumable. Resume navigation failure retains the loaded

@@ -898,7 +898,8 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             return self._finish_run(goal, "error", "browser_start_failed", str(exc))
 
         try:
-            if start_url:
+            explicit_start = bool(start_url)
+            if explicit_start:
                 # Caller gave an explicit start URL — honor it instead of decomposing
                 # the goal into a web search (the /browse start_url must not be ignored).
                 reasoning, search_query = "explicit start_url provided by caller", None
@@ -916,7 +917,9 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             try:
                 self._navigate_with_scan(start_url, log=log)
             except (NavigationError, BrowserError, OSError) as e:
-                # If a search engine URL failed, try the next engine in the chain
+                # Only the planner may substitute a provider for its own search.
+                if explicit_start:
+                    raise
                 failed_engine = self._identify_search_engine(start_url)
                 if failed_engine:
                     # Try URL query param first, fall back to goal's search query

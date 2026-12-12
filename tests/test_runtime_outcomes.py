@@ -412,3 +412,35 @@ def test_exhausted_resume_retains_saved_url_without_browser(agent, monkeypatch):
     assert result["status"] == "max_steps"
     assert agent.persistent_memory.save_session_state.call_args.kwargs["current_url"] == "https://example.org/current-page"
     agent.ensure_browser.assert_not_called()
+
+
+@pytest.mark.parametrize("explicit", [True, False], ids=["caller", "agent"])
+def test_only_an_agent_selected_start_may_switch_search_provider(agent, monkeypatch, explicit):
+    """A search URL supplied by the caller has the same authority as any other URL."""
+    original = "https://www.google.com/search?q=fixture"
+    fallback = "https://www.bing.com/search?q=fixture"
+    session_logger = agent._logger
+    monkeypatch.setattr("blackreach.agent.SessionLogger", lambda *a, **k: session_logger)
+    agent.persistent_memory.get_stats.return_value = {"total_sessions": 0}
+    agent.persistent_memory.start_session.return_value = 7
+    agent.goal_engine = MagicMock()
+    agent.goal_engine.decompose.return_value = SimpleNamespace(subtasks=[])
+    agent.ensure_browser = MagicMock(return_value=True)
+    agent._get_smart_start_url = MagicMock(return_value=(original, "fixture", "fixture"))
+    agent._navigate_with_scan = MagicMock(side_effect=[NavigationError(original, "offline"), True])
+    agent._step.return_value = {"done": True, "result": "fixture"}
+
+    result = agent.run("Find the fixture", quiet=True, start_url=original if explicit else None)
+
+    attempts = [call.args[0] for call in agent._navigate_with_scan.call_args_list]
+    if explicit:
+        assert attempts == [original]
+        assert result["stop_reason"] == "navigation_failed" and not result["success"]
+        assert result["steps_taken"] == 0
+        agent._get_smart_start_url.assert_not_called()
+        agent._step.assert_not_called()
+        agent.persistent_memory.add_visit.assert_not_called()
+    else:
+        assert attempts == [original, fallback]
+        assert result["success"] and agent.config.start_url == fallback
+        agent._step.assert_called_once()
