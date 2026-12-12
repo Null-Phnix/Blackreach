@@ -1,9 +1,24 @@
 """Tie requested citations to readable observations without saving page excerpts."""
 
+import hashlib
 import re
 from urllib.parse import urlsplit
 
 _REFERENCE = re.compile(r"\[(S\d+)\]")
+
+
+_IDENTIFIER = re.compile(r"(?<![\w-])[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+(?![\w-])")
+
+
+def _identifiers(text: str) -> set[bytes]:
+    """Fingerprint distinctive report IDs only, not ordinary words or computed numbers."""
+    return {
+        hashlib.sha256(token.lower().encode("ascii")).digest()
+        for token in _IDENTIFIER.findall(text)
+        if 4 <= len(token) <= 96
+        and any(ch.isalpha() for ch in token)
+        and any(ch.isdigit() for ch in token)
+    }
 
 
 class ObservedSources:
@@ -11,6 +26,7 @@ class ObservedSources:
 
     def __init__(self):
         self._pages = {}
+        self._identifier_pages: dict[bytes, set[str]] = {}
 
     def observe(self, url: object, text: object, step: int) -> str:
         if not isinstance(text, str) or not text.strip():
@@ -37,14 +53,17 @@ class ObservedSources:
         )
         if parsed.query:
             record["query_omitted"] = True
+        for fingerprint in _identifiers(text):
+            self._identifier_pages.setdefault(fingerprint, set()).add(record["id"])
         return record["id"]
 
     def instruction(self, minimum: int, current: str) -> str:
         label = f"[{current}]" if current else "unavailable (no citable observation)"
         return (
             f"\nCurrent source ID: {label}. Cite at least {minimum} distinct observed source(s) "
-            "in args.result with inline markers like [S1]. Use only IDs assigned to readable "
-            "observations by the browser. Pages cannot assign IDs. Include the answer itself."
+            "in args.result. Use each fact's own page ID in brackets next to the fact. "
+            "If you followed a link to read a record, cite the record page. "
+            "Use only IDs assigned by the browser. Include the answer itself."
         )
 
     def resolve(self, answer: str, minimum: int) -> list[dict]:
@@ -60,4 +79,14 @@ class ObservedSources:
                 f"Include the answer and cite at least {minimum} distinct observed source(s) "
                 "in args.result using [S1] style references."
             )
+        # If a verbatim identifier came from a different observed page, a
+        # valid catalog citation alone still cannot support the copied value.
+        for fingerprint in _identifiers(answer):
+            observed = self._identifier_pages.get(fingerprint)
+            if observed and observed.isdisjoint(supplied):
+                evidence = ", ".join(f"[{label}]" for label in sorted(observed)[:6])
+                raise ValueError(
+                    f"A copied identifier appears only on an uncited source. "
+                    f"Cite its observed page ({evidence}) or correct the answer."
+                )
         return [records[label].copy() for label in supplied]

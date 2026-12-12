@@ -153,3 +153,36 @@ def test_plain_answers_are_unchanged_and_do_not_publish_browsing_history(make_ag
     agent = make_agent((page(FIRST), done("The report covers May.")))
     result = agent.run("Summarize this page", start_url=START, quiet=True)
     assert result["success"] and result["sources"] == []
+
+
+def test_answer_cannot_attribute_a_record_code_to_its_catalog(make_agent):
+    # A local model reached the right article but cited the previous index page.
+    agent = make_agent(
+        (page(FIRST, "Catalog. Open the monthly report."), NEXT),
+        (page(SECOND, "Current record number: ACME-4721."), done("ACME-4721 [S1]")),
+    )
+    result = agent.run("Get the record number with a source", start_url=START, quiet=True)
+    assert not result["success"] and result["resumable"]
+    assert "identifier" in result["error"].lower() and "[S2]" in result["error"]
+    assert "ACME-4721" not in result["error"]
+
+
+def test_wrong_source_can_be_corrected_without_renumbering_the_page(make_agent):
+    agent = make_agent(
+        (page(FIRST, "Catalog. Open the April report."), NEXT),
+        (page(SECOND, "The April report is REF_3199."), done("REF_3199 [S1]")),
+        (page(SECOND, "The April report is REF_3199."), done("ref_3199 [S2]")),
+    )
+    result = agent.run("Return the report ID and cite a source", start_url=START, quiet=True)
+    assert result["success"] and result["steps_taken"] == 3
+    assert result["sources"] == [{"id": "S2", "url": SECOND, "query_omitted": False}]
+    assert "identifier" in agent.llm.generate.call_args.args[1].lower()
+
+
+def test_shared_identifier_and_computed_values_remain_valid(make_agent):
+    agent = make_agent(
+        (page(FIRST, "Series VOL-44 begins at 21."), NEXT),
+        (page(SECOND, "VOL-44 ended at 29."), done("VOL-44 [S1] rose by eight.")),
+    )
+    result = agent.run("Explain the series with one source", start_url=START, quiet=True)
+    assert result["success"] and result["sources"][0]["id"] == "S1"

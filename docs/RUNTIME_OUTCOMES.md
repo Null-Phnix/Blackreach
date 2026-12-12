@@ -173,3 +173,10 @@ or validate arbitrary links the model writes in its answer.
 Run `python examples/research_evidence_demo.py` from a checkout with Chromium
 installed. The script serves two local reports, deliberately submits an
 invented source ID, and checks the correction. It uses no live model.
+
+If the answer copies a distinctive code like `AB-1234` or `REF_3199` seen on
+an uncited page, the engine asks for that page or a correction. This catches
+an index page cited in place of the document containing the code. It compares
+hyphenated and underscored alphanumeric identifiers during this run. It cannot
+prove the meaning of a sentence, validate every number or detect an identifier
+that no observed page contained. The check stores no extra excerpts on disk.
