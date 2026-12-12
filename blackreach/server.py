@@ -72,7 +72,9 @@ class SearchRequest(BaseModel):
 
 class DownloadRequest(BaseModel):
     query: str = Field(..., min_length=1, description="What to download")
-    count: int = Field(1, ge=1, le=20)
+    count: int = Field(1, ge=1, le=20, strict=True)
+    expected_type: str | None = None
+    sha256: str | None = None
 
 
 class PageRequest(BaseModel):
@@ -282,10 +284,16 @@ def create_app() -> FastAPI:
         import time
         start = time.time()
         try:
-            results = await asyncio.to_thread(download, req.query, req.count)
+            criteria = RunRequirements(minimum_files=req.count, expected_type=req.expected_type, sha256=req.sha256)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        try:
+            results = await asyncio.to_thread(
+                download, req.query, req.count, expected_type=criteria.expected_type, sha256=criteria.sha256
+            )
             elapsed = int((time.time() - start) * 1000)
             return ApiResponse(
-                success=bool(results) and all(r.success for r in results),
+                success=len(results) >= req.count and all(r.success and r.task_success for r in results),
                 data={
                     "query": req.query,
                     "downloads": [
@@ -295,6 +303,8 @@ def create_app() -> FastAPI:
                             "filename": r.filename,
                             "path": r.path,
                             "size": r.size,
+                            "verified": r.verified,
+                            "sha256": r.sha256,
                             "error": r.error,
                         }
                         for r in results
@@ -303,7 +313,7 @@ def create_app() -> FastAPI:
                 elapsed_ms=elapsed,
             )
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=safe_browse_error(e)) from None
 
     @app.post("/v1/page", response_model=ApiResponse)
     async def page_endpoint(req: PageRequest) -> ApiResponse:

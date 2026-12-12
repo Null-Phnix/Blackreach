@@ -143,6 +143,9 @@ class DownloadResult:
     path: str = ""
     size: int = 0
     error: Optional[str] = None
+    verified: bool = False
+    sha256: Optional[str] = None
+    task_success: bool = False
 
 
 @dataclass
@@ -373,7 +376,10 @@ class BlackreachAPI:
         self,
         what: str,
         count: int = 1,
-        quality: str = "best"
+        quality: str = "best",
+        *,
+        expected_type: Optional[str] = None,
+        sha256: Optional[str] = None,
     ) -> List[DownloadResult]:
         """
         Download files matching a description.
@@ -382,19 +388,71 @@ class BlackreachAPI:
             what: Description of what to download (e.g., "Python ebooks")
             count: Number of items to download
             quality: Quality preference ("best", "any")
+            expected_type: Optional required file format
+            sha256: Optional trusted digest for a one-file request
 
         Returns:
             List of DownloadResult
         """
+        from blackreach.run_requirements import RunRequirements
+        from blackreach.verify_receipt import verify_receipt
+
+        try:
+            criteria = RunRequirements(minimum_files=count, expected_type=expected_type, sha256=sha256)
+            if criteria.minimum_files is None:
+                raise ValueError("count must be a positive integer")
+        except ValueError as exc:
+            return [DownloadResult(success=False, url="", error=str(exc))]
+
         goal = f"Download {count} {what}"
         if quality == "best":
             goal += " (prefer high quality)"
 
-        result = self.browse(goal)
+        options = {}
+        if count > 1 or expected_type is not None or sha256 is not None:
+            options["requirements"] = criteria
+        result = self.browse(goal, **options)
         # The caller gets a list, so a close error cannot be reported through
         # this internal BrowseResult.
         self._context_result = None
 
+        if not result.downloads:
+            error = "; ".join(result.errors) if result.errors else "No files were downloaded"
+            return [DownloadResult(success=False, url="", error=error)]
+
+        if "download_hashes" in result.metadata or options:
+            # Pin the caller's contract even when an older engine returned a
+            # weaker receipt. A valid individual file can belong to a partial run.
+            metadata = dict(result.metadata)
+            if options:
+                metadata["requirements"] = criteria.to_dict()
+            evidence = verify_receipt({
+                "success": result.success, "status": result.status,
+                "downloads": result.downloads, "metadata": metadata,
+            }, self.config.download_dir)
+            if not evidence["files"] or set(evidence["issues"]) - {"invalid_files"}:
+                return [DownloadResult(success=False, url="", error="Download receipt could not be verified")]
+            complete = (
+                result.success and result.status == "success"
+                and evidence["integrity"] == "verified"
+                and evidence["distinct_verified"] >= count
+                and evidence["minimum_met"] is not False
+            )
+            items = []
+            for item in evidence["files"]:
+                valid = item["verdict"] in ("verified", "duplicate_bytes")
+                name = result.downloads[item["index"] - 1] if "filename" in item else ""
+                items.append(DownloadResult(
+                    success=valid, url="", filename=name,
+                    path=str(self.config.download_dir / name) if name else "",
+                    size=item.get("bytes", 0), sha256=item.get("sha256"),
+                    verified=valid, task_success=complete,
+                    error=None if valid else f"File verification failed ({item['verdict']})",
+                ))
+            return items
+
+        # Legacy adapters may only provide a path. Preserve the historical
+        # per-file availability check without claiming verified task success.
         downloads = []
         for recorded in result.downloads:
             path = Path(recorded)
@@ -423,11 +481,7 @@ class BlackreachAPI:
                 size=size,
             ))
 
-        if downloads:
-            return downloads
-
-        error = "; ".join(result.errors) if result.errors else "No files were downloaded"
-        return [DownloadResult(success=False, url="", error=error)]
+        return downloads
 
     def search(
         self,
