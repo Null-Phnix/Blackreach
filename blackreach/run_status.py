@@ -40,3 +40,17 @@ def describe_run(result: Dict[str, Any]) -> Dict[str, str]:
             hint += f" --steps {int(result.get('steps_taken', 0)) + 20}"
     return {"label": label, "color": color, "reason": reason,
             "error": result.get("error") or "", "hint": hint}
+
+
+def answer_text(result: Dict[str, Any]) -> str:
+    """Render observations as literal text in both terminal entry points."""
+    answer = result.get("result") or result.get("output") or result.get("summary")
+    if not isinstance(answer, str) or not answer.strip():
+        return ""
+    lines = [answer.strip()]
+    if result.get("sources"):
+        lines.extend(["", "Observed sources"])
+        for source in result["sources"]:
+            suffix = " (query omitted)" if source.get("query_omitted") else ""
+            lines.append(f"[{source['id']}] {source['url']}{suffix}")
+    return "\n".join(lines)

@@ -70,6 +70,28 @@ also checks relative scripts and links. See [outcome semantics](docs/RUNTIME_OUT
 
 ## Inspect it locally
 
+### Check a research answer
+
+Ask for sources explicitly, for example “Compare the two reports and cite
+two sources.” Blackreach accepts only citation IDs tied to pages it observed.
+It lists their URLs with the answer. This checks that a page was read.
+You still need to check whether the page supports the claim.
+
+```bash
+uv sync --locked --extra dev --extra server
+uv run python -m playwright install chromium
+uv run python examples/research_evidence_demo.py
+```
+
+This controlled demo uses two local pages, real Chromium and scripted decisions.
+It checks that an invented citation is rejected before a corrected answer can
+finish. See [the outcome contract](docs/RUNTIME_OUTCOMES.md#research-citations).
+
+If the terminal and worker behave differently, save the worker's health JSON
+and run `blackreach doctor --offline --compare-health health.json`. The
+[diagnostic guide](docs/RUNTIME_OUTCOMES.md#compare-a-terminal-with-a-worker)
+explains how to compare the loaded source and browser backend.
+
 ### Download verification demo
 
 From a source checkout, try a small, offline demonstration of the actual download action handler:

@@ -38,7 +38,7 @@ from blackreach.config import (
     validate_for_run,
 )
 from blackreach.exceptions import BlackreachError, SessionNotFoundError
-from blackreach.run_status import describe_run
+from blackreach.run_status import answer_text, describe_run
 
 # Global reference to active agent for cleanup
 _active_agent = None
@@ -573,10 +573,10 @@ def _show_results(result: dict):
     console.print("\n")
 
     # Show result text if the agent produced one (research/summarization tasks)
-    result_text = result.get('result') or result.get('output') or result.get('summary')
-    if result_text and isinstance(result_text, str) and result_text.strip():
+    result_text = answer_text(result)
+    if result_text:
         console.print(Panel(
-            Text(result_text.strip()),
+            Text(result_text),
             title="[bold cyan]Result[/bold cyan]",
             border_style="cyan"
         ))

@@ -53,6 +53,7 @@ from blackreach.memory import PersistentMemory, SessionMemory
 from blackreach.nav_context import NavigationContext, PageValue
 from blackreach.observer import Eyes
 from blackreach.rate_limiter import get_rate_limiter
+from blackreach.research_sources import ObservedSources
 from blackreach.resilience import RetryConfig
 from blackreach.runtime_info import runtime_info
 from blackreach.search_intel import (
@@ -248,6 +249,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         self._max_action_history = 5
         # Bounded source excerpts for comparisons across pages, never persisted.
         self._page_evidence: Dict[str, Dict[str, str]] = {}
+        self._sources = ObservedSources()
 
         # Session resume support
         self._paused = False
@@ -610,6 +612,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         self._page_cache = {"url": None, "html": None, "parsed": None, "elements": None}
         self._recent_urls, self._action_history = [], []
         self._page_evidence = {}
+        self._sources = ObservedSources()
         self._consecutive_failures = self._stuck_counter = self._repeated_failure_count = 0
         self._last_action = self._last_failed_action = None
         self._clicked_selectors, self._selector_click_counts = set(), {}
@@ -985,7 +988,8 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
     def _finish_run(self, goal: str, status: str, stop_reason: str,
                     error: Optional[str] = None, result_text: str = "",
-                    preserve_checkpoint: bool = False, resumable: bool = False) -> Dict[str, Any]:
+                    preserve_checkpoint: bool = False, resumable: bool = False,
+                    sources: Optional[list] = None) -> Dict[str, Any]:
         """Finalize every exit path without letting cleanup conceal its outcome."""
         paused = status in {"paused", "interrupted"}
         resumable = resumable or paused
@@ -1020,6 +1024,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             "status": status, "stop_reason": stop_reason, "error": error,
             "resumable": resumable,
             "result": result_text,
+            "sources": sources or [],
             "downloads": self.session_memory.downloaded_files,
             "download_hashes": self.session_memory.download_hashes,
             "runtime": _RUNTIME.copy(),
@@ -1070,6 +1075,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         status, stop_reason = "max_steps", "max_steps"
         resumable = False
         error, final_result_text = None, ""
+        sources = []
         try:
             for step in range(start_step, self.config.max_steps + 1):
                 # Save the last attempted decision, not the next unattempted one.
@@ -1100,6 +1106,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 if step_result.get("done"):
                     status, stop_reason, error = "success", "goal_complete", None
                     final_result_text = step_result.get("result") or ""
+                    sources = step_result.get("sources", [])
                     break
                 time.sleep(STEP_PAUSE_SECONDS)
         except KeyboardInterrupt:
@@ -1116,7 +1123,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             else:
                 resumable = True
         return self._finish_run(goal, status, stop_reason, error, final_result_text,
-                                resumable=resumable)
+                                resumable=resumable, sources=sources)
 
     def _step(self, goal: str, step_num: int, quiet: bool = False) -> Dict[str, Any]:
         """Execute one ReAct iteration with a SINGLE LLM call."""
@@ -1398,7 +1405,16 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         if self._navigable_http_url(snapshot_url):
             url = snapshot_url
             title = dom_result.get("title", title)
-        self._remember_page_evidence(url, title, text_summary)
+        # Only the DOM's own URL and raw readable text can establish provenance.
+        # A formatted placeholder or the original requested URL is not enough.
+        requirements = requirements_for(goal)
+        readable = dom_result.get("text_summary")
+        if isinstance(readable, str) and readable.strip():
+            self._remember_page_evidence(url, title, text_summary)
+        if requirements.minimum_sources:
+            current_source = self._sources.observe(snapshot_url, readable, step_num)
+            if current_source and url in self._page_evidence:
+                self._page_evidence[url]["source_id"] = f"[{current_source}]"
 
         # Cache for potential reuse
         self._page_cache["url"] = url
@@ -1418,6 +1434,8 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         # Build extra context
         extra_context = ""
+        if requirements.minimum_sources:
+            extra_context += self._sources.instruction(requirements.minimum_sources, current_source)
         previous_pages = [item for source, item in self._page_evidence.items() if source != url]
         if previous_pages:
             extra_context += (
@@ -1775,7 +1793,6 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
 
         self._record_visit(url, title=title)
 
-        requirements = requirements_for(goal)
         # A document can change or disappear while the model is deciding.
         # Hash only at a potential completion, not after every browser action.
         if action == "done":
@@ -1793,9 +1810,15 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                 message = "The requested answer is missing. Include it as text in args.result."
                 self._record_failure(url, "missing_answer", message)
                 return {"done": False, "blocked": True, "error": message, "recoverable": True}
+            try:
+                sources = self._sources.resolve(answer, requirements.minimum_sources)
+            except ValueError as exc:
+                message = str(exc)
+                self._record_failure(url, "invalid_sources", message)
+                return {"done": False, "blocked": True, "error": message, "recoverable": True}
             if hasattr(self, '_logger'):
                 self._logger.act(step_num, "done", {"reason": reason}, success=True)
-            return {"done": True, "reason": reason, "result": answer}
+            return {"done": True, "reason": reason, "result": answer, "sources": sources}
 
         target = requirements.auto_complete_at
         if target is not None and len(self.session_memory.downloaded_files) >= target:

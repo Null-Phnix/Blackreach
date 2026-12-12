@@ -187,13 +187,13 @@ class AgentProgress:
         """Use the same result contract as the command-line entry point."""
         from rich.markup import escape
 
-        from blackreach.run_status import describe_run
+        from blackreach.run_status import answer_text, describe_run
 
         description = describe_run(result)
         console.print()
-        result_text = result.get('result') or result.get('output') or result.get('summary')
-        if isinstance(result_text, str) and result_text.strip():
-            console.print(Panel(Text(result_text.strip()), title="Result", border_style="cyan"))
+        result_text = answer_text(result)
+        if result_text:
+            console.print(Panel(Text(result_text), title="Result", border_style="cyan"))
         lines = [escape(description['reason'])]
         if description['error']:
             lines.append("Error: " + escape(description['error']))

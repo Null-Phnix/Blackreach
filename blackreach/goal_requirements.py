@@ -45,6 +45,11 @@ _WORDS = {
     word: i
     for i, word in enumerate("zero one two three four five six seven eight nine ten".split())
 }
+_CITATION_REQUEST = re.compile(
+    r"\b(?:with|include|including|give|provide|cite|list)\s+"
+    r"(?:(?:your|the|at least|a|an)\s+)?(?:(\d{1,6}|" + "|".join(_WORDS) + r")\s+)?"
+    r"(?:distinct\s+)?(?:sources?|citations?|references?)\b"
+)
 _NUMBER = re.compile(r"\b(?:\d{1,3}(?:,\d{3})+|\d+|" + "|".join(_WORDS) + r")\b")
 _AFTER_VERB = re.compile(r"\b(?:download|fetch|save|get|grab|need|want)\s+$")
 _BEFORE_NOUN = re.compile(r"\s+(" + _FILE_NOUN + r")\b")
@@ -56,6 +61,7 @@ class GoalRequirements:
     # Zero means no file. None means a file is needed but its count is unclear.
     file_count: Optional[int]
     written_answer: bool
+    minimum_sources: int = 0
 
     @property
     def minimum_files(self) -> int:
@@ -130,8 +136,15 @@ def requested_clauses(goal: str) -> str:
 
 def requirements_for(goal: str) -> GoalRequirements:
     text = requested_clauses(goal)
-    answer = bool(_WRITTEN_ANSWER.search(text))
-    return GoalRequirements(_count(text) if _requested_files(text, answer) else 0, answer)
+    minimum_sources = 0
+    for request in _CITATION_REQUEST.finditer(text):
+        token = request.group(1) or "one"
+        count = int(token) if token.isdigit() else _WORDS[token]
+        minimum_sources = max(minimum_sources, count)
+    answer = bool(_WRITTEN_ANSWER.search(text) or minimum_sources)
+    return GoalRequirements(
+        _count(text) if _requested_files(text, answer) else 0, answer, minimum_sources
+    )
 
 
 def goal_needs_download(goal: str) -> bool:

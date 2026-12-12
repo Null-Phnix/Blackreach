@@ -259,6 +259,7 @@ class BlackreachAPI:
                 metadata={
                     **outcome, "download_hashes": result.get("download_hashes", {}),
                     "runtime": result.get("runtime") or runtime_info(),
+                    "sources": result.get("sources", []),
                 },
                 **outcome,
             )

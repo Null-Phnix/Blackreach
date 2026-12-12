@@ -148,3 +148,28 @@ This is data minimization for action history. The local database still stores
 the goal, page and download URLs, filenames, digests and separate operational
 records. A website can copy form values into a URL. Treat the database as
 private. This change does not purge earlier data, screenshots or backups.
+
+## Research citations
+
+For an explicit request such as “Compare the reports and cite two sources,”
+the browser assigns an ID to each page with readable text. The model uses
+inline references such as `[S1]` and `[S2]` in the answer. Both terminals
+show the observed URLs beside the answer. CLI JSON returns `sources`, and
+browse API calls and gateway jobs return `metadata.sources`.
+
+A completion with an unknown ID, too few distinct sources or citations alone
+consumes a decision and asks for a correction. Only cited pages are returned.
+A page reached after a redirect uses the address in the DOM observation.
+The source list omits credentials, query strings and fragments. Different
+queries on the same path count once. When `query_omitted` is true, the public
+link may lead to a different view. This filtering applies to the source list.
+The answer itself is still model-generated text.
+
+Source IDs and excerpts are transient. A fresh agent must observe the pages
+again after resuming. The citation check proves that the reference names a
+page Blackreach observed. It cannot establish that the page supports a claim
+or validate arbitrary links the model writes in its answer.
+
+Run `python examples/research_evidence_demo.py` from a checkout with Chromium
+installed. The script serves two local reports, deliberately submits an
+invented source ID, and checks the correction. It uses no live model.

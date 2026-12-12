@@ -129,3 +129,17 @@ def test_doctor_offline_avoids_provider_requests():
         assert json.loads(response.output)['provider_access_tested'] is False
         ollama.assert_not_called()
         manager.get_api_key.assert_not_called()
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_observed_references_are_literal_and_query_omission_is_visible(monkeypatch, interactive):
+    result = {
+        "success": True,
+        "status": "success",
+        "result": "The documentation changed [S2].",
+        "sources": [{"id": "S2", "url": "https://example.org/[bold]doc[/bold]", "query_omitted": True}],
+    }
+    output = render_result(monkeypatch, result, interactive)
+    assert "The documentation changed [S2]." in output
+    assert "[S2] https://example.org/[bold]doc[/bold]" in output
+    assert "query omitted" in output.lower()
