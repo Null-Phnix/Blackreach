@@ -705,7 +705,8 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 self._recent_urls.append(saved_url)
                 self._recent_urls = self._recent_urls[-MAX_RECENT_URLS:]
         self._action_history = [
-            f"{entry.get('action', 'unknown')} -> {entry.get('error') or 'recorded'}"
+            f"{entry.get('action', 'unknown')} -> "
+            f"{'skipped' if entry.get('skipped') else 'completed' if entry.get('success') else 'failed'}"
             for entry in self.session_memory.actions_taken[-5:]
         ]
         self.config.start_url = state["start_url"]
@@ -1732,7 +1733,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
 
             # If we need downloads and have none, override whatever action the LLM chose
             if needs_download and download_count == 0:
-                self._record_failure(url, "llm_refusal", f"LLM refused: {thought[:100] if thought else response[:100]}")
+                self._record_failure(url, "llm_refusal", "The model declined the request.")
 
                 # Use knowledge base to get alternate sources
                 result = reason_about_goal(goal)
@@ -1834,7 +1835,9 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
 
         # Track target for action tracking
         element_id_for_tracking = args.get("_element_id")
-        target = args.get("selector", args.get("url", args.get("text", "")))
+        is_input = action in {"type", "input", "enter", "search"}
+        # A typed value is not a selector. Never learn it as a target.
+        target = args.get("selector", "input" if is_input else args.get("url", args.get("text", "")))
         if element_id_for_tracking is not None:
             target = f"element:{element_id_for_tracking}"
 
@@ -1848,19 +1851,21 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             result = self._execute_action(action, args)
             self._last_action = action
 
-            self.action_tracker.record(
-                action_type=action,
-                target=target,
-                success=True,
-                domain=domain,
-                context=self.hand.get_title() if self.hand else ""
-            )
-
-            self._consecutive_failures = 0
+            completed = not result.get("skipped") and not result.get("error")
+            if not result.get("skipped"):
+                self.action_tracker.record(
+                    action_type=action,
+                    target=target,
+                    success=completed,
+                    domain=domain,
+                    context=self.hand.get_title() if self.hand else ""
+                )
+            if completed:
+                self._consecutive_failures = 0
             self._emit("on_action", action, result)
 
             selector = args.get("selector", "")
-            if selector:
+            if selector and completed:
                 self.persistent_memory.record_pattern(
                     domain=domain,
                     pattern_type="selector",
@@ -1869,10 +1874,14 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                 )
 
             if hasattr(self, '_logger'):
-                self._logger.act(step_num, action, result, success=True)
+                self._logger.act(step_num, action, result, success=completed)
 
         except Exception as e:
-            error_msg = redact_log_text(str(e))
+            # A browser error can echo all or part of the submitted value.
+            # Keep the original exception in the live recovery path only.
+            error_msg = (
+                f"Input action failed ({type(e).__name__})" if is_input else redact_log_text(str(e))
+            )
             self._record_failure(url, action, error_msg)
             self._consecutive_failures += 1
 
@@ -1889,7 +1898,6 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             error_info = self.error_recovery.categorize(e)
             log(f" ({error_info.category.value}: {error_msg[:40]})")
 
-            target = args.get("selector", args.get("url", args.get("text", "")))
             self.action_tracker.record(
                 action_type=action,
                 target=target,
@@ -1936,16 +1944,15 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
         # History is bounded; the monotonic action counter was advanced before execution.
         self.session_memory.add_action({
             "action": action,
-            "args": {k: v for k, v in args.items() if not k.startswith("_")},
-            "thought": thought,
-            "success": not result.get("error"),
+            "skipped": bool(result.get("skipped")),
+            "success": not result.get("error") and not result.get("skipped"),
             "error": result.get("error", "")
         }, counted=True)
 
         history_entry = f"[Step {step_num}] {action}"
         if element_id_for_tracking is not None:
             history_entry += f" element {element_id_for_tracking}"
-        if args.get("text"):
+        if not is_input and args.get("text"):
             history_entry += f' "{args["text"][:30]}"'
         outcome = result.get("url", result.get("filename", result.get("reason", "ok")))
         if isinstance(outcome, str) and len(outcome) > 50:

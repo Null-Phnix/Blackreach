@@ -21,6 +21,28 @@ from typing import Any, Dict, List, Optional
 # SESSION MEMORY (RAM only - dies when program ends)
 # =============================================================================
 
+_ACTION_NAMES = frozenset({
+    "click", "link", "type", "input", "search", "enter", "press", "press_key",
+    "scroll", "navigate", "go", "goto", "visit", "back", "wait", "download",
+})
+
+
+def _checkpoint_history(actions: list) -> list:
+    """Whitelist the fields needed to describe earlier attempts after a restart."""
+    if not isinstance(actions, list) or not all(isinstance(item, dict) for item in actions):
+        raise ValueError("Invalid checkpoint action history")
+    summaries = []
+    for item in actions:
+        name = item.get("action")
+        skipped = item.get("skipped") is True
+        summaries.append({
+            "action": name if isinstance(name, str) and name in _ACTION_NAMES else "unknown",
+            "skipped": skipped,
+            "success": item.get("success") is True and not skipped and not item.get("error"),
+        })
+    return summaries
+
+
 @dataclass
 class SessionMemory:
     """
@@ -91,6 +113,19 @@ class SessionMemory:
             "visited_urls": self.visited_urls,
             "actions_taken": self.actions_taken,
             "failures": self.failures,
+            "action_count": self.action_count,
+            "action_count_estimated": self.action_count_estimated,
+        }
+
+    def checkpoint_dict(self) -> Dict[str, Any]:
+        """Keep progress but omit model notes, action arguments and raw error details."""
+        return {
+            "downloaded_files": self.downloaded_files,
+            "download_hashes": self.download_hashes,
+            "downloaded_urls": self.downloaded_urls,
+            "visited_urls": self.visited_urls,
+            "actions_taken": _checkpoint_history(self.actions_taken),
+            "failures": ["Previous attempt failed"] * len(self.failures),
             "action_count": self.action_count,
             "action_count_estimated": self.action_count_estimated,
         }
@@ -659,7 +694,7 @@ class PersistentMemory:
             status: Session status (paused, interrupted, etc.)
         """
         cursor = self._conn.cursor()
-        memory_json = json.dumps(session_memory.to_dict())
+        memory_json = json.dumps(session_memory.checkpoint_dict())
 
         cursor.execute("""
             INSERT OR REPLACE INTO session_state
@@ -688,7 +723,13 @@ class PersistentMemory:
             return None
 
         memory_data = json.loads(row["memory_json"]) if row["memory_json"] else {}
+        # Project old snapshots through the same boundary before any history
+        # reaches a resumed model. A read alone never rewrites the saved row.
         memory = SessionMemory.from_dict(memory_data)
+        memory.actions_taken = _checkpoint_history(memory.actions_taken)
+        if not isinstance(memory.failures, list):
+            raise ValueError("Invalid checkpoint failure history")
+        memory.failures = ["Previous attempt failed"] * len(memory.failures)
         if "download_hashes" not in memory_data and memory.downloaded_files:
             # Older checkpoints kept separate filename and URL lists. Only trust
             # a unique digest from the saved sources, never the current bytes alone.

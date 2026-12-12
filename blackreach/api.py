@@ -458,10 +458,14 @@ class BlackreachAPI:
 
     def close(self):
         """Close the API and release resources."""
-        if self._agent and self._agent.hand:
-            self._agent.hand.sleep()
-        self._agent = None
+        agent, self._agent = self._agent, None
         self._initialized = False
+        if agent is not None:
+            try:
+                if agent.hand:
+                    agent.hand.sleep()
+            finally:
+                agent.persistent_memory.close()
 
     def __enter__(self):
         """Context manager entry."""

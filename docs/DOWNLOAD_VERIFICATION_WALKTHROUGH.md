@@ -57,9 +57,8 @@ and compatibility with earlier checkpoints.
   Prompt guidance helps a model provide it but is not a hard guarantee.
 - The historical direct-fetch reserved-file cleanup issue is separate and
   remains open. This change does not rework authenticated downloads or SSRF.
-- Broader agent telemetry currently distinguishes an executed action from
-  download progress imperfectly; a skipped action may still be logged as an
-  executed action. Use the artifact result and recorded count in this demo.
+- A skipped action counts as an attempt. Check the recorded file count to
+  see whether the action made progress.
 
 ## Why this matters
 

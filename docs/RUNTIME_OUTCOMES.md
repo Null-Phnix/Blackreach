@@ -132,3 +132,19 @@ The digest covers Python modules in `blackreach`, `blackreach/extras` and
 configuration, dependencies, saved sessions and downloads. Builds can share the
 same files despite different Git ancestry. A match does not check that a browser
 can launch, a model is reachable or a job ran successfully.
+
+## What a checkpoint remembers
+
+Saved action history contains the action name and whether it succeeded or was
+skipped. It excludes arguments, typed values, model notes and raw exception
+details. Failure history keeps the count with generic messages. Resuming an old
+snapshot filters its history before the next model decision. Reading a snapshot
+does not modify the row. A later save writes the reduced format.
+
+A skipped download still counts as an attempted action. It earns no file
+credit and does not teach the agent that its selector succeeded.
+
+This is data minimization for action history. The local database still stores
+the goal, page and download URLs, filenames, digests and separate operational
+records. A website can copy form values into a URL. Treat the database as
+private. This change does not purge earlier data, screenshots or backups.
