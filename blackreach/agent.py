@@ -17,7 +17,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from blackreach.action_tracker import ActionTracker
@@ -117,6 +117,7 @@ class AgentCallbacks:
     on_error: Optional[callable] = None     # (error)
     on_complete: Optional[callable] = None  # (success, result)
     on_status: Optional[callable] = None    # (message) - for status updates
+    should_pause: Optional[Callable[[], bool]] = None  # Checked between decisions
 
 
 @dataclass
@@ -158,6 +159,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         self.session_memory = SessionMemory()  # RAM - dies when program ends
         self.persistent_memory = PersistentMemory(self.config.memory_db)  # SQLite - survives forever
         self.session_id: Optional[int] = None  # Track current session in DB
+        self._checkpoint_id: Optional[str] = None
 
         # Browser, observer, and detector (reuse instances for performance)
         self.hand: Optional[Hand] = None
@@ -659,7 +661,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 pass
         # A blank or injected document must not replace the page this run actually opened.
         current_url = self._checkpoint_page_url(current_url)
-        self.persistent_memory.save_session_state(
+        self._checkpoint_id = self.persistent_memory.save_session_state(
             session_id=self.session_id,
             goal=self._current_goal,
             current_step=self._current_step,
@@ -672,13 +674,16 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         return True
 
     def resume(self, session_id: int, quiet: bool = False,
-               max_steps: Optional[int] = None) -> Dict[str, Any]:
+               max_steps: Optional[int] = None, *,
+               expected_checkpoint_id: Optional[str] = None) -> Dict[str, Any]:
         """
         Resume a previously paused session.
 
         Args:
             session_id: The session ID to resume
             quiet: If True, suppress print statements
+            max_steps: Total decision budget including earlier attempts
+            expected_checkpoint_id: Only resume this exact saved revision
 
         Returns:
             Dict with results
@@ -694,8 +699,24 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         if not state:
             raise SessionNotFoundError(str(session_id))
 
+        if expected_checkpoint_id is not None and (
+            not isinstance(expected_checkpoint_id, str) or not expected_checkpoint_id
+            or expected_checkpoint_id != state.get("checkpoint_id")
+        ):
+            # A stale request must not consume, overwrite or reveal newer work.
+            self.session_id = session_id
+            self._current_step, self._current_goal = 0, ""
+            self.session_memory = SessionMemory()
+            self._logger = SessionLogger(session_id, "")
+            return self._finish_run(
+                "", "error", "stale_checkpoint",
+                "The saved checkpoint has changed. Use the latest run result.",
+                preserve_checkpoint=True,
+            )
+
         # Restore state
         self._reset_transient_state()
+        self._checkpoint_id = state.get("checkpoint_id")
         self.session_id = state["session_id"]
         self._current_goal = state["goal"]
         self._current_step = state["current_step"]
@@ -774,6 +795,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         self._current_step = 0
         self.session_memory = SessionMemory()
         self.session_id = None
+        self._checkpoint_id = None
         if hasattr(self, "_logger"):
             del self._logger
         self._recent_urls = []
@@ -1023,6 +1045,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             "goal": goal, "success": status == "success", "paused": paused,
             "status": status, "stop_reason": stop_reason, "error": error,
             "resumable": resumable,
+            "checkpoint_id": getattr(self, "_checkpoint_id", None) if resumable else None,
             "result": result_text,
             "sources": sources or [],
             "downloads": self.session_memory.downloaded_files,
@@ -1079,7 +1102,8 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         try:
             for step in range(start_step, self.config.max_steps + 1):
                 # Save the last attempted decision, not the next unattempted one.
-                if self._paused:
+                should_pause = getattr(getattr(self, "callbacks", None), "should_pause", None)
+                if self._paused or (callable(should_pause) and should_pause() is True):
                     try:
                         if self.save_state() is False:
                             raise RuntimeError("Cannot save progress without an active session and goal")

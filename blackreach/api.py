@@ -152,6 +152,7 @@ class ApiConfig:
     browser_type: str = "chromium"
     verbose: bool = False
     llm_config: Optional["LLMConfig"] = None
+    memory_db: Path = field(default_factory=lambda: Path("./memory.db"))
 
 
 class BlackreachAPI:
@@ -173,7 +174,8 @@ class BlackreachAPI:
                 download_dir=self.config.download_dir,
                 headless=self.config.headless,
                 max_steps=self.config.max_steps,
-                browser_type=self.config.browser_type
+                browser_type=self.config.browser_type,
+                memory_db=self.config.memory_db,
             )
 
             # Explicit API settings win, then the saved CLI provider settings.
@@ -223,57 +225,100 @@ class BlackreachAPI:
         Returns:
             BrowseResult with outcome
         """
-        from blackreach.logging import redact_log_text
+        return self._execute(
+            lambda agent: agent.run(goal, quiet=not self.config.verbose, start_url=start_url),
+            goal=goal, on_progress=on_progress,
+        )
+
+    def resume(
+        self,
+        session_id: int,
+        *,
+        max_steps: Optional[int] = None,
+        expected_checkpoint_id: Optional[str] = None,
+        on_progress: Optional[Callable[[int, int, str], None]] = None,
+    ) -> BrowseResult:
+        """Continue a saved task using its original goal and a cumulative decision budget."""
+        if type(session_id) is not int or session_id <= 0 or (
+            max_steps is not None and (type(max_steps) is not int or max_steps <= 0)
+        ) or (expected_checkpoint_id is not None and (
+            not isinstance(expected_checkpoint_id, str) or not expected_checkpoint_id
+        )):
+            return self._failure("invalid_request", "Provide a positive session ID and total budget, and a valid checkpoint ID.")
+        return self._execute(
+            lambda agent: agent.resume(
+                session_id, quiet=not self.config.verbose, max_steps=max_steps,
+                expected_checkpoint_id=expected_checkpoint_id,
+            ),
+            session_id=session_id, on_progress=on_progress,
+        )
+
+    @staticmethod
+    def _failure(reason: str, error: str, goal: str = "", session_id: Optional[int] = None) -> BrowseResult:
+        failure = BrowseResult(
+            success=False, goal=goal, errors=[error], status="error",
+            stop_reason=reason, session_id=session_id, failures=1,
+        )
+        failure.metadata = {**failure.outcome(), "runtime": runtime_info()}
+        return failure
+
+    def _execute(self, operation, *, goal="", session_id=None, on_progress=None) -> BrowseResult:
+        """Use the same outcome and callback boundary for fresh and continued runs."""
+        from blackreach.exceptions import SessionNotFoundError
+
         agent, previous_callback = None, None
         try:
             agent = self._get_agent()
             previous_callback = agent.callbacks.on_step
             if on_progress:
                 agent.callbacks.on_step = lambda step, max_s, phase, detail: on_progress(step, max_s, phase)
-            result = agent.run(goal, quiet=not self.config.verbose, start_url=start_url)
-            errors = [redact_log_text(str(error)) for error in result.get("errors", [])]
-            if result.get("error"):
-                error = redact_log_text(str(result["error"]))
-                if error not in errors:
-                    errors.append(error)
-            status = result.get("status") or (
-                "success" if result.get("success") else "paused" if result.get("paused") else "error" if errors else "stopped"
-            )
-            outcome = {
-                "status": status, "stop_reason": result.get("stop_reason") or "unspecified",
-                "resumable": bool(result.get("resumable", result.get("paused", False))),
-                "paused": bool(result.get("paused", False)),
-                "actions_taken": result.get("actions_taken", 0),
-                "actions_count_estimated": bool(result.get("actions_count_estimated", False)),
-                "failures": result.get("failures", len(errors)),
-            }
-            return BrowseResult(
-                success=bool(result.get("success", False)) and status == "success",
-                goal=goal,
-                downloads=result.get("downloads", []),
-                pages_visited=result.get("pages_visited", 0),
-                steps_taken=result.get("steps_taken", 0),
-                session_id=result.get("session_id"),
-                result=result.get("result") or "",
-                errors=errors,
-                metadata={
-                    **outcome, "download_hashes": result.get("download_hashes", {}),
-                    "runtime": result.get("runtime") or runtime_info(),
-                    "sources": result.get("sources", []),
-                },
-                **outcome,
-            )
-        except Exception as e:
-            failure = BrowseResult(
-                success=False, goal=goal, errors=[safe_browse_error(e)], status="error",
-                stop_reason="startup_error" if agent is None else "permanent_error",
-                failures=1,
-            )
-            failure.metadata = {**failure.outcome(), "runtime": runtime_info()}
-            return failure
+            return self._browse_result(operation(agent), goal, session_id)
+        except SessionNotFoundError as exc:
+            return self._failure("state_load_failed", safe_browse_error(exc), goal, session_id)
+        except Exception as exc:
+            reason = "startup_error" if agent is None else "permanent_error"
+            return self._failure(reason, safe_browse_error(exc), goal, session_id)
         finally:
             if agent is not None and on_progress:
                 agent.callbacks.on_step = previous_callback
+
+    @staticmethod
+    def _browse_result(result: Dict[str, Any], goal: str, session_id: Optional[int]) -> BrowseResult:
+        from blackreach.logging import redact_log_text
+
+        errors = [redact_log_text(str(error)) for error in result.get("errors", [])]
+        if result.get("error"):
+            error = redact_log_text(str(result["error"]))
+            if error not in errors:
+                errors.append(error)
+        status = result.get("status") or (
+            "success" if result.get("success") else "paused" if result.get("paused") else "error" if errors else "stopped"
+        )
+        outcome = {
+            "status": status, "stop_reason": result.get("stop_reason") or "unspecified",
+            "resumable": bool(result.get("resumable", result.get("paused", False))),
+            "paused": bool(result.get("paused", False)),
+            "actions_taken": result.get("actions_taken", 0),
+            "actions_count_estimated": bool(result.get("actions_count_estimated", False)),
+            "failures": result.get("failures", len(errors)),
+        }
+        return BrowseResult(
+            success=bool(result.get("success", False)) and status == "success",
+            goal=goal if session_id is None else result.get("goal", ""),
+            downloads=result.get("downloads", []),
+            pages_visited=result.get("pages_visited", 0),
+            steps_taken=result.get("steps_taken", 0),
+            session_id=result.get("session_id", session_id),
+            result=result.get("result") or "",
+            errors=errors,
+            metadata={
+                **outcome, "download_hashes": result.get("download_hashes", {}),
+                "runtime": result.get("runtime") or runtime_info(),
+                "checkpoint_id": result.get("checkpoint_id") if outcome["resumable"] else None,
+                "sources": result.get("sources", []),
+            },
+            **outcome,
+        )
 
     def download(
         self,
@@ -483,6 +528,12 @@ def browse(goal: str, **kwargs) -> BrowseResult:
     """Quick browse function."""
     with BlackreachAPI() as api:
         return api.browse(goal, **kwargs)
+
+
+def resume(session_id: int, **kwargs) -> BrowseResult:
+    """Continue a saved run in the default local database."""
+    with BlackreachAPI() as api:
+        return api.resume(session_id, **kwargs)
 
 
 def download(what: str, count: int = 1, **kwargs) -> List[DownloadResult]:

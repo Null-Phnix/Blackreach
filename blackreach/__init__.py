@@ -137,6 +137,7 @@ _LAZY_IMPORTS = {
     # API
     "BlackreachAPI": ("blackreach.api", None),
     "browse": ("blackreach.api", None),
+    "resume": ("blackreach.api", None),
     "download": ("blackreach.api", None),
     "search": ("blackreach.api", None),
     "BrowseResult": ("blackreach.api", None),
@@ -228,7 +229,7 @@ __all__ = list(_LAZY_IMPORTS.keys())
 # during static analysis, not at runtime
 if TYPE_CHECKING:
     from blackreach.agent import Agent, AgentCallbacks, AgentConfig
-    from blackreach.api import BlackreachAPI, BrowseResult, browse, download, search
+    from blackreach.api import BlackreachAPI, BrowseResult, browse, download, resume, search
     from blackreach.browser import Hand, ProxyConfig, ProxyRotator, ProxyType
     from blackreach.cache import PageCache, ResultCache, get_page_cache, get_result_cache
     from blackreach.captcha_detect import (

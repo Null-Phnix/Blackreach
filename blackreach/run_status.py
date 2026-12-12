@@ -19,6 +19,8 @@ def describe_run(result: Dict[str, Any]) -> Dict[str, str]:
         "startup_error": "The run could not start. Check the reported configuration error.",
         "initialization_failed": "The session could not be initialized.",
         "state_load_failed": "Saved progress could not be read.",
+        "stale_checkpoint": "A newer checkpoint exists. Use the most recent run result.",
+        "invalid_request": "The request could not be started with these options.",
         "log_write_failed": "The final session log could not be written.",
         "goal_complete": "The agent reported the goal complete.",
         "max_steps": "The decision limit was reached before the goal was complete.",

@@ -13,6 +13,7 @@ This allows the agent to:
 
 import json
 import sqlite3
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -679,9 +680,9 @@ class PersistentMemory:
         start_url: str = "",
         max_steps: int = 50,
         status: str = "paused"
-    ) -> None:
+    ) -> str:
         """
-        Save session state for later resume.
+        Save session state and return a fresh revision ID for this checkpoint.
 
         Args:
             session_id: The session ID
@@ -694,7 +695,10 @@ class PersistentMemory:
             status: Session status (paused, interrupted, etc.)
         """
         cursor = self._conn.cursor()
-        memory_json = json.dumps(session_memory.checkpoint_dict())
+        # Keep the revision in the same SQLite row as the progress it names.
+        # It identifies an exact save, not a permission to read or resume it.
+        checkpoint_id = uuid.uuid4().hex
+        memory_json = json.dumps({**session_memory.checkpoint_dict(), "checkpoint_id": checkpoint_id})
 
         cursor.execute("""
             INSERT OR REPLACE INTO session_state
@@ -702,6 +706,7 @@ class PersistentMemory:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         """, (session_id, goal, current_step, current_url, status, memory_json, start_url, max_steps))
         self._conn.commit()
+        return checkpoint_id
 
     def load_session_state(self, session_id: int) -> Optional[Dict[str, Any]]:
         """
@@ -750,6 +755,7 @@ class PersistentMemory:
             "current_url": row["current_url"],
             "status": row["status"],
             "session_memory": memory,
+            "checkpoint_id": memory_data.get("checkpoint_id"),
             "start_url": row["start_url"],
             "max_steps": row["max_steps"],
             "saved_at": row["saved_at"],
