@@ -96,10 +96,12 @@ def test_input_does_not_become_a_learned_target_or_checkpoint(agent, tmp_path, a
     agent.llm.generate.return_value = json.dumps(
         {"action": action, "args": {"text": TYPED, "submit": False}, "thought": NOTE}
     )
+    agent.hand.page.locator.return_value.count.return_value = 1
     if fails:
         agent.hand.type.side_effect = OSError(f"fixture rejected {TYPED}")
     result = agent.run("Enter the test value", quiet=True, start_url=PAGE)
     assert result["resumable"] and result["actions_taken"] == 1
+    agent.hand.page.locator.assert_called_once_with("input")
     agent.hand.type.assert_called_once_with("input", TYPED)
     persisted = "\n".join(agent.persistent_memory._conn.iterdump())
     logs = "\n".join(path.read_text() for path in (tmp_path / "logs").glob("*.jsonl"))
