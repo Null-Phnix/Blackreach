@@ -12,6 +12,8 @@ Runs on: http://localhost:7434  (7432 is owned by the Huginn/BlackCrawl containe
 Architecture:
   - POST /browse, /search, /scrape-jobs  → returns job_id immediately (non-blocking)
   - GET  /jobs/{job_id}                  → poll for result
+  - POST /jobs/{job_id}/pause            → request a stop between decisions
+  - POST /jobs/{job_id}/resume           → queue one continuation of a saved run
   - GET  /jobs                           → list all jobs
   - GET  /health                         → server status
 
@@ -32,7 +34,8 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
 
-from blackreach.api import ApiConfig, BlackreachAPI, safe_browse_error
+from blackreach.api import ApiConfig, BlackreachAPI, BrowseResult, safe_browse_error
+from blackreach.run_requirements import RunRequirements
 from blackreach.runtime_info import runtime_info
 from blackreach.server import (
     _bearer_matches,
@@ -87,14 +90,19 @@ def authenticate_request():
 
 # Use project root relative to this file
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DOWNLOAD_DIR = _PROJECT_ROOT / "downloads"
+DOWNLOAD_DIR = Path(
+    os.environ.get("BLACKREACH_DOWNLOAD_DIR") or _PROJECT_ROOT / "downloads"
+).expanduser().absolute()
+_MEMORY_DB = Path(os.environ.get("BLACKREACH_MEMORY_DB") or "./memory.db").expanduser()
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # Per-job page screenshots, captured each step so clients (Mimir) can show a
 # live view of what the agent is doing.
-_SHOT_DIR = _PROJECT_ROOT / "downloads" / "_shots"
+_SHOT_DIR = DOWNLOAD_DIR / "_shots"
 _SHOT_DIR.mkdir(parents=True, exist_ok=True)
 _JOB_ID_RE = re.compile(r"^[0-9a-f]{8}$")
+_CHECKPOINT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_MAX_STEPS = 200
 
 
 def _job_screenshot_path(job_id: str) -> Path:
@@ -188,12 +196,11 @@ def _persist_jobs_locked() -> None:
 
 
 def _persist_background_update_locked() -> None:
-    """Persist worker progress while keeping an already-running job alive."""
+    """Keep a terminal outcome pollable in memory even on journal failure."""
     try:
         _persist_jobs_locked()
     except JobStateError:
-        # Health reports the degraded store. Killing the in-flight browser here
-        # would lose more information than allowing it to finish in memory.
+        # Health reports the degraded store. No further work will be dispatched.
         pass
 
 
@@ -220,6 +227,15 @@ def _load_jobs() -> None:
             job = dict(record)
             if not isinstance(job["job_id"], str) or not _JOB_ID_RE.fullmatch(job["job_id"]):
                 raise ValueError("invalid agent job id")
+            if job["job_id"] in loaded:
+                raise ValueError("duplicate agent job id")
+            for field in ("parent_job_id", "resumed_by_job_id"):
+                if field in job and (
+                    not isinstance(job[field], str)
+                    or not _JOB_ID_RE.fullmatch(job[field])
+                    or job[field] == job["job_id"]
+                ):
+                    raise ValueError("invalid continuation link")
             if job.get("status") not in {
                 JobStatus.PENDING,
                 JobStatus.RUNNING,
@@ -232,11 +248,23 @@ def _load_jobs() -> None:
                     "status": JobStatus.FAILED,
                     "finished_at": now,
                     "success": False,
+                    "resumable": False,
+                    "paused": False,
                     "error_code": "service_restarted",
                     "errors": ["Blackreach restarted before this job completed"],
                 })
                 recovered = True
             loaded[str(job["job_id"])] = job
+
+        # Retention can remove either endpoint. If both remain they must agree,
+        # or a missing parent claim could allow the same checkpoint to run twice.
+        for job in loaded.values():
+            parent = loaded.get(job.get("parent_job_id"))
+            child = loaded.get(job.get("resumed_by_job_id"))
+            if parent and parent.get("resumed_by_job_id") != job["job_id"]:
+                raise ValueError("unclaimed continuation")
+            if child and child.get("parent_job_id") != job["job_id"]:
+                raise ValueError("inconsistent continuation link")
 
         retained = sorted(
             loaded.values(),
@@ -257,141 +285,265 @@ _load_jobs()
 def _make_api(max_steps: int = 60) -> BlackreachAPI:
     return BlackreachAPI(ApiConfig(
         download_dir=DOWNLOAD_DIR,
+        memory_db=_MEMORY_DB,
         headless=True,
         max_steps=max_steps,
         verbose=True,
     ))
 
 
+def _pause_requested(job_id: str) -> bool:
+    """Read the committed request at the agent's next decision boundary."""
+    with _jobs_lock:
+        job = _jobs.get(job_id, {})
+        return job.get("status") == JobStatus.RUNNING and job.get("pause_requested") is True
+
+
+def _resume_run(api: BlackreachAPI, agent, job: dict) -> BrowseResult:
+    session_id = job["session_id"]
+    checkpoint_id = job.get("resume_checkpoint_id")
+    if checkpoint_id is not None:
+        # The agent compares this ID against the very snapshot it will execute.
+        return api.resume(
+            session_id, max_steps=job["max_steps"], expected_checkpoint_id=checkpoint_id
+        )
+
+    # Old journals have no checkpoint ID. Fail closed if the database changed
+    # or a different client advanced this session since the original run.
+    try:
+        state = agent.persistent_memory.load_session_state(session_id)
+    except Exception:
+        state = None
+    if (
+        not isinstance(state, dict)
+        or state.get("checkpoint_id") is not None
+        or type(state.get("session_id")) is not int
+        or state["session_id"] != session_id
+        or state.get("goal") != job["goal"]
+        or type(state.get("current_step")) is not int
+        or state["current_step"] != job["resume_steps_taken"]
+        or state.get("requirements") != job.get("requirements")
+    ):
+        return BrowseResult(
+            success=False, goal=job["goal"], session_id=session_id, status="error",
+            stop_reason="state_load_failed" if not state else "stale_checkpoint",
+            errors=["Saved checkpoint is unavailable or no longer matches this job."],
+            failures=1,
+        )
+    return api.resume(session_id, max_steps=job["max_steps"])
+
+
+def _run_job(job_id: str) -> None:
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if not job or job.get("status", JobStatus.PENDING) != JobStatus.PENDING:
+            return  # Never dispatch a stale or duplicate queue entry.
+        job["status"] = JobStatus.RUNNING
+        job["started_at"] = time.time()
+        try:
+            _persist_jobs_locked()
+        except JobStateError:
+            job.update({
+                "status": JobStatus.FAILED, "finished_at": time.time(), "success": False,
+                "resumable": False, "error_code": "job_store_unavailable",
+                "errors": ["Could not record job start. No browser action was attempted."],
+            })
+            return
+
+    api = None
+    try:
+        max_steps = job.get("max_steps", 60)
+        api = _make_api(max_steps=max_steps)
+        agent = api._get_agent()
+        shot_path = _job_screenshot_path(job_id)
+
+        def _grab_shot(*_args):
+            try:
+                if agent.hand is not None:
+                    agent.hand.screenshot(path=str(shot_path))
+            except Exception:
+                pass  # Best-effort only. Screenshots run on the Playwright thread.
+
+        agent.callbacks.on_step = _grab_shot
+        agent.callbacks.on_action = _grab_shot
+        agent.callbacks.should_pause = lambda: _pause_requested(job_id)
+
+        if "parent_job_id" in job:
+            result = _resume_run(api, agent, job)
+            if result.session_id is not None and (
+                type(result.session_id) is not int or result.session_id != job["session_id"]
+            ):
+                raise ValueError("Continuation returned a different session")
+        else:
+            options = {}
+            if "requirements" in job:
+                options["requirements"] = RunRequirements.from_dict(job["requirements"])
+            result = api.browse(goal=job["goal"], start_url=job.get("start_url"), **options)
+
+        with _jobs_lock:
+            _jobs[job_id].update({
+                "status": JobStatus.FAILED if result.status == "error" else JobStatus.DONE,
+                "finished_at": time.time(),
+                "success": result.success,
+                "pages_visited": result.pages_visited,
+                "steps_taken": result.steps_taken,
+                "downloads": result.downloads,
+                "errors": result.errors,
+                "session_id": job.get("session_id", result.session_id),
+                "result": result.result,
+                "run_status": result.status,
+                "stop_reason": result.stop_reason,
+                "resumable": result.resumable,
+                "paused": result.paused,
+                "actions_taken": result.actions_taken,
+                "actions_count_estimated": result.actions_count_estimated,
+                "failures": result.failures,
+                "metadata": result.metadata,
+            })
+            _persist_background_update_locked()
+
+    except Exception as exc:
+        with _jobs_lock:
+            _jobs[job_id].update({
+                "status": JobStatus.FAILED,
+                "finished_at": time.time(),
+                "success": False,
+                "run_status": "error",
+                "stop_reason": "startup_error" if api is None else "permanent_error",
+                "resumable": False,
+                "errors": [safe_browse_error(exc)],
+            })
+            _persist_background_update_locked()
+    finally:
+        if api is not None:
+            try:
+                api.close()
+            except Exception:
+                pass
+
+
 def _worker_loop():
     """Single background thread that runs jobs one at a time."""
     while True:
         job_id = _job_queue.get()
-        api = None
-
-        with _jobs_lock:
-            job = _jobs.get(job_id)
-            if job:
-                job["status"] = JobStatus.RUNNING
-                job["started_at"] = time.time()
-                _persist_background_update_locked()
-
         try:
-            goal      = job["goal"]
-            start_url = job.get("start_url")
-            max_steps = job.get("max_steps", 60)
-
-            api = _make_api(max_steps=max_steps)
-
-            # Capture a page screenshot each step so clients can show a live view.
-            agent = api._get_agent()
-            _shot_path = _job_screenshot_path(job_id)
-
-            def _grab_shot(*_args, _agent=agent, _path=_shot_path):
-                try:
-                    if _agent.hand is not None:
-                        _agent.hand.screenshot(path=str(_path))
-                except Exception:
-                    pass  # best-effort; never break the run on a screenshot
-
-            # Capture on both step phases (observe/think/step) and every action
-            # (navigation/click/type). on_action fires on the agent's very first
-            # navigation, so the live view fills in early instead of showing
-            # "waiting" for most of a short run. Callbacks run in the agent's own
-            # thread, so this is Playwright-safe.
-            agent.callbacks.on_step = _grab_shot
-            agent.callbacks.on_action = _grab_shot
-
-            result = api.browse(goal=goal, start_url=start_url)
-
-            with _jobs_lock:
-                _jobs[job_id].update({
-                    "status":        JobStatus.FAILED if result.status == "error" else JobStatus.DONE,
-                    "finished_at":   time.time(),
-                    "success":       result.success,
-                    "pages_visited": result.pages_visited,
-                    "steps_taken":   result.steps_taken,
-                    "downloads":     result.downloads,
-                    "errors":        result.errors,
-                    "session_id":    result.session_id,
-                    "result":        result.result,
-                    "run_status":    result.status,
-                    "stop_reason":   result.stop_reason,
-                    "resumable":     result.resumable,
-                    "paused":        result.paused,
-                    "actions_taken": result.actions_taken,
-                    "actions_count_estimated": result.actions_count_estimated,
-                    "failures":      result.failures,
-                    "metadata":      result.metadata,
-                })
-                _persist_background_update_locked()
-
-        except Exception as e:
-            with _jobs_lock:
-                if job_id in _jobs:
-                    _jobs[job_id].update({
-                        "status":      JobStatus.FAILED,
-                        "finished_at": time.time(),
-                        "success":     False,
-                        "run_status":  "error",
-                        "stop_reason": "startup_error" if api is None else "permanent_error",
-                        "resumable":   False,
-                        "errors":      [safe_browse_error(e)],
-                    })
-                    _persist_background_update_locked()
+            _run_job(job_id)
         finally:
-            if api is not None:
-                try:
-                    api.close()
-                except Exception:
-                    pass
             _job_queue.task_done()
 
 
 def _start_worker():
     global _worker_thread
-    if _worker_thread is None or not _worker_thread.is_alive():
-        _worker_thread = threading.Thread(target=_worker_loop, daemon=True, name="blackreach-worker")
-        _worker_thread.start()
-
-
-def _submit_job(goal: str, start_url: str | None = None, max_steps: int = 60) -> str:
-    job_id = str(uuid.uuid4())[:8]
-    removed_job_ids = []
     with _jobs_lock:
-        previous_jobs = dict(_jobs)
-        overflow = len(_jobs) - _MAX_RETAINED_JOBS + 1
-        if overflow > 0:
-            terminal = sorted(
-                (
-                    job for job in _jobs.values()
-                    if job.get("status") in (JobStatus.DONE, JobStatus.FAILED)
-                ),
-                key=lambda job: job.get("finished_at", job.get("created_at", 0)),
+        if _worker_thread is None or not _worker_thread.is_alive():
+            _worker_thread = threading.Thread(
+                target=_worker_loop, daemon=True, name="blackreach-worker"
             )
-            for old_job in terminal[:overflow]:
-                old_id = old_job["job_id"]
-                _jobs.pop(old_id, None)
-                removed_job_ids.append(old_id)
-        _jobs[job_id] = {
-            "job_id":     job_id,
-            "status":     JobStatus.PENDING,
-            "goal":       goal,
-            "start_url":  start_url,
-            "max_steps":  max_steps,
-            "created_at": time.time(),
-        }
-        try:
-            _persist_jobs_locked()
-        except JobStateError:
-            _jobs.clear()
-            _jobs.update(previous_jobs)
-            raise
-        _job_queue.put(job_id)
-    for old_id in removed_job_ids:
-        _job_screenshot_path(old_id).unlink(missing_ok=True)
+            _worker_thread.start()
+
+
+def _enqueue_locked(
+    goal: str, start_url: str | None, max_steps: int, requirements: dict | None,
+    *, parent: dict | None = None,
+) -> tuple[str, list[str]]:
+    """Commit the pending job, any parent claim and retention as one snapshot."""
+    previous_jobs = dict(_jobs)
+    # A pruned ID can still be referenced by the other half of a retained link.
+    reserved = {
+        job.get(key) for job in _jobs.values()
+        for key in ("job_id", "parent_job_id", "resumed_by_job_id")
+    }
+    job_id = uuid.uuid4().hex[:8]
+    while job_id in reserved:
+        job_id = uuid.uuid4().hex[:8]
+    child = {
+        "job_id": job_id, "status": JobStatus.PENDING, "goal": goal,
+        "start_url": start_url, "max_steps": max_steps, "created_at": time.time(),
+    }
+    if requirements is not None:
+        child["requirements"] = requirements
+    if parent is not None:
+        parent_id = parent["job_id"]
+        child.update({
+            "parent_job_id": parent_id, "session_id": parent["session_id"],
+            "resume_steps_taken": parent["steps_taken"],
+        })
+        checkpoint_id = parent.get("metadata", {}).get("checkpoint_id")
+        if checkpoint_id is not None:
+            child["resume_checkpoint_id"] = checkpoint_id
+        # Copy on write. A shallow snapshot cannot roll back an in-place edit.
+        _jobs[parent_id] = {**parent, "resumed_by_job_id": job_id}
+
+    removed_job_ids = []
+    overflow = len(_jobs) - _MAX_RETAINED_JOBS + 1
+    if overflow > 0:
+        terminal = sorted(
+            (
+                job for job in _jobs.values()
+                if job.get("status") in (JobStatus.DONE, JobStatus.FAILED)
+                and job["job_id"] != child.get("parent_job_id")
+            ),
+            key=lambda job: job.get("finished_at", job.get("created_at", 0)),
+        )
+        for old_job in terminal[:overflow]:
+            old_id = old_job["job_id"]
+            _jobs.pop(old_id)
+            removed_job_ids.append(old_id)
+    _jobs[job_id] = child
+    try:
+        _persist_jobs_locked()
+    except JobStateError:
+        _jobs.clear()
+        _jobs.update(previous_jobs)
+        raise
+    _job_queue.put(job_id)
+    return job_id, removed_job_ids
+
+
+def _start_and_prune(removed_job_ids: list[str]) -> None:
     _start_worker()
+    for old_id in removed_job_ids:
+        try:
+            _job_screenshot_path(old_id).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not remove screenshot for expired job %s", old_id)
+
+
+def _submit_job(
+    goal: str, start_url: str | None = None, max_steps: int = 60, *, requirements: dict | None = None,
+) -> str:
+    with _jobs_lock:
+        job_id, removed = _enqueue_locked(goal, start_url, max_steps, requirements)
+    _start_and_prune(removed)
     return job_id
+
+
+def _can_resume(job: dict) -> bool:
+    """Only a stopped engine run can vouch for a resumable checkpoint."""
+    if job.get("resumable") is not True or job.get("success") is not False or job.get("error_code"):
+        return False
+    if job.get("status") == JobStatus.FAILED:
+        if job.get("run_status") != "error":
+            return False
+    elif job.get("status") != JobStatus.DONE or job.get("run_status") not in (
+        "max_steps", "paused", "interrupted", "stopped",
+    ):
+        return False
+
+    session_id = job.get("session_id")
+    steps = job.get("steps_taken")
+    goal = job.get("goal")
+    if type(session_id) is not int or not 0 < session_id < 2**63:
+        return False
+    if type(steps) is not int or steps < 0 or not isinstance(goal, str) or not goal.strip():
+        return False
+    metadata = job.get("metadata", {})
+    if not isinstance(metadata, dict):
+        return False
+    checkpoint_id = metadata.get("checkpoint_id")
+    return checkpoint_id is None or (
+        isinstance(checkpoint_id, str) and _CHECKPOINT_ID_RE.fullmatch(checkpoint_id) is not None
+    )
 
 
 # ─── Routes ───────────────────────────────────────────────────────────────────
@@ -447,22 +599,94 @@ def get_job_screenshot(job_id: str):
     return response
 
 
+@app.route("/jobs/<job_id>/pause", methods=["POST"])
+def pause_job(job_id: str):
+    """Acknowledge the durable request. Only a later outcome establishes a pause."""
+    if request.get_json(silent=True) != {} or request.args:
+        return jsonify({"error": "send an empty JSON object", "code": "invalid_request"}), 400
+    with _jobs_lock:
+        if _state_error:
+            raise JobStateError(_state_error)
+        job = _jobs.get(job_id)
+        if job is None:
+            return jsonify({"error": "job not found", "code": "job_not_found"}), 404
+        if job["status"] != JobStatus.RUNNING:
+            return jsonify({"error": "job is not running", "code": "not_running"}), 409
+        if job.get("pause_requested") is not True:
+            _jobs[job_id] = {**job, "pause_requested": True}
+            try:
+                _persist_jobs_locked()
+            except JobStateError:
+                _jobs[job_id] = job
+                raise
+    return jsonify({"job_id": job_id, "status": "running", "pause_requested": True}), 202
+
+
+@app.route("/jobs/<job_id>/resume", methods=["POST"])
+def resume_job(job_id: str):
+    """Consume a terminal job's resume handle once. No caller-selected session."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {"max_steps"} or request.args:
+        return jsonify({
+            "error": "send only the new total max_steps", "code": "invalid_request",
+        }), 400
+    max_steps = data["max_steps"]
+    if type(max_steps) is not int or not 1 <= max_steps <= _MAX_STEPS:
+        return jsonify({
+            "error": f"max_steps must be an integer between 1 and {_MAX_STEPS}",
+            "code": "invalid_max_steps",
+        }), 400
+    with _jobs_lock:
+        if _state_error:
+            raise JobStateError(_state_error)
+        parent = _jobs.get(job_id)
+        if parent is None:
+            return jsonify({"error": "job not found", "code": "job_not_found"}), 404
+        if "resumed_by_job_id" in parent:
+            return jsonify({
+                "error": "job already has a continuation", "code": "already_resumed",
+                "job_id": parent["resumed_by_job_id"],
+            }), 409
+        if not _can_resume(parent):
+            return jsonify({"error": "job is not resumable", "code": "not_resumable"}), 409
+        if max_steps <= parent["steps_taken"]:
+            return jsonify({
+                "error": "max_steps must exceed steps_taken", "code": "invalid_max_steps",
+            }), 400
+        child_id, removed = _enqueue_locked(
+            parent["goal"], parent.get("start_url"), max_steps, parent.get("requirements"),
+            parent=parent,
+        )
+    _start_and_prune(removed)
+    return jsonify({"job_id": child_id, "status": "pending", "parent_job_id": job_id}), 202
+
+
 @app.route("/browse", methods=["POST"])
 def browse():
-    data      = request.get_json(force=True)
-    goal      = data.get("goal", "")
-    start_url = data.get("start_url") or None
-    try:
-        max_steps = int(data.get("max_steps", 60))
-    except (TypeError, ValueError):
-        return jsonify({"error": "max_steps must be an integer"}), 400
-
-    if not goal:
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "expected a JSON object"}), 400
+    goal = data.get("goal")
+    start_url = data.get("start_url")
+    max_steps = data.get("max_steps", 60)
+    if not isinstance(goal, str) or not goal.strip():
         return jsonify({"error": "goal is required"}), 400
-    if not 1 <= max_steps <= 200:
-        return jsonify({"error": "max_steps must be between 1 and 200"}), 400
+    if start_url is not None and not isinstance(start_url, str):
+        return jsonify({"error": "start_url must be a string"}), 400
+    if type(max_steps) is not int or not 1 <= max_steps <= _MAX_STEPS:
+        return jsonify({"error": f"max_steps must be an integer between 1 and {_MAX_STEPS}"}), 400
 
-    job_id = _submit_job(goal=goal, start_url=start_url, max_steps=max_steps)
+    requirements = None
+    if "requirements" in data:
+        try:
+            requested = RunRequirements.from_dict(data["requirements"])
+            requested.resolve(goal)
+            requirements = requested.to_dict()
+        except ValueError as exc:
+            return jsonify({"error": str(exc), "code": "invalid_requirements"}), 400
+    job_id = _submit_job(
+        goal=goal, start_url=start_url or None, max_steps=max_steps, requirements=requirements,
+    )
     return jsonify({"job_id": job_id, "status": "pending"}), 202
 
 
