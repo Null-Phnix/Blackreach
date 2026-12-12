@@ -148,3 +148,20 @@ class CompletionPlan:
         if self.goal.written_answer:
             instructions.append("Include the requested answer as non-empty text in args.result.")
         return "\nRequired deliverables: " + " ".join(instructions) if instructions else ""
+
+
+def plan(goal: str, *, requirements: RunRequirements | dict | None = None) -> dict:
+    """Preview the completion plan without reading credentials or starting any services."""
+    if requirements is None:
+        request = RunRequirements()
+    elif isinstance(requirements, RunRequirements):
+        request = requirements
+    else:
+        request = RunRequirements.from_dict(requirements)
+    return {
+        "goal": goal,
+        "offline": True,
+        "started": False,
+        "requirements": request.to_dict(),
+        "completion_plan": request.resolve(goal).describe(),
+    }

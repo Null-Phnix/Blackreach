@@ -38,6 +38,7 @@ from blackreach.config import (
     validate_for_run,
 )
 from blackreach.exceptions import BlackreachError, SessionNotFoundError
+from blackreach.requirement_cli import options_to_requirements, plan_command, requirement_options
 from blackreach.run_status import answer_text, describe_run
 
 # Global reference to active agent for cleanup
@@ -239,6 +240,7 @@ def cli(ctx):
     Quick start:
       blackreach                              Interactive mode
       blackreach run "search for X on Y"      Run with a goal
+      blackreach plan "Download three PDFs"   Preview completion checks offline
       blackreach setup                        First-time setup
       blackreach doctor                       Check system health
     """
@@ -248,6 +250,9 @@ def cli(ctx):
 
     if ctx.invoked_subcommand is None:
         interactive_mode()
+
+
+cli.add_command(plan_command)
 
 
 def _make_llm_config(provider: str, model: str, cfg=None):
@@ -279,17 +284,42 @@ def _run_exit_code(result: dict) -> int:
 @click.option('--browser', '-b', type=click.Choice(['chromium', 'firefox', 'webkit']), help='Browser to use')
 @click.option('--steps', '-s', type=click.IntRange(min=1), help='Total decision budget, including previous decisions on resume')
 @click.option('--resume', '-r', type=click.IntRange(min=1), help='Resume a saved session by ID')
+@click.option('--checkpoint-id', help='Resume only the matching saved revision.')
+@click.option('--start-url', help='Use this first page without retrying on another provider.')
+@click.option('--memory-db', type=click.Path(path_type=Path, dir_okay=False), envvar='BLACKREACH_MEMORY_DB',
+              help='SQLite file for saved runs. Defaults to ./memory.db.')
+@click.option('--download-dir', type=click.Path(path_type=Path, file_okay=False), envvar='BLACKREACH_DOWNLOAD_DIR',
+              help='Store and verify files in this directory.')
+@requirement_options
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose logging')
 @click.option('--validate', 'do_validate', is_flag=True, help='Validate config before running')
 @click.option('--cdp', is_flag=True, help='Use persistent Chrome via CDP (fast reconnects)')
 @click.option('--json', 'json_output', is_flag=True, help='Print a structured result; exit 0 success, 1 error, 2 stopped, 130 interrupted')
 def run(goal: str, provider: str, model: str, headless: bool, browser: str, steps: int,
-        resume: int, verbose: bool, do_validate: bool, cdp: bool, json_output: bool = False):
+        resume: int, verbose: bool, do_validate: bool, cdp: bool, json_output: bool = False,
+        checkpoint_id=None, start_url=None, memory_db=None, download_dir=None, **criteria):
     """Run a goal or resume saved progress with an explicit decision budget."""
     global _active_agent
     import json
 
+    # Validate the request before creating a provider, database or browser.
+    try:
+        requirements = options_to_requirements(**criteria)
+        if resume is not None and (goal is not None or start_url is not None or requirements):
+            raise ValueError("A resumed run uses its saved goal, page and completion checks.")
+        if checkpoint_id is not None and (resume is None or not checkpoint_id.strip()):
+            raise ValueError("Use a non-empty --checkpoint-id only with --resume.")
+        if requirements is not None and goal:
+            requirements.resolve(goal)
+    except ValueError as exc:
+        if not json_output:
+            raise click.ClickException(str(exc)) from None
+        click.echo(json.dumps({"success": False, "status": "error", "stop_reason": "invalid_request",
+                               "error": str(exc), "resumable": False}))
+        raise click.exceptions.Exit(1) from None
+
     result = None
+    agent = None
     try:
         from blackreach.agent import Agent, AgentConfig
 
@@ -317,15 +347,22 @@ def run(goal: str, provider: str, model: str, headless: bool, browser: str, step
             agent_config=AgentConfig(
                 max_steps=steps if steps is not None else config.max_steps,
                 headless=headless if headless is not None else config.headless,
-                download_dir=Path(config.download_dir), browser_type=browser or config.browser_type,
-                use_cdp=cdp, keep_browser_alive=cdp,
+                download_dir=(download_dir or Path(config.download_dir)).expanduser(),
+                memory_db=(memory_db or Path("./memory.db")).expanduser(),
+                browser_type=browser or config.browser_type, use_cdp=cdp, keep_browser_alive=cdp,
             ),
         )
         _active_agent = agent
         if resume:
-            result = agent.resume(resume, quiet=json_output, max_steps=steps)
+            options = {"expected_checkpoint_id": checkpoint_id} if checkpoint_id is not None else {}
+            result = agent.resume(resume, quiet=json_output, max_steps=steps, **options)
         else:
-            result = agent.run(goal, quiet=json_output)
+            options = {}
+            if requirements is not None:
+                options["requirements"] = requirements
+            if start_url is not None:
+                options["start_url"] = start_url
+            result = agent.run(goal, quiet=json_output, **options)
     except KeyboardInterrupt:
         result = {'goal': goal, 'success': False, 'status': 'interrupted',
                   'stop_reason': 'interrupted', 'resumable': False,
@@ -337,6 +374,8 @@ def run(goal: str, provider: str, model: str, headless: bool, browser: str, step
                   'stop_reason': 'startup_error', 'error': safe, 'resumable': False}
     finally:
         _active_agent = None
+        if agent is not None:
+            agent.persistent_memory.close()
     if json_output:
         if result.get("stop_reason") == "startup_error" and "runtime" not in result:
             from blackreach.runtime_info import runtime_info
@@ -601,16 +640,33 @@ def _show_results(result: dict):
 
 
 @cli.command(name="resumable")
-def list_resumable():
+@click.option("--memory-db", type=click.Path(path_type=Path, dir_okay=False), envvar="BLACKREACH_MEMORY_DB",
+              help="SQLite file used by the original run.")
+@click.option("--json", "json_output", is_flag=True, help="Print the available session IDs, budgets and saved revisions.")
+def list_resumable(memory_db=None, json_output=False):
     """List sessions that can be resumed."""
     from blackreach.memory import PersistentMemory
 
     try:
-        mem = PersistentMemory(Path("./memory.db"))
-        resumable = mem.get_resumable_sessions()
-        mem.close()
-    except (OSError, BlackreachError) as e:
-        console.print(f"[red]Error: {e}[/red]")
+        import json
+        import sqlite3
+        path = (memory_db or Path("./memory.db")).expanduser()
+        if not path.exists():
+            resumable = []
+        else:
+            mem = PersistentMemory(path)
+            try:
+                resumable = mem.get_resumable_sessions()
+            finally:
+                mem.close()
+    except (OSError, BlackreachError, sqlite3.Error):
+        if json_output:
+            click.echo(json.dumps({"success": False, "error": "Could not read saved sessions."}))
+            raise click.exceptions.Exit(1) from None
+        console.print("[red]Could not read saved sessions.[/red]")
+        return
+    if json_output:
+        click.echo(json.dumps({"success": True, "sessions": resumable}, ensure_ascii=False))
         return
 
     if not resumable:
@@ -631,7 +687,7 @@ def list_resumable():
             goal += "..."
         table.add_row(
             str(session["session_id"]),
-            goal,
+            Text(goal),
             str(session.get("current_step", 0)),
             session.get("status", "unknown"),
             session.get("saved_at", "")[:19]

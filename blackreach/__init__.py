@@ -19,6 +19,7 @@ _LAZY_IMPORTS = {
     "Agent": ("blackreach.agent", None),
     "AgentConfig": ("blackreach.agent", None),
     "RunRequirements": ("blackreach.run_requirements", None),
+    "plan": ("blackreach.run_requirements", None),
     "AgentCallbacks": ("blackreach.agent", None),
 
     # Memory
@@ -332,7 +333,7 @@ if TYPE_CHECKING:
         track_downloads,
     )
     from blackreach.rate_limiter import RateLimiter, get_rate_limiter
-    from blackreach.run_requirements import RunRequirements
+    from blackreach.run_requirements import RunRequirements, plan
     from blackreach.search_intel import SearchIntelligence, get_search_intel
     from blackreach.session_manager import SessionManager, SessionStatus, get_session_manager
     from blackreach.site_handlers import SiteHandler, get_handler_for_url

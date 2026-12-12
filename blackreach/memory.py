@@ -785,8 +785,8 @@ class PersistentMemory:
         """
         cursor = self._conn.cursor()
         cursor.execute("""
-            SELECT ss.session_id, ss.goal, ss.current_step, ss.status, ss.saved_at,
-                   s.downloads_count, s.start_time
+            SELECT ss.session_id, ss.goal, ss.current_step, ss.status, ss.saved_at, ss.max_steps,
+                   ss.memory_json, s.downloads_count, s.start_time
             FROM session_state ss
             JOIN sessions s ON ss.session_id = s.id
             WHERE ss.status IN ('paused', 'interrupted')
@@ -794,7 +794,22 @@ class PersistentMemory:
             LIMIT ?
         """, (limit,))
 
-        return [dict(row) for row in cursor.fetchall()]
+        sessions = []
+        for row in cursor.fetchall():
+            entry = dict(row)
+            try:
+                snapshot = json.loads(entry.pop("memory_json"))
+                if isinstance(snapshot, dict):
+                    revision = snapshot.get("checkpoint_id")
+                    if isinstance(revision, str) and len(revision) == 32:
+                        entry["checkpoint_id"] = revision
+                    files = snapshot.get("downloaded_files")
+                    if isinstance(files, list):
+                        entry["downloads_count"] = len(files)
+            except (TypeError, ValueError):
+                entry["checkpoint_error"] = "unreadable"
+            sessions.append(entry)
+        return sessions
 
     def mark_session_completed(self, session_id: int) -> None:
         """Mark a session state as completed (removes from resumable list)."""

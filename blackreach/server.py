@@ -40,6 +40,7 @@ from blackreach.api import (
     safe_browse_error,
     search,
 )
+from blackreach.run_requirements import RunRequirements, plan
 from blackreach.runtime_info import runtime_info
 
 # ─── Config ─────────────────────────────────────────────────────────────────
@@ -52,8 +53,12 @@ DEFAULT_HOST = "127.0.0.1"
 
 # ─── Pydantic Models ──────────────────────────────────────────────────────────
 
-class BrowseRequest(BaseModel):
+class PlanRequest(BaseModel):
     goal: str = Field(..., min_length=1, description="The goal for the agent to accomplish")
+    requirements: dict[str, Any] | None = Field(None, description="Caller-specified completion criteria")
+
+
+class BrowseRequest(PlanRequest):
     start_url: str = Field("", description="Optional starting URL")
     max_steps: int = Field(50, ge=1, le=200, description="Maximum steps before giving up")
     headless: bool = Field(False, description="Run browser headless")
@@ -195,11 +200,30 @@ def create_app() -> FastAPI:
     async def health() -> dict:
         return {"status": "ok", "version": __version__, "runtime": runtime}
 
+    @app.post("/v1/plan", response_model=ApiResponse)
+    async def preview_endpoint(req: PlanRequest) -> ApiResponse:
+        """Preview completion checks without starting an agent."""
+        import time
+        start = time.monotonic()
+        try:
+            data = plan(req.goal, requirements=req.requirements)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        return ApiResponse(success=True, data=data, elapsed_ms=int((time.monotonic() - start) * 1000))
+
     @app.post("/v1/browse", response_model=ApiResponse)
     async def browse_endpoint(req: BrowseRequest) -> ApiResponse:
         """Run the Blackreach agent with a goal."""
         import time
         start = time.time()
+        options = {}
+        try:
+            if req.requirements is not None:
+                requirements = RunRequirements.from_dict(req.requirements)
+                requirements.resolve(req.goal)
+                options["requirements"] = requirements
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
         try:
             def run_browse() -> BrowseResult:
                 with BlackreachAPI(ApiConfig(
@@ -207,7 +231,7 @@ def create_app() -> FastAPI:
                     max_steps=req.max_steps,
                     verbose=req.verbose,
                 )) as api:
-                    return api.browse(req.goal, start_url=req.start_url or None)
+                    return api.browse(req.goal, start_url=req.start_url or None, **options)
 
             result = await asyncio.to_thread(run_browse)
             elapsed = int((time.time() - start) * 1000)
