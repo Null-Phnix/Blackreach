@@ -353,6 +353,7 @@ def test_notes_mentioning_access_errors_are_kept(tmp_path):
         "An Error 404 means the path changed.\n"
         "Back off when the site reports a rate limit.\n"
         "The changelog says the old File removed entry was a typo.\n"
+        "The first mirror answered: This file is not available.\n"
     ).encode()
     data = data + (b"More context about the archive export.\n" * 40)
     assert len(data) > 1024
@@ -374,6 +375,7 @@ def test_notes_mentioning_access_errors_are_kept(tmp_path):
         b"Error 404",
         b"rate limit",
         b"File removed",
+        b"This file is not available",
     ],
 )
 def test_short_error_stubs_are_still_placeholders(stub):

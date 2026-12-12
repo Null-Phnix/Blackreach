@@ -96,8 +96,8 @@ _BINARY_TYPES = {
 
 # Common prose. These only identify a stub error page, not an article
 # that happens to mention them. "Access denied", "Error 404", "rate limit",
-# and "File removed" show up in real notes and docs; a scan of the whole
-# file deletes those downloads.
+# "File removed", and "This file is not available" show up in real notes
+# and docs; a scan of the whole file deletes those downloads.
 _GENERIC_PLACEHOLDERS = {
     b"not found",
     b"please wait",
@@ -108,6 +108,7 @@ _GENERIC_PLACEHOLDERS = {
     b"error 404",
     b"rate limit",
     b"file removed",
+    b"this file is not available",
 }
 _GENERIC_PLACEHOLDER_MAX_BYTES = 1024
 
