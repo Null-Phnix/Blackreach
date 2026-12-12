@@ -875,3 +875,17 @@ def fresh_timeout_manager():
     manager = TimeoutManager()
     yield manager
     reset_timeout_manager()
+
+
+@pytest.fixture
+def local_search_page(mock_server):
+    """A real HTTP page with a search field. Browser tests need no third-party site."""
+    links = "".join(f'<a href="/item/{i}">Record {i}</a>' for i in range(6))
+    body = "The library catalog contains reports, essays and reference documents. " * 8
+    mock_server.add_route("/catalog", (
+        '<!doctype html><html><head><title>Local catalog</title></head>'
+        '<body><main><h1>Local catalog</h1><form action="/results">'
+        '<label for="q">Search</label><input name="q" id="q"><button>Find</button></form>'
+        f'<p>{body}</p>{links}</main></body></html>'
+    ))
+    return mock_server.url_for("/catalog")

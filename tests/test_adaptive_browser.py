@@ -1,5 +1,6 @@
 """Tests for the adaptive browser router and bulk fetcher."""
 
+import io
 import urllib.request
 
 import pytest
@@ -12,6 +13,21 @@ from blackreach.adaptive_browser import (
     scan_url,
 )
 from blackreach.exceptions import NavigationError
+
+
+@pytest.fixture(autouse=True)
+def controlled_router(tmp_path, monkeypatch):
+    """Exercise routing against deterministic responses instead of today's remote sites."""
+    router = BrowserRouter(cache_path=tmp_path / "test-router.json")
+    monkeypatch.setattr(get_router, "_instance", router, raising=False)
+
+    def respond(request, **_):
+        response = io.BytesIO(b"")
+        response.status = 403 if request.host == "www.amazon.com" else 200
+        response.headers = {}
+        return response
+
+    monkeypatch.setattr("blackreach.adaptive_browser.urlopen_guarded", respond)
 
 
 class TestBrowserRouterInit:

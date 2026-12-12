@@ -1,15 +1,12 @@
 """
 Integration tests for blackreach/browser.py
 
-These tests actually start a browser and interact with real web pages.
-They are slower but provide realistic coverage of browser automation.
+These tests start Chromium and interact with a local HTTP fixture.
 
 Run with: pytest tests/test_integration_browser.py -v
-Skip network tests: pytest tests/test_integration_browser.py -v -m "not network"
 """
 
 import time
-from pathlib import Path
 
 import pytest
 
@@ -21,25 +18,8 @@ from blackreach.stealth import StealthConfig
 pytestmark = pytest.mark.integration
 
 
-def has_network():
-    """Check if we have network access."""
-    import socket
-    try:
-        socket.create_connection(("8.8.8.8", 53), timeout=3)
-        return True
-    except OSError:
-        return False
-
-
-# Skip network tests if no connectivity
-requires_network = pytest.mark.skipif(
-    not has_network(),
-    reason="No network access"
-)
-
-
 @pytest.fixture
-def browser():
+def browser(tmp_path):
     """Create a browser instance for testing."""
     hand = Hand(
         headless=True,
@@ -50,11 +30,10 @@ def browser():
             randomize_user_agent=False
         ),
         retry_config=RetryConfig(max_attempts=2, base_delay=0.5),
-        download_dir=Path("/tmp/blackreach_test_downloads")
+        download_dir=tmp_path / "browser-downloads"
     )
-    hand.wake()
-    yield hand
-    hand.sleep()
+    with hand:
+        yield hand
 
 
 @pytest.fixture
@@ -72,47 +51,42 @@ def download_dir(tmp_path):
 class TestBrowserNavigation:
     """Integration tests for browser navigation."""
 
-    @requires_network
-    def test_goto_returns_result(self, browser):
+    def test_goto_returns_result(self, browser, local_search_page):
         """Navigate to a page and get result."""
-        result = browser.goto("https://www.google.com")
+        result = browser.goto(local_search_page)
 
         assert result is not None
         assert "action" in result
         assert result["action"] == "goto"
 
-    @requires_network
-    def test_goto_updates_url(self, browser):
+    def test_goto_updates_url(self, browser, local_search_page):
         """Navigation updates the current URL."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         url = browser.get_url()
-        assert "google" in url.lower()
+        assert url == local_search_page
 
-    @requires_network
-    def test_back_returns_result(self, browser):
+    def test_back_returns_result(self, browser, local_search_page):
         """back() returns a result dict."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         result = browser.back()
 
         assert result is not None
         assert result["action"] == "back"
 
-    @requires_network
-    def test_forward_returns_result(self, browser):
+    def test_forward_returns_result(self, browser, local_search_page):
         """forward() returns a result dict."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         result = browser.forward()
 
         assert result is not None
         assert result["action"] == "forward"
 
-    @requires_network
-    def test_refresh_returns_result(self, browser):
+    def test_refresh_returns_result(self, browser, local_search_page):
         """refresh() returns a result dict."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         result = browser.refresh()
 
@@ -127,29 +101,26 @@ class TestBrowserNavigation:
 class TestBrowserPageInfo:
     """Integration tests for getting page information."""
 
-    @requires_network
-    def test_get_url_returns_string(self, browser):
+    def test_get_url_returns_string(self, browser, local_search_page):
         """get_url() returns the current URL as string."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         url = browser.get_url()
 
         assert isinstance(url, str)
         assert url.startswith("http")
 
-    @requires_network
-    def test_get_title_returns_string(self, browser):
+    def test_get_title_returns_string(self, browser, local_search_page):
         """get_title() returns page title as string."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         title = browser.get_title()
 
-        assert isinstance(title, str)
+        assert title == "Local catalog"
 
-    @requires_network
-    def test_get_html_returns_content(self, browser):
+    def test_get_html_returns_content(self, browser, local_search_page):
         """get_html() returns HTML content."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         html = browser.get_html()
 
@@ -165,10 +136,9 @@ class TestBrowserPageInfo:
 class TestBrowserInteractions:
     """Integration tests for browser interactions."""
 
-    @requires_network
-    def test_type_returns_result(self, browser):
+    def test_type_returns_result(self, browser, local_search_page):
         """type() returns a result dict."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         result = browser.type(
             'textarea[name="q"], input[name="q"]',
@@ -178,11 +148,11 @@ class TestBrowserInteractions:
 
         assert result is not None
         assert result["action"] == "type"
+        assert browser.page.locator("#q").input_value() == "test"
 
-    @requires_network
-    def test_scroll_down_returns_result(self, browser):
+    def test_scroll_down_returns_result(self, browser, local_search_page):
         """scroll() down returns a result dict."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         result = browser.scroll("down", 300)
 
@@ -190,10 +160,9 @@ class TestBrowserInteractions:
         assert result["action"] == "scroll"
         assert result["direction"] == "down"
 
-    @requires_network
-    def test_scroll_up_returns_result(self, browser):
+    def test_scroll_up_returns_result(self, browser, local_search_page):
         """scroll() up returns a result dict."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         result = browser.scroll("up", 100)
 
@@ -201,10 +170,9 @@ class TestBrowserInteractions:
         assert result["action"] == "scroll"
         assert result["direction"] == "up"
 
-    @requires_network
-    def test_press_key_returns_result(self, browser):
+    def test_press_key_returns_result(self, browser, local_search_page):
         """press() returns a result dict."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         result = browser.press("Escape")
 
@@ -212,10 +180,9 @@ class TestBrowserInteractions:
         assert result["action"] == "press"
         assert result["key"] == "Escape"
 
-    @requires_network
-    def test_click_returns_result(self, browser):
+    def test_click_returns_result(self, browser, local_search_page):
         """click() returns a result dict."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         # Click on something that exists
         result = browser.click("body")
@@ -231,10 +198,9 @@ class TestBrowserInteractions:
 class TestBrowserScreenshot:
     """Integration tests for screenshots."""
 
-    @requires_network
-    def test_screenshot_creates_file(self, browser, tmp_path):
+    def test_screenshot_creates_file(self, browser, tmp_path, local_search_page):
         """screenshot() creates an image file."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
         screenshot_path = tmp_path / "test.png"
 
         result = browser.screenshot(str(screenshot_path))
@@ -243,10 +209,9 @@ class TestBrowserScreenshot:
         assert screenshot_path.exists()
         assert screenshot_path.stat().st_size > 0
 
-    @requires_network
-    def test_screenshot_full_page(self, browser, tmp_path):
+    def test_screenshot_full_page(self, browser, tmp_path, local_search_page):
         """screenshot() with full_page captures entire page."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
         screenshot_path = tmp_path / "full.png"
 
         result = browser.screenshot(str(screenshot_path), full_page=True)
@@ -262,10 +227,9 @@ class TestBrowserScreenshot:
 class TestBrowserWaitMethods:
     """Integration tests for wait methods."""
 
-    @requires_network
-    def test_force_render_returns_bool(self, browser):
+    def test_force_render_returns_bool(self, browser, local_search_page):
         """force_render() returns a boolean."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         result = browser.force_render()
 
@@ -279,20 +243,18 @@ class TestBrowserWaitMethods:
 class TestBrowserStealth:
     """Integration tests for stealth features."""
 
-    @requires_network
-    def test_webdriver_hidden(self, browser):
+    def test_webdriver_hidden(self, browser, local_search_page):
         """Stealth mode hides webdriver property."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         result = browser.page.evaluate("() => navigator.webdriver")
 
         # Should be undefined (None) or false, not true
         assert result is not True
 
-    @requires_network
-    def test_user_agent_present(self, browser):
+    def test_user_agent_present(self, browser, local_search_page):
         """User agent is set."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         ua = browser.page.evaluate("() => navigator.userAgent")
 
@@ -423,10 +385,9 @@ class TestBrowserErrorHandling:
         except Exception:
             pass  # Expected to fail, but gracefully
 
-    @requires_network
-    def test_click_nonexistent_returns_error(self, browser):
+    def test_click_nonexistent_returns_error(self, browser, local_search_page):
         """Click on non-existent element returns error dict."""
-        browser.goto("https://www.google.com")
+        browser.goto(local_search_page)
 
         # May raise or return error - both are acceptable
         try:

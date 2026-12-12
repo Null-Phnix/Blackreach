@@ -3,6 +3,7 @@
 import importlib
 import json
 import os
+import site
 import subprocess
 import sys
 from pathlib import Path
@@ -158,7 +159,9 @@ sys.modules['starsearch'] = None
 from blackreach.runtime_info import runtime_info
 print(json.dumps(runtime_info()))
 """
-    env = {**os.environ, "BLACKREACH_BROWSER_BACKEND": "starsearch", "HOME": str(tmp_path)}
+    # Isolate the profile without hiding packages installed by pip --user.
+    env = {**os.environ, "BLACKREACH_BROWSER_BACKEND": "starsearch",
+           "HOME": str(tmp_path), "PYTHONUSERBASE": site.getuserbase()}
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, env=env, check=True
     )

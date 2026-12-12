@@ -2,7 +2,7 @@
 Integration tests for blackreach/agent.py
 
 These tests create actual Agent instances and test the complete workflow.
-They require network access and may use LLM API calls.
+Browser navigation uses a local HTTP fixture. No model provider is called.
 
 Run with: pytest tests/test_integration_agent.py -v
 """
@@ -18,22 +18,6 @@ from blackreach.llm import LLMConfig
 
 # Mark all tests in this module as integration tests
 pytestmark = pytest.mark.integration
-
-
-def has_network():
-    """Check if we have network access."""
-    import socket
-    try:
-        socket.create_connection(("8.8.8.8", 53), timeout=3)
-        return True
-    except OSError:
-        return False
-
-
-requires_network = pytest.mark.skipif(
-    not has_network(),
-    reason="No network access"
-)
 
 
 @pytest.fixture
@@ -457,7 +441,6 @@ class TestAgentActionNormalization:
 class TestAgentBrowserIntegration:
     """Tests for Agent integration with browser."""
 
-    @requires_network
     def test_agent_can_wake_browser(self, agent_config, llm_config):
         """Agent can wake the browser."""
         agent = Agent(agent_config=agent_config, llm_config=llm_config)
@@ -474,8 +457,7 @@ class TestAgentBrowserIntegration:
 
         agent.hand.sleep()
 
-    @requires_network
-    def test_agent_can_navigate(self, agent_config, llm_config):
+    def test_agent_can_navigate(self, agent_config, llm_config, local_search_page):
         """Agent can navigate with browser."""
         agent = Agent(agent_config=agent_config, llm_config=llm_config)
 
@@ -485,10 +467,10 @@ class TestAgentBrowserIntegration:
         )
         agent.hand.wake()
 
-        result = agent.hand.goto("https://www.google.com")
+        result = agent.hand.goto(local_search_page)
 
         assert result is not None
-        assert "google" in agent.hand.get_url().lower()
+        assert agent.hand.get_url() == local_search_page
 
         agent.hand.sleep()
 

@@ -384,7 +384,7 @@ class TestRedirects:
         finally:
             redirector.shutdown()
 
-    def test_download_url_guard_blocks_redirect_target_and_allows_page_urls(self):
+    def test_download_url_guard_blocks_redirect_target_and_allows_page_urls(self, monkeypatch):
         """Browser downloads report a final URL. Private targets must fail closed."""
         with pytest.raises(ValueError, match="SSRF"):
             assert_download_url_safe("http://127.0.0.1/secret")
@@ -395,6 +395,9 @@ class TestRedirects:
         with pytest.raises(ValueError, match="SSRF"):
             assert_download_url_safe("file:///etc/passwd")
         assert_download_url_safe("blob:https://example.com/2f6c1e4a-1") is None
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))
+        ])
         assert_download_url_safe("https://example.com/paper.pdf") is None
 
     def test_route_probe_does_not_read_loopback_redirect(self, monkeypatch, local_server, tmp_path):

@@ -1264,8 +1264,13 @@ class TestParallelDownloaderDownloadSingle:
 
         assert elapsed >= 0.01
 
-    def test_download_single_exception_handling(self):
+    def test_download_single_exception_handling(self, monkeypatch):
         """_download_single handles exceptions."""
+        # The tab failure is downstream of DNS validation.
+        import socket
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))
+        ])
         mock_context = MagicMock()
         downloader = ParallelDownloader(mock_context, download_dir="/tmp")
         downloader.tab_manager = MagicMock()
