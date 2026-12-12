@@ -63,7 +63,9 @@ mapping in `metadata.download_hashes`.
 
 A fresh agent checks the saved files before giving the model its progress.
 The engine checks again before accepting completion or stopping automatically
-at the download count. Each digest counts once. Missing, unreadable, changed
+at the download count, and after browser shutdown before recording success.
+If a required file disappears on shutdown, `artifact_changed` preserves the
+remaining progress when the checkpoint can be saved. Each digest counts once. Missing, unreadable, changed
 or linked files lose credit. Rechecking leaves the files and historical rows
 alone. If the goal still needs a file, the agent can try again within its
 decision budget. A stopped job can be resumed with an increased total budget.
@@ -195,6 +197,11 @@ Before saving or retiring a versioned checkpoint the engine rechecks its
 revision in a short SQLite write transaction. An unexpected change produces
 `stale_checkpoint` and preserves the newer row. No database write lock is
 held while a model thinks or a browser is open.
+
+A shared Python client rejects concurrent operations with `client_busy`.
+Use a separate client for each concurrently active run. Legacy checkpoints
+without a revision use a fingerprint of the exact saved row on first resume.
+The next successful save assigns a new revision.
 
 These are local coordination mechanisms. Use a private writable directory,
 one gateway process per journal and the same database path across callers.

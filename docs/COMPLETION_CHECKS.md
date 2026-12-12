@@ -93,3 +93,16 @@ Use [run outcomes](RUNTIME_OUTCOMES.md) to distinguish job completion from
 goal completion. The result identifies the submitted requirements, effective
 completion plan, observed sources and file digests. Keep exported results
 private, since goals, filenames and answers can contain sensitive data.
+
+## File availability and task completion
+
+`BlackreachAPI.download()` accepts `expected_type` and `sha256` as optional
+keyword arguments. The REST download endpoint accepts the same fields.
+Each returned file has its own `success`, `verified` and `sha256` values.
+The Python result also exposes `task_success`. For example, one valid PDF
+can be available after a two-file run stops. The REST response keeps the
+file entry and reports false for the overall request. A legacy path-only
+entry can report a file on disk, but carries no verified task success.
+
+For a complete result that can be checked later, use `browse` with
+requirements and keep its JSON outcome. See [offline verification](VERIFY_RECEIPT.md).

@@ -31,3 +31,10 @@ Use a private download directory. The Linux implementation anchors file operatio
 ## Offline tests
 
 Run `python -m pytest tests/test_download_transport.py tests/test_artifact_read_limits.py -m "not integration"` for synthetic transfers with both backends. With Playwright Chromium installed, `python -m pytest tests/test_download_transport.py -m integration` creates a Blob in an offline browser page and checks a real download against an existing file. This test uses a disposable browser context. No web server or login is needed.
+
+## Archives
+
+ZIP and EPUB checks read members to catch corruption, encryption and unsupported
+compression. The checks do not extract files to disk. The transport limit applies
+to the downloaded bytes. Expanded archive data can exceed that size and incur
+additional processing time. Use a trusted checksum when available.

@@ -12,18 +12,44 @@ outcomes.**
 · [Read the engineering case study](https://phnix.dev/posts/how-blackreach-works)
 · [Inspect the source](https://github.com/Null-Phnix/Blackreach)
 
-## Why Blackreach exists
+## Check the goal before running it
 
-A browser action is not the same thing as a completed task. Real web work can
-span several steps, encounter noisy pages, lose a session, or finish on the
-wrong result.
+Blackreach plans a task, drives a browser and checks the requested outcome.
+Preview the completion rules offline to catch a mistaken count or a missing
+deliverable before spending a model call.
 
-Blackreach is designed around four practical requirements:
+```sh
+blackreach plan "Download two reports and compare them" --expect-type pdf --min-sources 2
+```
 
-- reduce complex pages into focused observations;
-- preserve enough state to resume interrupted work;
-- check outcomes separately from an agent's completion report;
-- keep uncertain or incomplete results visible.
+The run needs two distinct verified PDFs and a written comparison citing
+two observed pages. The rules are saved with the checkpoint. For a known
+document, supply its exact SHA-256. A file type alone cannot identify the
+right edition.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Set file, answer and citation requirements | [Preview and execute a plan](docs/COMPLETION_CHECKS.md) |
+| Pause a running job and resume after restarting the worker | [Local job commands](docs/JOBS_CLI.md) and [gateway recovery](docs/GATEWAY_RECOVERY.md) |
+| Recheck files against the original JSON outcome | [Offline verification](docs/VERIFY_RECEIPT.md) |
+| Understand filenames, size limits and rejected artifacts | [Download transport](docs/DOWNLOAD_TRANSPORT.md) and [acceptance criteria](docs/ARTIFACT_VERIFICATION.md) |
+| Evaluate a local model in Chromium | [Four controlled research tasks](docs/LOCAL_RESEARCH_EVALUATION.md) |
+| Understand interrupted runs and stale checkpoints | [Run outcomes](docs/RUNTIME_OUTCOMES.md) |
+
+## Try a complete local recovery
+
+After [setup](#browser-agent-setup), run the following Linux demo with the
+server dependencies and Chromium installed.
+
+```sh
+.venv/bin/python examples/gateway_recovery_demo.py
+```
+
+It submits a local form, saves progress, stops the worker and continues in
+a fresh process. The test counts the form submissions and verifies that a
+second resume request points to the same continuation. The decisions are
+scripted. The [proof guide](docs/GATEWAY_PROOF.md) explains what the test
+covers and where crash recovery remains uncertain.
 
 ## Public proof
 
@@ -48,11 +74,7 @@ The film labels its scripted decision path directly. It demonstrates the
 browser control and verification surface without claiming unrestricted
 autonomy or open-web reliability.
 
-## October engine candidate
-
-This revision adds explicit run outcomes, origin-preserving navigation, bounded
-provider retries, modern OpenAI Responses support, and resume accounting. It is
-a local development candidate, not a claim of broad autonomous reliability.
+## Standalone engine recovery
 
 A controlled recovery proof uses real Chromium, a local fixture site, and a
 fresh agent reading the saved SQLite checkpoint. Its decisions are scripted:
