@@ -11,6 +11,7 @@ Validates downloaded content to ensure it matches expectations:
 
 import hashlib
 import io
+import re
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
@@ -18,7 +19,8 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Optional, Tuple
 
-from blackreach.artifact_files import DownloadRoot
+from blackreach.artifact_files import ArtifactRejectedError, DownloadRoot, OpenDownload
+from blackreach.download_transport import download_byte_limit
 
 if TYPE_CHECKING:
     from blackreach.artifact_requirements import ArtifactRequirement
@@ -688,6 +690,44 @@ def compute_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def verification_byte_limit() -> int:
+    """Present an invalid transport limit as a rejected artifact, never a fallback."""
+    try:
+        return download_byte_limit()
+    except OSError as exc:
+        raise ArtifactRejectedError("invalid_limit", str(exc)) from exc
+
+
+def verify_open_download(
+    artifact: OpenDownload,
+    digest: str,
+    requirement: "ArtifactRequirement | None" = None,
+) -> None:
+    """Verify one pinned file. Failure raises ArtifactRejectedError or an I/O error."""
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+        raise ArtifactRejectedError("invalid_receipt", "Expected a SHA-256 receipt")
+    digest = digest.lower()
+    if requirement and requirement.sha256 and requirement.sha256 != digest:
+        raise ArtifactRejectedError("sha256_mismatch", "Receipt differs from the required SHA-256")
+    limit = verification_byte_limit()
+    expected = requirement.file_type if requirement else None
+    if expected:
+        data = artifact.read_bytes(limit)
+        actual = compute_hash(data)
+    else:
+        hasher = hashlib.sha256()
+        for chunk in artifact.chunks(limit):
+            hasher.update(chunk)
+        actual = hasher.hexdigest()
+    if actual != digest:
+        raise ArtifactRejectedError("sha256_mismatch", "File differs from its SHA-256 receipt")
+    if expected:
+        checked = get_verifier().verify_data(data, expected)
+        if checked.status != VerificationStatus.VALID:
+            raise ArtifactRejectedError(checked.status.value, checked.message)
+    artifact.check_current()
+
+
 def matches_download(
     directory: Path,
     filename: str,
@@ -695,27 +735,9 @@ def matches_download(
     requirement: "ArtifactRequirement | None" = None,
 ) -> bool:
     """Revalidate a receipt against current bytes and any run-level criteria."""
-    if not isinstance(digest, str) or len(digest) != 64:
-        return False
-    digest = digest.lower()
-    if requirement and requirement.sha256 and requirement.sha256 != digest:
-        return False
     try:
         with DownloadRoot.capture(directory).open(filename) as artifact:
-            if requirement and requirement.file_type:
-                data = artifact.stream.read()
-                if compute_hash(data) != digest:
-                    return False
-                checked = get_verifier().verify_data(data, requirement.file_type)
-                if checked.status != VerificationStatus.VALID:
-                    return False
-            else:
-                actual = hashlib.sha256()
-                while chunk := artifact.stream.read(256 * 1024):
-                    actual.update(chunk)
-                if actual.hexdigest() != digest:
-                    return False
-            artifact.check_current()
+            verify_open_download(artifact, digest, requirement)
             return True
     except (OSError, ValueError):
         return False

@@ -14,9 +14,8 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 from urllib.parse import unquote, urlparse
 
-from blackreach.artifact_files import ArtifactRejectedError, DownloadRoot
+from blackreach.artifact_files import CHUNK_SIZE, ArtifactRejectedError, DownloadRoot
 
-CHUNK_SIZE = 64 * 1024
 DEFAULT_MAX_BYTES = 256 * 1024 * 1024
 _UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _PATH_TRAVERSAL = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
@@ -44,7 +43,8 @@ def sanitize_filename(filename: str) -> str:
     return _UNSAFE_FILENAME_CHARS.sub("_", name).strip(". ") or "downloaded_file"
 
 
-def _max_bytes() -> int:
+def download_byte_limit() -> int:
+    """Return the per-file cap in bytes, raising OSError for an invalid setting."""
     value = os.environ.get("BLACKREACH_MAX_DOWNLOAD_BYTES", str(DEFAULT_MAX_BYTES))
     if not re.fullmatch(r"[0-9]{1,19}", value) or int(value) <= 0:
         raise OSError("BLACKREACH_MAX_DOWNLOAD_BYTES must be a positive integer")
@@ -154,16 +154,9 @@ class _StagedFile:
                 raise OSError("Staging file was replaced")
             if not identity.st_size:
                 raise OSError("Empty download")
-            if identity.st_size > limit:
-                raise OSError(f"Download exceeds the {limit}-byte limit")
             digest = hashlib.sha256()
-            remaining = identity.st_size
-            while remaining:
-                chunk = staged.stream.read(min(CHUNK_SIZE, remaining))
-                if not chunk:
-                    raise OSError("Staging file was truncated")
+            for chunk in staged.chunks(limit):
                 digest.update(chunk)
-                remaining -= len(chunk)
             actual = digest.hexdigest()
             if expected_hash is not None and actual != expected_hash:
                 raise OSError("Saved bytes differ from the HTTP response")
@@ -226,7 +219,7 @@ def fetch_download(
         raise ValueError("Download URL must use http or https")
     try:
         root = DownloadRoot.capture(directory)
-        limit = _max_bytes()
+        limit = download_byte_limit()
         filename = sanitize_filename(unquote(urlparse(url).path.split("/")[-1]))
         request = urllib.request.Request(url, headers={"User-Agent": user_agent})
         with _stage(root) as staged:
@@ -249,7 +242,7 @@ def save_browser_download(
     """Save a checked browser event into private staging before exposing its final name."""
     try:
         filename = sanitize_filename(getattr(download, "suggested_filename", None))
-        limit = _max_bytes()
+        limit = download_byte_limit()
         with _stage(root) as staged:
             download.save_as(str(root.path / staged.name))
             return staged.publish(filename, url, limit)

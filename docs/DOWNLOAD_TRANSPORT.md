@@ -10,7 +10,11 @@ The default per-file limit is **256 MiB** (268,435,456 bytes). To raise it to 51
 export BLACKREACH_MAX_DOWNLOAD_BYTES=536870912
 ```
 
-The setting takes a positive decimal integer in bytes. An invalid setting fails the transfer. Pick a limit that leaves room for the later content verifier, which can load a complete file into memory.
+The setting takes a positive decimal integer in bytes. An invalid setting fails the transfer and prevents verification. Python callers can inspect the current cap with `blackreach.download_transport.download_byte_limit()`. It raises `OSError` for an invalid setting.
+
+The agent applies the current cap again when checking a new file or a saved receipt. An oversized entry gets no credit and stays on disk. Lowering the limit can therefore exclude a previously accepted download on resume. Each check reads at most the file size observed when it opened the file, in chunks of up to 64 KiB. Growth, truncation or replacement during the check invalidates the result.
+
+Digest-only rechecks stream the bytes. Format checks can still hold a whole file in memory. The cap applies to the saved bytes, so it does not bound the expanded contents of a compressed archive.
 
 Direct HTTP transfers read up to 64 KiB at a time. An oversized declared length fails before the first body read. The same cap applies when the size is unknown or the response uses chunked transfer. Blackreach checks the actual length, rejects conflicting length headers and partial responses, and compares the stream digest with the bytes read back from disk. It keeps the existing guarded HTTP opener for redirects.
 
@@ -26,4 +30,4 @@ Use a private download directory. The Linux implementation anchors file operatio
 
 ## Offline tests
 
-Run `python -m pytest tests/test_download_transport.py -m "not integration"` for synthetic transfers with both backends. With Playwright Chromium installed, `python -m pytest tests/test_download_transport.py -m integration` creates a Blob in an offline browser page and checks a real download against an existing file. This test uses a disposable browser context. No web server or login is needed.
+Run `python -m pytest tests/test_download_transport.py tests/test_artifact_read_limits.py -m "not integration"` for synthetic transfers with both backends. With Playwright Chromium installed, `python -m pytest tests/test_download_transport.py -m integration` creates a Blob in an offline browser page and checks a real download against an existing file. This test uses a disposable browser context. No web server or login is needed.

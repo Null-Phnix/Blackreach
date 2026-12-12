@@ -13,7 +13,12 @@ from urllib.parse import urljoin, urlparse
 
 from blackreach.artifact_files import ArtifactRejectedError, DownloadRoot
 from blackreach.artifact_requirements import ArtifactRequirement, artifact_requirement_for_goal
-from blackreach.content_verify import VerificationStatus, compute_hash, matches_download
+from blackreach.content_verify import (
+    VerificationStatus,
+    compute_hash,
+    matches_download,
+    verification_byte_limit,
+)
 from blackreach.exceptions import (
     BrowserError,
     DownloadError,
@@ -93,16 +98,19 @@ def _accept_download(
         raise ArtifactRejectedError("unsafe_path", "File is outside the configured download directory")
 
     with root.open(path.name) as artifact:
-        data = artifact.stream.read()
-        digest = compute_hash(data)
-        size = len(data)
+        limit = verification_byte_limit()
+        size = artifact.initial.st_size
         reported_hash = result.get("hash")
         if (
             not isinstance(reported_hash, str)
-            or reported_hash.lower() != digest
             or type(result.get("size")) is not int
             or result["size"] != size
         ):
+            raise ArtifactRejectedError("download changed", "Download size or receipt changed")
+
+        data = artifact.read_bytes(limit)
+        digest = compute_hash(data)
+        if reported_hash.lower() != digest:
             # Even a rejected file might be an unrelated replacement. Leave it alone.
             raise ArtifactRejectedError("download changed", "Download bytes differ from the receipt")
 

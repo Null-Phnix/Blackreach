@@ -1,11 +1,14 @@
 """Open and inspect a single download entry without following a browser-supplied path."""
 
+import io
 import os
 import stat
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Iterator
+
+CHUNK_SIZE = 64 * 1024
 
 
 class ArtifactRejectedError(ValueError):
@@ -114,6 +117,29 @@ class OpenDownload:
                 raise _changed()
         except OSError as exc:
             raise _changed() from exc
+
+    def chunks(self, limit: int) -> Iterator[bytes]:
+        """Read only the initial length, even if another process keeps appending."""
+        if type(limit) is not int or limit <= 0:
+            raise ArtifactRejectedError("invalid_limit", "Expected a positive download byte limit")
+        remaining = self.initial.st_size
+        if remaining > limit:
+            raise ArtifactRejectedError("too_large", f"Download exceeds the {limit}-byte limit")
+        while remaining:
+            size = min(CHUNK_SIZE, remaining)
+            chunk = self.stream.read(size)
+            if not chunk or len(chunk) > size:
+                raise _changed()
+            remaining -= len(chunk)
+            yield chunk
+        self.check_current()
+
+    def read_bytes(self, limit: int) -> bytes:
+        """Materialize a bounded snapshot only for checks that need all the bytes."""
+        with io.BytesIO() as data:
+            for chunk in self.chunks(limit):
+                data.write(chunk)
+            return data.getvalue()
 
     def discard(self) -> None:
         """Remove only a verified rejection. Never follow a changed parent for cleanup."""
