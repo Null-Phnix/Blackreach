@@ -12,8 +12,10 @@ Validates downloaded content to ensure it matches expectations:
 import hashlib
 import io
 import re
+import struct
 import unicodedata
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -60,6 +62,38 @@ class VerificationResult:
     message: str
     details: Dict = field(default_factory=dict)
     confidence: float = 1.0  # 0-1, how confident we are
+
+
+# The ZIP reader and its compression codecs use different exception types.
+# RuntimeError covers encrypted entries and unsupported compression methods.
+_ARCHIVE_ERRORS = (
+    zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, OSError, EOFError,
+    ValueError, KeyError, OverflowError, struct.error,
+)
+# Like zipfile itself, allow Python installations without optional codecs.
+with suppress(ImportError):
+    import lzma
+
+    _ARCHIVE_ERRORS += (lzma.LZMAError,)
+with suppress(ImportError):
+    import zlib
+
+    _ARCHIVE_ERRORS += (zlib.error,)
+
+
+def _unreadable_archive(kind: FileType) -> VerificationResult:
+    """Archive diagnostics may contain private or untrusted member names."""
+    return VerificationResult(
+        status=VerificationStatus.CORRUPTED,
+        file_type=kind,
+        detected_type=FileType.ZIP,
+        message=f"{kind.value.upper()} archive is damaged, encrypted or uses unsupported compression",
+    )
+
+
+def _epub_mimetype(archive: zipfile.ZipFile) -> bool:
+    with archive.open("mimetype") as marker:
+        return marker.read(64).strip().lower() == b"application/epub+zip"
 
 
 # Magic byte signatures for file types
@@ -305,12 +339,11 @@ class ContentVerifier:
         # Check for EPUB (ZIP file with mimetype as first file)
         if data[:2] == b'PK':
             try:
-                zf = zipfile.ZipFile(io.BytesIO(data))
-                if 'mimetype' in zf.namelist():
-                    mimetype_content = zf.read('mimetype')
-                    if b'epub' in mimetype_content.lower():
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    if "mimetype" in archive.namelist() and _epub_mimetype(archive):
                         return FileType.EPUB
-            except Exception:
+            except _ARCHIVE_ERRORS:
+                # Detection is tentative. Full verification rejects unreadable archives.
                 pass
             return FileType.ZIP
 
@@ -552,40 +585,28 @@ class ContentVerifier:
     def _verify_epub(self, data: bytes, expected_type: FileType) -> VerificationResult:
         """Verify EPUB file integrity."""
         try:
-            zf = zipfile.ZipFile(io.BytesIO(data))
-        except zipfile.BadZipFile:
-            return VerificationResult(
-                status=VerificationStatus.CORRUPTED,
-                file_type=FileType.EPUB,
-                detected_type=FileType.ZIP,
-                message="EPUB file is not a valid ZIP archive"
-            )
-
-        # Check for required EPUB files
-        namelist = zf.namelist()
-
-        # EPUB must have mimetype file
-        if 'mimetype' not in namelist:
-            return VerificationResult(
-                status=VerificationStatus.CORRUPTED,
-                file_type=FileType.EPUB,
-                detected_type=FileType.ZIP,
-                message="EPUB missing mimetype file",
-                confidence=0.8
-            )
-
-        # Check mimetype content
-        try:
-            mimetype = zf.read('mimetype')
-            if b'epub' not in mimetype.lower():
-                return VerificationResult(
-                    status=VerificationStatus.WRONG_FORMAT,
-                    file_type=FileType.EPUB,
-                    detected_type=FileType.ZIP,
-                    message="ZIP file does not have EPUB mimetype"
-                )
-        except Exception:
-            pass
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                namelist = archive.namelist()
+                if "mimetype" not in namelist:
+                    return VerificationResult(
+                        status=VerificationStatus.CORRUPTED,
+                        file_type=FileType.EPUB,
+                        detected_type=FileType.ZIP,
+                        message="EPUB missing mimetype file",
+                        confidence=0.8,
+                    )
+                if not _epub_mimetype(archive):
+                    return VerificationResult(
+                        status=VerificationStatus.WRONG_FORMAT,
+                        file_type=FileType.EPUB,
+                        detected_type=FileType.ZIP,
+                        message="ZIP file does not have EPUB mimetype",
+                    )
+                # Member names alone cannot establish that a chapter is readable.
+                if archive.testzip() is not None:
+                    return _unreadable_archive(FileType.EPUB)
+        except _ARCHIVE_ERRORS:
+            return _unreadable_archive(FileType.EPUB)
 
         # Check for META-INF/container.xml (required)
         if 'META-INF/container.xml' not in namelist:
@@ -607,8 +628,6 @@ class ContentVerifier:
                 message="EPUB has no content files"
             )
 
-        zf.close()
-
         return VerificationResult(
             status=VerificationStatus.VALID,
             file_type=FileType.EPUB,
@@ -620,24 +639,11 @@ class ContentVerifier:
     def _verify_zip(self, data: bytes, expected_type: FileType) -> VerificationResult:
         """Verify ZIP file integrity."""
         try:
-            zf = zipfile.ZipFile(io.BytesIO(data))
-            # Test archive integrity
-            bad_file = zf.testzip()
-            if bad_file:
-                return VerificationResult(
-                    status=VerificationStatus.CORRUPTED,
-                    file_type=FileType.ZIP,
-                    detected_type=FileType.ZIP,
-                    message=f"ZIP archive has corrupted file: {bad_file}"
-                )
-            zf.close()
-        except zipfile.BadZipFile:
-            return VerificationResult(
-                status=VerificationStatus.CORRUPTED,
-                file_type=FileType.ZIP,
-                detected_type=FileType.ZIP,
-                message="Invalid ZIP archive"
-            )
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                if archive.testzip() is not None:
+                    return _unreadable_archive(FileType.ZIP)
+        except _ARCHIVE_ERRORS:
+            return _unreadable_archive(FileType.ZIP)
 
         return VerificationResult(
             status=VerificationStatus.VALID,
