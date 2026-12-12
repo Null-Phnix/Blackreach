@@ -200,6 +200,7 @@ class TestActionExecution:
         mock_keyboard = Mock()
         mock_page = Mock()
         mock_page.keyboard = mock_keyboard
+        mock_page.locator.return_value.count.return_value = 1
         mock_browser.page = mock_page
 
         config = AgentConfig(

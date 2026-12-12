@@ -145,6 +145,11 @@ def parse_action(response: str) -> LLMResponse:
             return invalid(f"Expected a string for {field}")
     if "submit" in args and not isinstance(args["submit"], bool):
         return invalid("Expected a boolean submit flag")
+    if action == "type":
+        if "text" not in args or (not args["text"] and args.get("submit", True)):
+            return invalid("Expected text before submitting a field")
+        if "selector" in args and not args["selector"].strip():
+            return invalid("Expected a non-empty field selector")
     if action == "scroll" and type(args.get("amount", 500)) is not int:
         return invalid("Expected a whole number for scroll amount")
     if action == "wait":

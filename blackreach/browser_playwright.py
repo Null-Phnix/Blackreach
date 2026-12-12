@@ -143,6 +143,9 @@ class Hand:
             else:
                 self._proxy = proxy
 
+        # CDP attaches to another owner's browser. Register only resources
+        # created by this hand, including those from an incomplete startup.
+        self._cdp_resources: Optional[ExitStack] = None
         self._playwright: Optional[Playwright] = None
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
@@ -261,7 +264,7 @@ class Hand:
             self._start_browser()
         except BaseException:
             try:
-                self.sleep(keep_alive=self.use_cdp)
+                self.sleep()
             except Exception:
                 logger.warning("Browser startup cleanup failed", exc_info=True)
             raise
@@ -280,17 +283,20 @@ class Hand:
                 ws_url = ensure_daemon(headless=self.headless)
 
             self._browser = self._playwright.chromium.connect_over_cdp(ws_url)
-            # CDP browsers come with default context — grab the first page or make one
+            self._cdp_resources = ExitStack()
             contexts = self._browser.contexts
             if contexts:
                 self._context = contexts[0]
             else:
                 self._context = self._browser.new_context()
+                self._cdp_resources.callback(self._context.close)
             pages = self._context.pages
             if pages:
                 self._page = pages[0]
             else:
                 self._page = self._context.new_page()
+                if contexts:
+                    self._cdp_resources.callback(self._page.close)
 
             self._page.on("download", self._handle_download)
             # In CDP mode we skip stealth scripts — Chrome is your real browser
@@ -503,11 +509,12 @@ class Hand:
         """Close the browser safely, releasing any stuck keys.
 
         Args:
-            keep_alive: If True, only closes the page/context but leaves
-                       Chrome running (used in CDP persistent mode).
+            keep_alive: Suppress an explicit browser close. When attached via
+                        CDP, always leave existing contexts and pages open.
         """
         self._release_all_keys()
         context, browser, driver = self._context, self._browser, self._playwright
+        attached, self._cdp_resources = self._cdp_resources, None
         self._context = self._browser = self._playwright = self._page = None
         self._selector = self._popups = self._waits = None
         # ExitStack attempts every close even if an earlier resource raises.
@@ -515,10 +522,13 @@ class Hand:
         with ExitStack() as stack:
             if driver is not None:
                 stack.callback(driver.stop)
-            if browser is not None and not keep_alive:
-                stack.callback(browser.close)
-            if context is not None:
-                stack.callback(context.close)
+            if attached is not None:
+                stack.callback(attached.close)
+            else:
+                if browser is not None and not keep_alive:
+                    stack.callback(browser.close)
+                if context is not None:
+                    stack.callback(context.close)
 
     # P1-ARCH: Context manager support for proper resource cleanup
     def __enter__(self) -> "Hand":

@@ -2072,6 +2072,7 @@ class TestExecuteActionType:
         agent = Agent(agent_config=config)
 
         mock_page = MagicMock()
+        mock_page.locator.return_value.count.return_value = 1
         mock_hand = MagicMock()
         mock_hand.page = mock_page
         mock_hand.type.return_value = None
@@ -2091,6 +2092,7 @@ class TestExecuteActionType:
         agent = Agent(agent_config=config)
 
         mock_page = MagicMock()
+        mock_page.locator.return_value.count.return_value = 1
         mock_hand = MagicMock()
         mock_hand.page = mock_page
         mock_hand.type.return_value = None
@@ -2109,6 +2111,7 @@ class TestExecuteActionType:
         agent = Agent(agent_config=config)
 
         mock_page = MagicMock()
+        mock_page.locator.return_value.count.return_value = 1
         mock_hand = MagicMock()
         mock_hand.page = mock_page
         mock_hand.type.return_value = None

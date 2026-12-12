@@ -110,3 +110,36 @@ def test_python_distribution_has_no_native_browser_build_input():
     assert not (root / "browser" / "Cargo.toml").exists()
     project = (root / "pyproject.toml").read_text()
     assert "blackreach-browser-rs" not in project and "blackreach-browser/" not in project
+
+
+@pytest.mark.parametrize("created", ["nothing", "tab", "context"])
+@pytest.mark.parametrize("failed_start", [False, True])
+def test_attached_browser_releases_only_its_own_resources(tmp_path, created, failed_start):
+    hand = browser_playwright.Hand(
+        use_cdp=True, cdp_endpoint="http://127.0.0.1:9222", download_dir=tmp_path
+    )
+    browser, context, page, driver = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+    browser.contexts = [] if created == "context" else [context]
+    context.pages = [page] if created == "nothing" else []
+    browser.new_context.return_value = context
+    context.new_page.return_value = page
+    driver.chromium.connect_over_cdp.return_value = browser
+    if failed_start:
+        page.on.side_effect = RuntimeError("fixture setup failed")
+    with (
+        patch.object(browser_playwright, "sync_playwright") as factory,
+        patch.object(browser_playwright, "CDP_AVAILABLE", True),
+    ):
+        factory.return_value.start.return_value = driver
+        if failed_start:
+            with pytest.raises(RuntimeError, match="fixture setup failed"):
+                hand.wake()
+        else:
+            with hand:
+                assert hand.page is page
+        hand.sleep()
+    # An owned context closes its own tab. A borrowed one stays untouched.
+    assert page.close.call_count == int(created == "tab")
+    assert context.close.call_count == int(created == "context")
+    browser.close.assert_not_called()
+    driver.stop.assert_called_once()

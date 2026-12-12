@@ -522,6 +522,7 @@ class TestAgentActionExecution:
         agent.hand = Mock()
         agent.hand.type.return_value = {"action": "type", "success": True}
         agent.hand.page = Mock()
+        agent.hand.page.locator.return_value.count.return_value = 1
         agent.hand.page.keyboard = Mock()
 
         result = agent._execute_action("type", {"selector": "input", "text": "test"})
@@ -615,6 +616,7 @@ class TestAgentActionExecution:
         agent.hand = Mock()
         agent.hand.type.return_value = {"action": "type", "success": True}
         agent.hand.page = Mock()
+        agent.hand.page.locator.return_value.count.return_value = 1
 
         result = agent._execute_action("type", {
             "selector": "input",
@@ -633,6 +635,7 @@ class TestAgentActionExecution:
         agent.hand = Mock()
         agent.hand.type.return_value = {"action": "type", "success": True}
         agent.hand.page = Mock()
+        agent.hand.page.locator.return_value.count.return_value = 1
         agent.hand.page.keyboard = Mock()
 
         result = agent._execute_action("search", {"text": "query"})

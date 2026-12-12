@@ -156,8 +156,8 @@ class AgentActionsMixin:
                 thought = args.get("_thought", "")
                 quotes = RE_QUOTED_TEXT.findall(thought)
                 text = (text or next(iter(quotes), "")).strip('[]"\'')
-                if domain and self._skill_manager:
-                    result = self._try_skill_click(domain, text or "click")
+                if text and domain and self._skill_manager:
+                    result = self._try_skill_click(domain, text)
                     if result:
                         return result
 
@@ -188,6 +188,8 @@ class AgentActionsMixin:
                 result = {"element": element_id}
             else:
                 selector = selector or "input"
+                if self.hand.page.locator(selector).count() != 1:
+                    raise ElementNotFoundError(selector=selector)
                 self.hand.type(selector, text)
                 result = {"selector": selector}
             if submit:

@@ -31,7 +31,8 @@ For the installed services and request routing, see the [suite guide](WEB_TOOL_S
    in place. A model-requested wait must be between zero and 60 seconds.
 4. `agent_actions.py` resolves the current target. If a numbered target has
    disappeared or matches more than one control, the agent must observe again.
-   A learned selector cannot override an explicit element ID or selector.
+   An unnumbered input also needs exactly one match. A learned selector
+   cannot override an explicit element ID or selector.
 5. A completion request triggers [artifact checks](ARTIFACT_VERIFICATION.md)
    and [citation checks](RUNTIME_OUTCOMES.md#research-citations).
    An interrupted run can retain [progress](CONTINUATION_OUTCOMES.md).
@@ -51,7 +52,8 @@ Set `BLACKREACH_BROWSER_BACKEND` before starting the process.
 The adapters share configuration and exception types. A StarSearch hand
 owns its session and client connection. Closing the hand leaves the daemon
 running. A Playwright hand owns its driver and must release it even after a
-failed launch. The direct search helper uses a short-lived socket and can run
+failed launch. When connected to an existing browser, it closes only
+tabs or contexts it created. The direct search helper uses a short-lived socket and can run
 without the Python client.
 
 See [setup and live browser checks](START_HERE.md) to verify a particular

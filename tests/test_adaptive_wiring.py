@@ -275,3 +275,25 @@ class TestSkillIntegration:
                 '_element_id': 3, 'selector': '', 'text': '', '_thought': ''
             })
         agent._skill_manager.record_failure.assert_called()
+
+
+@pytest.mark.parametrize("selector", [None, "input", ".entry"])
+def test_typing_cannot_choose_between_two_unnumbered_fields(agent, selector):
+    args = {"text": "local test"}
+    if selector is not None:
+        args["selector"] = selector
+    agent.hand.page.locator.return_value.count.return_value = 2
+    with pytest.raises(ElementNotFoundError):
+        agent._execute_action("type", args)
+    agent.hand.type.assert_not_called()
+    agent.hand.page.keyboard.press.assert_not_called()
+
+
+def test_missing_target_never_runs_a_previous_generic_click(agent):
+    from blackreach.exceptions import InvalidActionArgsError
+
+    agent._skill_manager.get_selector.return_value = "#old-control"
+    with pytest.raises(InvalidActionArgsError):
+        agent._execute_action("click", {})
+    agent.hand.click.assert_not_called()
+    agent._skill_manager.get_selector.assert_not_called()
