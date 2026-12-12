@@ -253,7 +253,9 @@ class BlackreachAPI:
                 steps_taken=result.get("steps_taken", 0),
                 session_id=result.get("session_id"),
                 result=result.get("result") or "",
-                errors=errors, metadata=outcome.copy(), **outcome,
+                errors=errors,
+                metadata={**outcome, "download_hashes": result.get("download_hashes", {})},
+                **outcome,
             )
         except Exception as e:
             failure = BrowseResult(

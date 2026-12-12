@@ -362,7 +362,12 @@ class ContentVerifier:
                 message=f"Could not read file: {e}"
             )
 
-        return self.verify_data(data, expected_type, file_path.suffix.lower())
+        result = self.verify_data(data, expected_type, file_path.suffix.lower())
+        if result.status == VerificationStatus.VALID:
+            # Bind the receipt to the bytes actually checked, even if the file
+            # changed between the browser finishing and format validation.
+            result.details.update(sha256=compute_hash(data), size=len(data))
+        return result
 
     def verify_data(
         self,
@@ -672,6 +677,25 @@ class ContentVerifier:
 def compute_hash(data: bytes) -> str:
     """Compute SHA-256 hash of data."""
     return hashlib.sha256(data).hexdigest()
+
+
+def matches_download(directory: Path, filename: str, digest: str) -> bool:
+    """Only a regular file directly inside the download directory can count."""
+    if not isinstance(filename, str) or not filename or Path(filename).name != filename:
+        return False
+    if not isinstance(digest, str) or len(digest) != 64:
+        return False
+    path = Path(directory) / filename
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        actual = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(256 * 1024):
+                actual.update(chunk)
+        return actual.hexdigest() == digest
+    except (OSError, ValueError):
+        return False
 
 
 def compute_md5(data: bytes) -> str:

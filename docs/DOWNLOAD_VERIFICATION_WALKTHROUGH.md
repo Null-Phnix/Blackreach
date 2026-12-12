@@ -10,12 +10,13 @@ From a source checkout containing this change:
 ```sh
 uv sync --locked --extra dev --extra server
 uv run python examples/download_verification_demo.py
-uv run pytest tests/test_download_action_contract.py -q
+uv run pytest tests/test_download_action_contract.py tests/test_download_progress.py -q
 ```
 
-The demo uses temporary files and a simulated download transport. It calls the
-real download action handler and content verifier. No model, network, browser,
-API key, live account, or existing download database is used.
+The demo uses temporary files and a simulated download transport. It runs the
+action handler, content verifier and SQLite writer. Each accepted file must
+produce one row with the same SHA-256 digest as its checkpoint entry. The demo
+uses no model, browser, network, API key, or existing database.
 
 ## What to explain
 
@@ -33,6 +34,16 @@ API key, live account, or existing download database is used.
 The demonstration shows four rejections (HTML, extensionless HTML, ZIP, missing
 file), one accepted PDF and one deliberately requested HTML file. Tests also
 exercise selector downloads, URL inference, duplicates and invalid arguments.
+
+## What happens on resume
+
+The progress tests start a fresh agent, load a real SQLite checkpoint and
+compare each saved file with its digest. They cover deletion, changed bytes,
+duplicates and a replacement download. They also remove a file while the
+model is deciding, so both completion paths must check it again.
+
+See [run outcomes](RUNTIME_OUTCOMES.md#download-progress) for the JSON fields
+and compatibility with earlier checkpoints.
 
 ## What this does not prove
 

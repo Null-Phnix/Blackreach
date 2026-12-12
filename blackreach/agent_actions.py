@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urljoin, urlparse
 
-from blackreach.content_verify import FileType, VerificationStatus
+from blackreach.content_verify import FileType, VerificationStatus, matches_download
 from blackreach.exceptions import (
     BrowserError,
     DownloadError,
@@ -269,16 +269,6 @@ class AgentActionsMixin:
                 download_time = time.time() - download_start
                 logger.info("Download completed in %.1fs", download_time)
 
-                # Check if we already have this file (by hash) and still have the bytes.
-                saved_path = Path(result["path"])
-                if self.persistent_memory.has_downloaded(file_hash=result["hash"]):
-                    if AgentActionsMixin._recorded_copy_exists(
-                        self, file_hash=result["hash"], excluding=saved_path
-                    ):
-                        saved_path.unlink(missing_ok=True)
-                        logger.info("SKIP: Duplicate content (same hash)")
-                        return {"action": "download", "skipped": True, "reason": "duplicate content"}
-
                 # Use centralized content verification
                 file_path = Path(result["path"])
                 verification = self.content_verifier.verify_file(file_path, expected_type)
@@ -295,17 +285,22 @@ class AgentActionsMixin:
                         "verification": verification.message
                     }
 
-                self._record_download(
-                    filename=result["filename"],
-                    url=result.get("url", url)
-                )
+                digest = verification.details["sha256"]
+                size = verification.details["size"]
+                if digest != result["hash"] or size != result["size"] or file_path.name != result["filename"]:
+                    self.session_memory.add_failure("Download changed before it could be recorded")
+                    return {"action": "download", "skipped": True, "reason": "download changed"}
 
-                self.persistent_memory.add_download(
-                    filename=result["filename"],
-                    url=result.get("url", url),
-                    source_site=self._get_domain(),
-                    file_hash=result["hash"],
-                    file_size=result["size"]
+                if self.persistent_memory.has_downloaded(file_hash=digest):
+                    if AgentActionsMixin._recorded_copy_exists(
+                        self, file_hash=digest, excluding=file_path
+                    ):
+                        file_path.unlink(missing_ok=True)
+                        logger.info("SKIP: Duplicate content (same hash)")
+                        return {"action": "download", "skipped": True, "reason": "duplicate content"}
+
+                self._record_download(
+                    filename=file_path.name, url=result.get("url", url), file_hash=digest, file_size=size,
                 )
 
                 # Reset selector click counts on successful download (we made progress!)
@@ -375,7 +370,7 @@ class AgentActionsMixin:
         file_hash: str = "",
         excluding: Optional[Path] = None,
     ) -> bool:
-        """True when a matching download record still points at a file on disk.
+        """True when a matching download record still points at the original bytes.
 
         Callers that cannot list records keep the historical skip. A definitive
         empty result means the bytes are gone and the download should proceed.
@@ -391,20 +386,13 @@ class AgentActionsMixin:
         if not isinstance(records, list):
             return True
 
-        root = Path(download_dir).resolve()
-        excluded = excluding.resolve() if excluding is not None else None
         for record in records:
             if not isinstance(record, dict):
                 continue
-            name = Path(str(record.get("filename") or "")).name
-            if name in ("", ".", ".."):
+            name = record.get("filename")
+            if excluding is not None and name == excluding.name:
                 continue
-            candidate = (root / name).resolve()
-            if root != candidate and root not in candidate.parents:
-                continue
-            if excluded is not None and candidate == excluded:
-                continue
-            if candidate.is_file():
+            if matches_download(download_dir, name, record.get("file_hash")):
                 return True
         return False
 

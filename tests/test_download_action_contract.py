@@ -3,11 +3,13 @@
 import hashlib
 import io
 import zipfile
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from blackreach.agent import Agent
 from blackreach.agent_actions import AgentActionsMixin
 from blackreach.content_verify import ContentVerifier, FileType, VerificationStatus
 from blackreach.exceptions import InvalidActionArgsError
@@ -29,7 +31,7 @@ def make_agent(path, data=HTML, missing=False, duplicate=False):
     )
     memory = Mock()
     memory.has_downloaded.side_effect = lambda **kw: duplicate and "file_hash" in kw
-    return SimpleNamespace(
+    agent = SimpleNamespace(
         hand=SimpleNamespace(
             download_link=Mock(return_value=receipt),
             click_and_download=Mock(return_value=receipt),
@@ -39,13 +41,17 @@ def make_agent(path, data=HTML, missing=False, duplicate=False):
         session_memory=Mock(),
         _failed_download_urls=set(),
         content_verifier=ContentVerifier(),
-        _record_download=Mock(),
+        source_manager=Mock(),
+        error_recovery=Mock(),
         _record_failure=Mock(),
         _get_domain=lambda: "example.org",
         nav_context=Mock(),
         _selector_click_counts={},
         _clicked_selectors=set(),
     )
+    # Exercise both writes through the real method. A stub hid duplicate history rows.
+    agent._record_download = Mock(wraps=partial(Agent._record_download, agent))
+    return agent
 
 
 @pytest.mark.parametrize(
@@ -148,7 +154,7 @@ def test_missing_recorded_file_is_downloaded_again(tmp_path):
     agent.config = SimpleNamespace(download_dir=tmp_path)
     agent.persistent_memory.has_downloaded.side_effect = lambda **kw: True
     agent.persistent_memory.find_downloads.side_effect = lambda **kw: [
-        {"filename": "paper.pdf", "url": "https://example.org/paper.pdf", "file_hash": "abc"}
+        {"filename": "paper.pdf", "url": "https://example.org/paper.pdf", "file_hash": hashlib.sha256(PDF).hexdigest()}
     ]
     path.unlink()
 
@@ -180,7 +186,7 @@ def test_recorded_file_still_on_disk_is_not_fetched_again(tmp_path):
     agent.config = SimpleNamespace(download_dir=tmp_path)
     agent.persistent_memory.has_downloaded.side_effect = lambda **kw: "url" in kw
     agent.persistent_memory.find_downloads.side_effect = lambda **kw: [
-        {"filename": "paper.pdf", "url": "https://example.org/paper.pdf", "file_hash": "abc"}
+        {"filename": "paper.pdf", "url": "https://example.org/paper.pdf", "file_hash": hashlib.sha256(PDF).hexdigest()}
     ]
 
     result = AgentActionsMixin._execute_action(
@@ -199,7 +205,7 @@ def test_same_hash_keeps_replacement_when_original_is_gone(tmp_path):
     agent = make_agent(replacement, PDF, duplicate=True)
     agent.config = SimpleNamespace(download_dir=tmp_path)
     agent.persistent_memory.find_downloads.side_effect = lambda **kw: [
-        {"filename": original.name, "url": "https://mirror.example/original.pdf", "file_hash": "abc"}
+        {"filename": original.name, "url": "https://mirror.example/original.pdf", "file_hash": hashlib.sha256(PDF).hexdigest()}
     ]
 
     result = AgentActionsMixin._execute_action(
@@ -219,7 +225,7 @@ def test_same_hash_still_drops_a_second_copy(tmp_path):
     agent = make_agent(replacement, PDF, duplicate=True)
     agent.config = SimpleNamespace(download_dir=tmp_path)
     agent.persistent_memory.find_downloads.side_effect = lambda **kw: [
-        {"filename": original.name, "url": "https://mirror.example/original.pdf", "file_hash": "abc"}
+        {"filename": original.name, "url": "https://mirror.example/original.pdf", "file_hash": hashlib.sha256(PDF).hexdigest()}
     ]
 
     result = AgentActionsMixin._execute_action(

@@ -38,10 +38,16 @@ class SessionMemory:
     failures: List[str] = field(default_factory=list)
     action_count: int = 0
     action_count_estimated: bool = False
+    download_hashes: Dict[str, str] = field(default_factory=dict)
 
-    def add_download(self, filename: str, url: str = ""):
-        """Record a downloaded file and its URL."""
-        self.downloaded_files.append(filename)
+    def add_download(self, filename: str, url: str = "", *, file_hash: str = ""):
+        """Keep source history separate from the current files and their digests."""
+        if filename not in self.downloaded_files:
+            self.downloaded_files.append(filename)
+        if file_hash:
+            self.download_hashes[filename] = file_hash
+        else:
+            self.download_hashes.pop(filename, None)
         if url and url not in self.downloaded_urls:
             self.downloaded_urls.append(url)
 
@@ -80,6 +86,7 @@ class SessionMemory:
         """Serialize to dictionary for JSON storage."""
         return {
             "downloaded_files": self.downloaded_files,
+            "download_hashes": self.download_hashes,
             "downloaded_urls": self.downloaded_urls,
             "visited_urls": self.visited_urls,
             "actions_taken": self.actions_taken,
@@ -91,8 +98,16 @@ class SessionMemory:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "SessionMemory":
         """Restore from dictionary."""
+        hashes = data.get("download_hashes", {})
+        if not isinstance(hashes, dict) or not all(isinstance(v, str) for v in hashes.values()):
+            raise ValueError("Invalid checkpoint download hashes")
+        for field_name in ("downloaded_files", "downloaded_urls"):
+            values = data.get(field_name, [])
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                raise ValueError(f"Invalid checkpoint {field_name}")
         return cls(
             downloaded_files=data.get("downloaded_files", []),
+            download_hashes=hashes,
             downloaded_urls=data.get("downloaded_urls", []),
             visited_urls=data.get("visited_urls", []),
             actions_taken=data.get("actions_taken", []),
@@ -673,13 +688,27 @@ class PersistentMemory:
             return None
 
         memory_data = json.loads(row["memory_json"]) if row["memory_json"] else {}
+        memory = SessionMemory.from_dict(memory_data)
+        if "download_hashes" not in memory_data and memory.downloaded_files:
+            # Older checkpoints kept separate filename and URL lists. Only trust
+            # a unique digest from the saved sources, never the current bytes alone.
+            names = set(memory.downloaded_files)
+            candidates: Dict[str, set] = {}
+            for url in memory.downloaded_urls:
+                for record in self.find_downloads(url=url):
+                    name, digest = record["filename"], record["file_hash"]
+                    if name in names and digest:
+                        candidates.setdefault(name, set()).add(digest)
+            memory.download_hashes = {
+                name: next(iter(values)) for name, values in candidates.items() if len(values) == 1
+            }
         return {
             "session_id": row["session_id"],
             "goal": row["goal"],
             "current_step": row["current_step"],
             "current_url": row["current_url"],
             "status": row["status"],
-            "session_memory": SessionMemory.from_dict(memory_data),
+            "session_memory": memory,
             "start_url": row["start_url"],
             "max_steps": row["max_steps"],
             "saved_at": row["saved_at"],

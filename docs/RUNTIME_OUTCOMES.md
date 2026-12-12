@@ -6,7 +6,7 @@ and `error`, and show a resume hint only when `resumable` is true.
 
 | Status | Meaning | Usual stop reason |
 | --- | --- | --- |
-| `success` | A decision declared completion without an error | `goal_complete` |
+| `success` | The completion checks passed without a terminal error | `goal_complete` |
 | `max_steps` | The saved total decision budget was consumed | `max_steps` |
 | `paused` | A requested pause saved progress successfully | `paused` |
 | `interrupted` | An interruption saved progress successfully | `interrupted` |
@@ -46,3 +46,25 @@ before resumed decisions explicitly preserve the unchanged loaded checkpoint.
 Session-end logs contain status, stop reason, redacted error, decisions, and
 actions. They do not retain model reasoning, raw prompts/responses, entered text,
 or credential fields. Log sink failure is reported as `log_write_failed`.
+
+
+## Download progress
+
+An accepted download creates one SQLite history row. Its filename, byte count
+and SHA-256 digest describe the bytes checked by the content verifier. The
+agent and CLI JSON return the filename list in `downloads` and the digest for
+each name in `download_hashes`. Browse API and HTTP callers can read the same
+mapping in `metadata.download_hashes`.
+
+A fresh agent checks the saved files before giving the model its progress.
+The engine checks again before accepting completion or stopping automatically
+at the download count. Each digest counts once. Missing, unreadable, changed
+or linked files lose credit. Rechecking leaves the files and historical rows
+alone. If the goal still needs a file, the agent can try again within its
+decision budget. A stopped job can be resumed with an increased total budget.
+
+For earlier checkpoints without hashes, the engine looks for one unambiguous
+digest per filename in the saved URLs' history. It cannot give credit when
+that evidence is missing or contradictory. Existing duplicate history rows
+are preserved. A digest proves byte identity at check time. It cannot tell
+whether the document answers the request or prevent a later edit.

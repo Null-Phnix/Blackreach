@@ -5,6 +5,7 @@ Tests agent configuration, callbacks, and core logic.
 Note: Full integration tests require browser fixtures.
 """
 
+import hashlib
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import urlparse
@@ -31,6 +32,15 @@ from blackreach.exceptions import BrowserError, LLMError, SessionNotFoundError
 def test_identify_search_engine_uses_hostname_boundary(url, expected):
     engine = Agent._identify_search_engine(url)
     assert (engine.value if engine else None) == expected
+
+
+def _saved_download(agent, name):
+    """Give the completion gate a real file and the digest it received at acceptance."""
+    contents = f"fixture for {name}".encode()
+    (agent.config.download_dir / name).write_bytes(contents)
+    agent.session_memory.add_download(
+        name, f"https://example.com/{name}", file_hash=hashlib.sha256(contents).hexdigest()
+    )
 
 
 class TestAgentConfig:
@@ -1653,9 +1663,9 @@ class TestStepMethod:
 
     def test_step_blocks_done_before_download_quota(self, tmp_path):
         """An explicit file count must not succeed while files are still missing."""
-        config = AgentConfig(memory_db=tmp_path / "test.db")
+        config = AgentConfig(memory_db=tmp_path / "test.db", download_dir=tmp_path)
         agent = Agent(agent_config=config)
-        agent.session_memory.add_download("one.pdf", "https://example.com/one.pdf")
+        _saved_download(agent, "one.pdf")
 
         mock_hand = MagicMock()
         mock_hand.get_url.return_value = "https://example.com"
@@ -1679,10 +1689,10 @@ class TestStepMethod:
 
     def test_step_allows_done_once_download_quota_is_met(self, tmp_path):
         """Done is accepted once the explicit count is on disk."""
-        config = AgentConfig(memory_db=tmp_path / "test.db")
+        config = AgentConfig(memory_db=tmp_path / "test.db", download_dir=tmp_path)
         agent = Agent(agent_config=config)
         for name in ("one.pdf", "two.pdf", "three.pdf"):
-            agent.session_memory.add_download(name, f"https://example.com/{name}")
+            _saved_download(agent, name)
 
         mock_hand = MagicMock()
         mock_hand.get_url.return_value = "https://example.com"
@@ -1704,9 +1714,9 @@ class TestStepMethod:
 
     def test_step_allows_done_when_number_is_not_a_quota(self, tmp_path):
         """A year in the goal is not a file count, so one saved file can finish."""
-        config = AgentConfig(memory_db=tmp_path / "test.db")
+        config = AgentConfig(memory_db=tmp_path / "test.db", download_dir=tmp_path)
         agent = Agent(agent_config=config)
-        agent.session_memory.add_download("report.pdf", "https://example.com/report.pdf")
+        _saved_download(agent, "report.pdf")
 
         mock_hand = MagicMock()
         mock_hand.get_url.return_value = "https://example.com"
@@ -2583,13 +2593,13 @@ class TestAutoCompletion:
 
     def test_step_auto_completes_when_download_target_met(self, tmp_path):
         """_step auto-completes when numeric download target is met."""
-        config = AgentConfig(memory_db=tmp_path / "test.db")
+        config = AgentConfig(memory_db=tmp_path / "test.db", download_dir=tmp_path)
         agent = Agent(agent_config=config)
         agent._current_goal = "download 2 files"
 
         # Simulate 2 downloads already completed
-        agent.session_memory.add_download("file1.pdf", "https://example.com/1.pdf")
-        agent.session_memory.add_download("file2.pdf", "https://example.com/2.pdf")
+        _saved_download(agent, "file1.pdf")
+        _saved_download(agent, "file2.pdf")
 
         mock_hand = MagicMock()
         mock_hand.get_url.return_value = "https://example.com"
@@ -2624,11 +2634,11 @@ class TestAutoCompletion:
 
     def test_step_does_not_auto_complete_range_after_one_file(self, tmp_path):
         """A leading range number is not the download quota."""
-        config = AgentConfig(memory_db=tmp_path / "test.db")
+        config = AgentConfig(memory_db=tmp_path / "test.db", download_dir=tmp_path)
         agent = Agent(agent_config=config)
         goal = "Download chapters 1-10 of the manual"
         agent._current_goal = goal
-        agent.session_memory.add_download("chapter1.pdf", "https://example.com/1.pdf")
+        _saved_download(agent, "chapter1.pdf")
 
         mock_hand = MagicMock()
         mock_hand.get_url.return_value = "https://example.com"

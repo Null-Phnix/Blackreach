@@ -25,7 +25,7 @@ from blackreach.adaptive_browser import BrowserMode, BrowserRouter, _require_web
 from blackreach.agent_actions import AgentActionsMixin
 from blackreach.agent_format import AgentFormatMixin
 from blackreach.browser import Hand
-from blackreach.content_verify import get_verifier
+from blackreach.content_verify import get_verifier, matches_download
 from blackreach.detection import SiteDetector
 from blackreach.dom_walker import format_elements, format_text_summary, walk_dom
 from blackreach.domain_skills import get_skill_manager
@@ -481,18 +481,36 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         self.session_memory.add_visit(url)
         self.persistent_memory.add_visit(url, title=title, goal="", success=success)
 
-    def _record_download(self, filename: str, url: str = "") -> None:
-        """Record a download to both memory systems and source manager."""
+    def _record_download(
+        self, filename: str, url: str = "", *, file_hash: str = "", file_size: int = 0
+    ) -> None:
+        """Credit the run only after the single durable history write succeeds."""
         domain = urlparse(url).netloc if url else ""
-        self.session_memory.add_download(filename, url)
         self.persistent_memory.add_download(
-            filename=filename,
-            url=url,
-            source_site=domain
+            filename=filename, url=url, source_site=domain, file_hash=file_hash, file_size=file_size,
         )
+        self.session_memory.add_download(filename, url, file_hash=file_hash)
         if domain:
             self.source_manager.record_success(domain)
             self.error_recovery.record_success()
+
+    def _reconcile_downloads(self) -> None:
+        """Count distinct verified bytes. Never remove a changed file from disk."""
+        memory = self.session_memory
+        verified = {}
+        seen = set()
+        for name in memory.downloaded_files:
+            digest = memory.download_hashes.get(name)
+            if digest and digest not in seen and matches_download(self.config.download_dir, name, digest):
+                verified[name] = digest
+                seen.add(digest)
+        removed = len(memory.downloaded_files) - len(verified)
+        if removed:
+            message = f"Excluded {removed} missing, changed, duplicate or unverified download(s)."
+            memory.add_failure(message)
+            self._emit("on_status", message)
+        memory.downloaded_files = list(verified)
+        memory.download_hashes = verified
 
     def _record_failure(self, url: str, action: str, error: str) -> None:
         """Record a failure to both memory systems and source manager."""
@@ -761,6 +779,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         self._current_goal = state["goal"]
         self._current_step = state["current_step"]
         self.session_memory = state["session_memory"]
+        self._reconcile_downloads()
         self._recent_urls = self.session_memory.visited_urls[-MAX_RECENT_URLS:]
         saved_url = state["current_url"]
         if isinstance(saved_url, str) and saved_url.startswith(("http://", "https://")):
@@ -1080,6 +1099,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             "resumable": resumable,
             "result": result_text,
             "downloads": self.session_memory.downloaded_files,
+            "download_hashes": self.session_memory.download_hashes,
             "pages_visited": len(self.session_memory.visited_urls),
             "steps_taken": self._current_step,
             "actions_taken": self.session_memory.action_count,
@@ -1829,8 +1849,10 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
 
         self._record_visit(url, title=title)
 
-        # Handle done action - but validate it first
+        # A document can change or disappear while the model is deciding.
+        # Hash only at a potential completion, not after every browser action.
         if action == "done":
+            self._reconcile_downloads()
             reason = args.get("reason", thought or "Goal complete")
             download_count = len(self.session_memory.downloaded_files)
 
@@ -1856,13 +1878,16 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
         # Auto-completion check for download goals
         download_count = len(self.session_memory.downloaded_files)
         goal_lower = goal.lower()
-        if download_count > 0 and any(word in goal_lower for word in ['download', 'wallpaper', 'image', 'file', 'picture', 'photo']):
-            # Only an explicit count is a quota. The first integer in the goal
-            # is often a chapter, volume, or year.
+        if download_count and any(word in goal_lower for word in (
+            "download", "wallpaper", "image", "file", "picture", "photo"
+        )):
             target = download_quota(goal)
             if target is not None and download_count >= target:
-                log(f" [AUTO-COMPLETE: Downloaded {download_count}/{target}]")
-                return {"done": True, "reason": f"Downloaded {download_count} files"}
+                self._reconcile_downloads()
+                download_count = len(self.session_memory.downloaded_files)
+                if download_count and download_count >= target:
+                    log(f" [AUTO-COMPLETE: Downloaded {download_count}/{target}]")
+                    return {"done": True, "reason": f"Downloaded {download_count} files"}
 
         # Execute the action
         if not action:

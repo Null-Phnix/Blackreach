@@ -1,8 +1,8 @@
 """Offline action-boundary demo. No browser, network, model, or real user state.
 
 Run from the source checkout: python examples/download_verification_demo.py
-The transport is a fixture; verification and download bookkeeping use the actual
-AgentActionsMixin. This is not an autonomous browsing benchmark.
+The browser and provider are simulated. The real action handler records verified
+files in a temporary SQLite database. This does not measure autonomous browsing.
 """
 
 import hashlib
@@ -13,12 +13,11 @@ import tempfile
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from blackreach.agent_actions import AgentActionsMixin
-from blackreach.content_verify import ContentVerifier
+from blackreach.agent import Agent, AgentConfig
 
 
 def fixture_pdf():
@@ -59,37 +58,27 @@ def run_case(directory, name, data, expected="pdf"):
         hash=hashlib.sha256(data or b"").hexdigest(),
         url="https://example.org/download",
     )
-    memory = Mock()
-    memory.has_downloaded.return_value = False
-    agent = SimpleNamespace(
-        hand=SimpleNamespace(
-            download_link=lambda url: result, get_url=lambda: "https://example.org/article"
-        ),
-        persistent_memory=memory,
-        session_memory=Mock(),
-        _failed_download_urls=set(),
-        content_verifier=ContentVerifier(),
-        _record_download=Mock(),
-        _record_failure=Mock(),
-        _get_domain=lambda: "example.org",
-        nav_context=Mock(),
-        _selector_click_counts={},
-        _clicked_selectors=set(),
+    config = AgentConfig(
+        use_adaptive=False, memory_db=directory / f"{name}.db", download_dir=directory,
     )
-    try:
-        outcome = AgentActionsMixin._execute_action(
-            agent, "download", {"url": result["url"], "expected_type": expected}
+    with patch("blackreach.agent.LLM"):
+        agent = Agent(agent_config=config)
+    agent.hand = SimpleNamespace(
+        is_awake=True, download_link=lambda url: result, get_url=lambda: "https://example.org/article"
+    )
+    with agent.persistent_memory as memory:
+        outcome = agent._execute_action("download", {"url": result["url"], "expected_type": expected})
+        rows = memory.get_downloads()
+        assert len(rows) == len(agent.session_memory.downloaded_files)
+        if rows:
+            assert rows[0]["file_hash"] == agent.session_memory.download_hashes[name] == result["hash"]
+        return dict(
+            case=name,
+            expected=expected,
+            status=outcome.get("reason", "accepted"),
+            recorded=len(rows),
+            retained=path.exists(),
         )
-        status = outcome.get("reason", "accepted")
-    except Exception as exc:
-        status = type(exc).__name__ + ": " + str(exc)
-    return dict(
-        case=name,
-        expected=expected,
-        status=status,
-        recorded=agent._record_download.call_count,
-        retained=path.exists(),
-    )
 
 
 def main():

@@ -1,4 +1,5 @@
 """Offline regressions for browser origins, run outcomes, and checkpoints."""
+import hashlib
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -206,7 +207,10 @@ def test_resume_without_any_http_url_keeps_checkpoint(agent, monkeypatch):
 
 
 def test_resume_clears_pause_and_retains_progress_on_navigation_failure(agent, monkeypatch):
-    memory = SessionMemory(downloaded_files=["saved.pdf"], visited_urls=["https://example.org/source"])
+    agent.config.download_dir.mkdir()
+    (agent.config.download_dir / "saved.pdf").write_bytes(b"saved")
+    memory = SessionMemory(visited_urls=["https://example.org/source"])
+    memory.add_download("saved.pdf", file_hash=hashlib.sha256(b"saved").hexdigest())
     agent.persistent_memory.load_session_state.return_value = {
         "session_id": 7, "goal": "read source", "current_step": 2,
         "session_memory": memory, "start_url": "https://example.org/",
