@@ -54,6 +54,7 @@ from blackreach.nav_context import NavigationContext, PageValue
 from blackreach.observer import Eyes
 from blackreach.rate_limiter import get_rate_limiter
 from blackreach.resilience import RetryConfig
+from blackreach.runtime_info import runtime_info
 from blackreach.search_intel import (
     DEFAULT_SEARCH_ENGINE,
     SearchEngine,
@@ -67,6 +68,7 @@ from blackreach.stuck_detector import RecoveryStrategy, StuckDetector, compute_c
 from blackreach.timeout_manager import get_timeout_manager
 
 logger = logging.getLogger(__name__)
+_RUNTIME = runtime_info()
 
 
 # ============================================================================
@@ -1019,6 +1021,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             "result": result_text,
             "downloads": self.session_memory.downloaded_files,
             "download_hashes": self.session_memory.download_hashes,
+            "runtime": _RUNTIME.copy(),
             "pages_visited": len(self.session_memory.visited_urls),
             "steps_taken": self._current_step,
             "actions_taken": self.session_memory.action_count,

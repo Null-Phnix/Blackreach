@@ -40,6 +40,7 @@ from blackreach.api import (
     safe_browse_error,
     search,
 )
+from blackreach.runtime_info import runtime_info
 
 # ─── Config ─────────────────────────────────────────────────────────────────
 
@@ -155,10 +156,11 @@ def ensure_network_bind_requires_api_key(host: str) -> None:
 
 
 def create_app() -> FastAPI:
+    runtime = runtime_info()
     app = FastAPI(
         title="Blackreach API",
         description="Autonomous browser agent via HTTP",
-        version="5.0.0-beta.2",
+        version=__version__,
         lifespan=lifespan,
     )
 
@@ -191,7 +193,7 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict:
-        return {"status": "ok", "version": __version__}
+        return {"status": "ok", "version": __version__, "runtime": runtime}
 
     @app.post("/v1/browse", response_model=ApiResponse)
     async def browse_endpoint(req: BrowseRequest) -> ApiResponse:

@@ -100,3 +100,35 @@ vague quantity, the engine requires at least one file and waits for an explicit
 completion decision. It cannot prove all parts of a range were covered. Counts
 apply to distinct file contents. They do not establish which titles were
 requested. These English rules describe progress and grant no permissions.
+
+## Compare a terminal with a worker
+
+Run `blackreach doctor --offline --json` from the directory where you normally
+start Blackreach. It reports the imported package path and, for a Git checkout,
+its current revision. These local details stay out of public health responses.
+
+The CLI, both HTTP health endpoints and agent outcomes share a `runtime` object.
+The browse API and job results carry this object in `metadata.runtime`. It records
+the package version, a SHA-256 digest of application source files and prompts,
+the selected browser backend, and whether the required client can be imported.
+The process snapshots these values on first use. This lets a running worker
+keep reporting its startup identity after the checkout changes. Restarting a
+worker is a separate operational action.
+
+To compare against a saved HTTP health response or suite doctor JSON, run
+
+```sh
+blackreach doctor --offline --compare-health health.json
+blackreach doctor --offline --json --compare-health - < health.json
+```
+
+With the comparison option, exit 0 means matching source and backend, 1 means
+a known difference, and 2 means there is insufficient evidence. An older
+worker lacking a digest cannot prove a match. Without that option the command
+keeps its usual behavior. The comparison never contacts the service itself.
+
+The digest covers Python modules in `blackreach`, `blackreach/extras` and
+`mcp_server`, plus text files in `prompts`. It excludes Git metadata, user
+configuration, dependencies, saved sessions and downloads. Builds can share the
+same files despite different Git ancestry. A match does not check that a browser
+can launch, a model is reachable or a job ran successfully.

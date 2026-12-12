@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
+from blackreach.runtime_info import runtime_info
+
 # Huginn/BlackCrawl is the shared scrape+search backend (localhost:7432).
 HUGINN_URL = os.environ.get("HUGINN_URL", "http://127.0.0.1:7432")
 logger = logging.getLogger(__name__)
@@ -254,7 +256,10 @@ class BlackreachAPI:
                 session_id=result.get("session_id"),
                 result=result.get("result") or "",
                 errors=errors,
-                metadata={**outcome, "download_hashes": result.get("download_hashes", {})},
+                metadata={
+                    **outcome, "download_hashes": result.get("download_hashes", {}),
+                    "runtime": result.get("runtime") or runtime_info(),
+                },
                 **outcome,
             )
         except Exception as e:
@@ -263,7 +268,7 @@ class BlackreachAPI:
                 stop_reason="startup_error" if agent is None else "permanent_error",
                 failures=1,
             )
-            failure.metadata = failure.outcome()
+            failure.metadata = {**failure.outcome(), "runtime": runtime_info()}
             return failure
         finally:
             if agent is not None and on_progress:

@@ -289,10 +289,10 @@ def run(goal: str, provider: str, model: str, headless: bool, browser: str, step
     global _active_agent
     import json
 
-    from blackreach.agent import Agent, AgentConfig
-
     result = None
     try:
+        from blackreach.agent import Agent, AgentConfig
+
         config = config_manager.load()
         provider = provider or config.default_provider
         if provider not in AVAILABLE_MODELS:
@@ -338,6 +338,9 @@ def run(goal: str, provider: str, model: str, headless: bool, browser: str, step
     finally:
         _active_agent = None
     if json_output:
+        if result.get("stop_reason") == "startup_error" and "runtime" not in result:
+            from blackreach.runtime_info import runtime_info
+            result["runtime"] = runtime_info()
         click.echo(json.dumps(result, ensure_ascii=False, default=str))
     else:
         _show_results(result)
@@ -1139,12 +1142,29 @@ def sources(content_type: str):
 @click.option('--browser', type=click.Choice(['chromium', 'firefox', 'webkit']), default='chromium')
 @click.option('--offline', is_flag=True, help='Check installed files only; do not contact model services')
 @click.option('--json', 'json_output', is_flag=True, help='Print diagnostic data without terminal formatting')
-def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool = False):
+@click.option('--compare-health', type=click.File('rb'), metavar='FILE',
+              help='Compare code and backend with saved health JSON. Use - for stdin.')
+def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool = False, compare_health=None):
     """Check this Python environment. A present executable is not a launch test."""
     import importlib.util
     import json
     import platform
 
+    from blackreach.runtime_info import PACKAGE_PATH, checkout_revision, runtime_info
+    from blackreach.runtime_info import compare_health as compare_runtime
+
+    runtime = runtime_info()
+    revision = checkout_revision()
+    comparison = None
+    exit_code = 0
+    if compare_health is not None:
+        try:
+            raw = compare_health.read(1_048_577)
+            health = json.loads(raw) if len(raw) <= 1_048_576 else None
+        except (ValueError, OSError, RecursionError):
+            health = None
+        comparison = compare_runtime(runtime, health)
+        exit_code = {'match': 0, 'mismatch': 1, 'unknown': 2}[comparison['status']]
     checks = []
     py_version = platform.python_version()
     checks.append(('Python >= 3.10', tuple(map(int, py_version.split('.')[:2])) >= (3, 10), py_version))
@@ -1153,6 +1173,8 @@ def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool =
     browser_ok = check_playwright_browsers(browser) if pw_installed else False
     checks.append((f'{browser} executable', browser_ok,
                    'present and executable; launch not tested' if browser_ok else 'required SDK revision is missing or not executable'))
+    backend = runtime['backend'] or 'unavailable'
+    checks.append(('Browser client', runtime['client_importable'], backend))
     config_ok = CONFIG_FILE.exists()
     checks.append(('Config file', config_ok, str(CONFIG_FILE) if config_ok else 'not created; defaults available'))
     provider = config_manager.load().default_provider
@@ -1161,21 +1183,35 @@ def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool =
         ollama_ok = check_ollama_running()
         checks.append(('Ollama running', ollama_ok, 'running' if ollama_ok else 'not reachable'))
     recommendations = []
-    if not browser_ok:
+    if backend == 'starsearch' and not runtime['client_importable']:
+        recommendations.append('Install the StarSearch client in this Python environment.')
+    if not browser_ok and backend != 'starsearch':
         recommendations.append(f'{sys.executable} -m playwright install {browser}')
     if ollama_ok is False:
         recommendations.append('Start the configured Ollama service, or choose a cloud provider with blackreach config.')
     if not config_ok:
         recommendations.append('blackreach setup')
     payload = {'python': sys.executable, 'provider': provider, 'browser': browser,
+               'runtime': runtime, 'package_path': str(PACKAGE_PATH), 'checkout_revision': revision,
                'offline': offline, 'provider_access_tested': False, 'browser_launch_tested': False,
                'checks': [{'name': name, 'ok': ok, 'detail': str(detail)} for name, ok, detail in checks],
                'recommendations': recommendations}
+    if comparison:
+        payload['comparison'] = comparison
     if json_output:
         click.echo(json.dumps(payload))
+        if exit_code:
+            raise click.exceptions.Exit(exit_code)
         return
     console.print(BANNER)
     console.print('[bold]System Check[/bold]')
+    console.print(Text(f'Package  {PACKAGE_PATH}'))
+    console.print(Text(f'Checkout  {revision or "unavailable"}'))
+    console.print(Text(f'Source SHA-256  {runtime["source_sha256"] or "unavailable"}'))
+    if comparison:
+        for key, label in [('source_match', 'Source'), ('backend_match', 'Browser backend')]:
+            verdict = {True: 'matches', False: 'differs', None: 'unknown'}[comparison[key]]
+            console.print(Text(f'{label} compared with service  {verdict}'))
     table = Table(title='System Status')
     table.add_column('Check', style='cyan')
     table.add_column('Status')
@@ -1186,6 +1222,8 @@ def doctor(browser: str = 'chromium', offline: bool = False, json_output: bool =
     for instruction in recommendations:
         console.print(Text('→ ' + instruction, style='yellow'))
     console.print(Text('Provider account access and browser launch are not tested by doctor.', style='dim'))
+    if exit_code:
+        raise click.exceptions.Exit(exit_code)
 
 
 @cli.command()

@@ -33,6 +33,7 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory
 
 from blackreach.api import ApiConfig, BlackreachAPI, safe_browse_error
+from blackreach.runtime_info import runtime_info
 from blackreach.server import (
     _bearer_matches,
     _is_loopback_host_header,
@@ -40,6 +41,7 @@ from blackreach.server import (
 )
 
 app = Flask(__name__)
+_RUNTIME = runtime_info()
 logger = logging.getLogger(__name__)
 
 
@@ -403,6 +405,7 @@ def health():
     return jsonify({
         "status": "ok",
         "service": "blackreach",
+        "runtime": _RUNTIME,
         "running": running,
         "pending": pending,
         "retained_jobs": retained,
