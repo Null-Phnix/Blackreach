@@ -15,6 +15,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, Optional
 
+from blackreach.ssrf import private_network_http_url
+
 
 class TabStatus(Enum):
     """Status of a browser tab."""
@@ -300,6 +302,13 @@ class SyncTabManager:
 
         try:
             page.goto(url)
+            final = getattr(page, "url", None)
+            if isinstance(final, str) and private_network_http_url(final):
+                try:
+                    page.goto("about:blank", wait_until="commit")
+                except Exception:
+                    pass
+                raise ValueError("SSRF blocked: page is on a private network")
             with self._lock:
                 if tab_id in self.tabs:
                     tab.current_url = url

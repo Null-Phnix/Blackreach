@@ -11,8 +11,32 @@ from blackreach.ssrf import (
     _GuardedRedirectHandler,
     _is_ssrf_safe,
     assert_download_url_safe,
+    literal_private_http_url,
+    private_network_http_url,
     urlopen_guarded,
 )
+
+
+def test_literal_private_http_url_needs_no_dns():
+    """Metadata and loopback spellings are private before any lookup."""
+    assert literal_private_http_url("http://169.254.169.254/latest/meta-data/")
+    assert literal_private_http_url("http://127.0.0.1:9222/json/version")
+    assert literal_private_http_url("http://2130706433/")
+    assert literal_private_http_url("http://metadata.google.internal/computeMetadata/v1/")
+    assert literal_private_http_url("http://foo.localhost/")
+    assert not literal_private_http_url("https://example.com/article")
+    assert not literal_private_http_url("http://8.8.8.8/")
+    assert not literal_private_http_url("about:blank")
+
+
+def test_private_network_http_url_blocks_unresolved_names(monkeypatch):
+    """A name the guard cannot resolve is not treated as a public document."""
+    def fail_lookup(host, *args, **kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fail_lookup)
+    assert private_network_http_url("https://example.com/redirect")
+    assert not private_network_http_url("about:blank")
 
 
 class _SecretHandler(BaseHTTPRequestHandler):

@@ -3054,6 +3054,27 @@ class TestQuickContentReadyCheck:
 class TestGotoAdaptiveTimeouts:
     """Tests for goto() method with adaptive timeouts."""
 
+    def test_goto_drops_a_redirect_onto_a_private_network(self):
+        """A public URL that lands on a metadata address is not read back.
+
+        page.goto follows the redirect before it returns. The title and the
+        body must not be copied out, and the tab must leave that document.
+        """
+        from blackreach.exceptions import NavigationError
+
+        hand = Hand()
+        hand._page = MagicMock()
+        hand._popups = MagicMock()
+        hand._page.goto.return_value = MagicMock(status=200)
+        hand._page.url = "http://169.254.169.254/latest/meta-data/"
+        hand._page.title.return_value = "SECRET-TITLE"
+
+        with pytest.raises(NavigationError, match="SSRF blocked"):
+            hand.goto("https://example.com/article")
+
+        hand._page.title.assert_not_called()
+        hand._page.goto.assert_any_call("about:blank", wait_until="commit", timeout=3000)
+
     def test_goto_returns_site_type_in_response(self):
         """goto includes site_type in response dict."""
         hand = Hand()
