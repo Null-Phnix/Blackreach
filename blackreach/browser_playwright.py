@@ -41,6 +41,7 @@ from blackreach.exceptions import (
     DownloadError,
     ElementNotFoundError,
     InvalidActionArgsError,
+    NavigationError,
     UnknownActionError,
 )
 from blackreach.resilience import (
@@ -50,7 +51,12 @@ from blackreach.resilience import (
     WaitConditions,
     retry_with_backoff,
 )
-from blackreach.ssrf import _is_ssrf_safe, assert_download_url_safe, urlopen_guarded
+from blackreach.ssrf import (
+    _is_ssrf_safe,
+    assert_download_url_safe,
+    private_network_http_url,
+    urlopen_guarded,
+)
 from blackreach.stealth import Stealth, StealthConfig
 
 logger = logging.getLogger(__name__)
@@ -890,6 +896,10 @@ class Hand:
 
         # Navigate and wait for initial DOM
         response = self.page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
+        # Chromium has already followed redirects. A public link that lands on
+        # a metadata address or loopback must be dropped before the title or
+        # the body is read back.
+        self._refuse_private_landing()
 
         # Track HTTP status for error detection
         http_status = response.status if response else None
@@ -920,6 +930,7 @@ class Hand:
                 self._human_delay(0.3, 0.6)
                 if handle_popups:
                     self._popups.handle_all()
+                self._refuse_private_landing()
                 return {
                     "action": "goto",
                     "url": url,
@@ -957,6 +968,8 @@ class Hand:
             self._popups.handle_all()
             self._human_delay(0.1, 0.2)
 
+        # A script can change the host after the first paint.
+        self._refuse_private_landing()
         return {
             "action": "goto",
             "url": url,
@@ -965,6 +978,34 @@ class Hand:
             "http_status": http_status,
             "site_type": site_chars.site_type.value
         }
+
+    def _refuse_private_landing(self) -> None:
+        """Drop a document that resolved onto a private network and do not retry it."""
+        final = getattr(self.page, "url", None)
+        if not isinstance(final, str) or not private_network_http_url(final):
+            return
+        self._drop_loaded_private_document()
+        error = NavigationError(final, reason="SSRF blocked: page is on a private network")
+        error.no_retry = True
+        raise error
+
+    def _drop_loaded_private_document(self) -> None:
+        """Leave a private document without reading it.
+
+        Back returns to the page that linked here when there is one. Otherwise
+        the tab is pointed at about:blank so a later read cannot see the body.
+        """
+        try:
+            self.page.go_back(wait_until="commit", timeout=3000)
+        except Exception:
+            pass
+        final = getattr(self.page, "url", None)
+        if isinstance(final, str) and not private_network_http_url(final):
+            return
+        try:
+            self.page.goto("about:blank", wait_until="commit", timeout=3000)
+        except Exception:
+            logger.debug("Could not leave the blocked document", exc_info=True)
 
     def _quick_content_ready_check(self, min_links: int = MIN_LINKS_FOR_READY, min_text: int = MIN_TEXT_LENGTH_FOR_READY) -> bool:
         """

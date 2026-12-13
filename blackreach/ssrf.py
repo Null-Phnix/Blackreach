@@ -220,6 +220,62 @@ def urlopen_guarded(request: urllib.request.Request, timeout: float):
     return opener.open(request, timeout=timeout)
 
 
+_LOCAL_NAMES = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+# Hosts that are private even when they are not spelled as an IP. The browser
+# will connect; a later read of the document must not treat them as public.
+_METADATA_HOSTS = {"metadata.google.internal", "metadata.goog"}
+
+
+def _http_hostname(url: str) -> str | None:
+    """Hostname of an http(s) URL, or None when ``url`` is not one."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except ValueError:
+        return None
+    if (parsed.scheme or "").lower() not in ("http", "https"):
+        return None
+    host = parsed.hostname
+    if not host:
+        return ""
+    return host.lower().rstrip(".")
+
+
+def literal_private_http_url(url: str) -> bool:
+    """True when an http(s) URL's host is a private literal or a local name.
+
+    This does not resolve DNS. Use it before reading a document the browser
+    has already loaded: a lookup of an ordinary public name is not required
+    to recognize ``169.254.169.254`` or ``localhost``.
+    """
+    host = _http_hostname(url)
+    if host is None:
+        return False
+    if not host:
+        return True
+    if host in _LOCAL_NAMES or host in _METADATA_HOSTS or host.endswith(".localhost"):
+        return True
+    literal = _literal_address(host)
+    return literal is not None and _ip_is_blocked(literal)
+
+
+def private_network_http_url(url: str) -> bool:
+    """True when an http(s) document must not be read back.
+
+    Non-http URLs are ignored. A name the guard cannot resolve is blocked:
+    the browser has already followed it, and a failed second lookup is not
+    evidence that the landing page is public.
+    """
+    if _http_hostname(url) is None:
+        return False
+    try:
+        _is_ssrf_safe(url)
+    except ValueError:
+        return True
+    return False
+
+
 def assert_download_url_safe(url: str) -> None:
     """Reject a browser download whose target is not a public http(s) resource.
 

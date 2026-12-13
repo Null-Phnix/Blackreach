@@ -59,6 +59,7 @@ from blackreach.search_intel import (
 )
 from blackreach.site_handlers import get_site_hints
 from blackreach.source_manager import get_source_manager
+from blackreach.ssrf import literal_private_http_url
 from blackreach.stealth import StealthConfig
 from blackreach.stuck_detector import RecoveryStrategy, StuckDetector, compute_content_hash
 from blackreach.timeout_manager import get_timeout_manager
@@ -570,6 +571,36 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 logger.debug("Best-effort post-restart navigation failed: %s", redact_log_text(str(e)))
 
         return success
+
+    def _drop_private_document(self) -> None:
+        """Leave a private-network document without reading its body."""
+        try:
+            self.hand.back()
+        except Exception:
+            pass
+        try:
+            current = self.hand.get_url()
+        except Exception:
+            current = ""
+        if (
+            isinstance(current, str)
+            and current.startswith(("http://", "https://"))
+            and not literal_private_http_url(current)
+        ):
+            return
+        page = getattr(self.hand, "page", None)
+        goto = getattr(page, "goto", None)
+        if not callable(goto):
+            return
+        try:
+            goto("about:blank", wait_until="commit")
+        except TypeError:
+            try:
+                goto("about:blank")
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     def check_browser_health(self) -> bool:
         """
@@ -1203,6 +1234,30 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         if isinstance(current_url, str) and current_url.startswith(("about:blank", "data:")):
             return {"done": False, "fatal": True, "recoverable": False,
                     "error": "Browser has no navigated source page; cannot verify completion"}
+        # A click can land on a link-local or loopback address without going
+        # through goto. Do not read that document or screenshot it.
+        if literal_private_http_url(current_url):
+            self._drop_private_document()
+            try:
+                landed = self.hand.get_url()
+            except (BrowserError, OSError, TypeError):
+                landed = ""
+            if (
+                isinstance(landed, str)
+                and landed.startswith(("http://", "https://"))
+                and not literal_private_http_url(landed)
+            ):
+                return {
+                    "done": False,
+                    "error": "Blocked a private-network page",
+                    "recoverable": True,
+                }
+            return {
+                "done": False,
+                "fatal": True,
+                "recoverable": False,
+                "error": "Blocked a private-network page",
+            }
         self._track_url(current_url)
 
         if hasattr(self, '_logger'):
@@ -1906,6 +1961,17 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
         self.session_memory.action_count += 1
         try:
             result = self._execute_action(action, args)
+            landed = ""
+            try:
+                landed = self.hand.get_url()
+            except (BrowserError, OSError, TypeError):
+                landed = ""
+            if literal_private_http_url(landed):
+                self._drop_private_document()
+                raise NavigationError(
+                    landed if isinstance(landed, str) else "",
+                    reason="SSRF blocked: page is on a private network",
+                )
             self._last_action = action
 
             self.action_tracker.record(

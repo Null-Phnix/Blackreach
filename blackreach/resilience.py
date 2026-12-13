@@ -56,6 +56,9 @@ def retry_with_backoff(config: RetryConfig = None):
                 try:
                     return func(*args, **kwargs)
                 except Exception as e:
+                    # A private-network landing must not be fetched again.
+                    if getattr(e, "no_retry", False):
+                        raise
                     last_exception = e
 
                     if attempt < config.max_attempts - 1:

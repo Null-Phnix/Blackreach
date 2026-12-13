@@ -1345,6 +1345,32 @@ class TestRunLoopErrorHandling:
 class TestStepMethod:
     """Tests for _step() method - the core of the ReAct loop."""
 
+    def test_step_does_not_read_a_private_network_page(self, tmp_path):
+        """A click that lands on a metadata address must not be observed.
+
+        The HTML is what carries the credentials. Screenshot and the model
+        prompt both start from that read, so the step stops before either.
+        """
+        config = AgentConfig(memory_db=tmp_path / "test.db")
+        agent = Agent(agent_config=config)
+        agent._current_goal = "Summarize the page"
+        shots = []
+        agent.callbacks.on_step = lambda *args: shots.append(args)
+
+        mock_hand = MagicMock()
+        mock_hand.is_healthy.return_value = True
+        mock_hand.get_url.return_value = "http://169.254.169.254/latest/meta-data/"
+        mock_hand.get_html.return_value = "SECRET-CLOUD-CREDENTIAL"
+        agent.hand = mock_hand
+
+        result = agent._step("Summarize the page", 1, quiet=True)
+
+        assert result.get("fatal") is True
+        assert "private-network" in result.get("error", "")
+        mock_hand.get_html.assert_not_called()
+        assert shots == []
+        mock_hand.page.goto.assert_any_call("about:blank", wait_until="commit")
+
     def test_step_checks_browser_health(self, tmp_path):
         """_step checks browser health at start."""
         config = AgentConfig(memory_db=tmp_path / "test.db")

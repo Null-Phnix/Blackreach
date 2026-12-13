@@ -26,7 +26,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 from urllib.parse import unquote, urljoin, urlparse
 
-from blackreach.ssrf import _is_ssrf_safe, urlopen_guarded
+from blackreach.exceptions import NavigationError
+from blackreach.ssrf import _is_ssrf_safe, private_network_http_url, urlopen_guarded
 
 try:
     from starsearch import StarSearch
@@ -427,6 +428,18 @@ class Hand:
         _require_web_url(url)
         self._ensure_session()
         self._session.navigate(url, timeout=GOTO_TIMEOUT_MS // 1000)
+        try:
+            final = self._session.evaluate("window.location.href") or ""
+        except Exception:
+            final = ""
+        if isinstance(final, str) and private_network_http_url(final):
+            try:
+                self._session.navigate("about:blank", timeout=5)
+            except Exception:
+                pass
+            error = NavigationError(final, reason="SSRF blocked: page is on a private network")
+            error.no_retry = True
+            raise error
         if wait_for_content:
             self._wait_for_dynamic_content()
         if handle_popups:
