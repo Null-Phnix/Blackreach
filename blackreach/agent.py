@@ -101,6 +101,18 @@ RE_DOWNLOAD_COUNT = re.compile(
     re.IGNORECASE,
 )
 RE_QUOTED_TEXT = re.compile(r"['\"]([^'\"]+)['\"]")
+# Some models name the action as the key: {"navigate": "https://..."} or
+# {"done": "the answer"}. The string is the field that action reads. Storing
+# it as "value" drops it, and {"done": false} is "not finished", not success.
+# "type" is not here: {"type": "navigate", "url": "..."} is Format 4, where
+# the value is the action name.
+_ACTION_STRING_FIELD = {
+    "done": "result",
+    "navigate": "url",
+    "download": "url",
+    "click": "text",
+    "scroll": "direction",
+}
 RE_ARXIV_ID = re.compile(r'arxiv\.org/(?:abs|pdf)/(\d+\.\d+)')
 RE_CLICK_PATTERN = re.compile(
     r"click(?:\s+(?:the|on|a))?\s+['\"]?(\w+(?:\s+\w+){0,3})['\"]?\s*(?:button|link|tab)?",
@@ -1720,14 +1732,27 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             action = data.get("type")
             args = {k: v for k, v in data.items() if k not in ("type", "thought", "action", "element")}
 
-        # Format 5: Just look for common action words in the data
+        # Format 5: {"navigate": "https://..."} or {"done": "the answer"}.
+        # The key is the action. A string is the url, result, or text that
+        # action reads. {"done": false} means the model is not finished.
         if not action:
-            for key in data:
-                if key in ("navigate", "click", "type", "download", "scroll", "done"):
-                    action = key
-                    val = data[key]
-                    args = val if isinstance(val, dict) else {"value": val}
-                    break
+            for key, val in data.items():
+                if key not in _ACTION_STRING_FIELD:
+                    continue
+                if key == "done" and not isinstance(val, (str, dict)):
+                    continue
+                if isinstance(val, str) and not val.strip():
+                    continue
+                action = key
+                if isinstance(val, dict):
+                    args = val
+                elif isinstance(val, str):
+                    args = {_ACTION_STRING_FIELD[key]: val}
+                    if key == "done":
+                        args["reason"] = val
+                else:
+                    args = {"value": val}
+                break
 
         # Click/type examples are flat, while navigate/download/done nest fields
         # under args. Models mix the two. Leaving url or result only at the top
