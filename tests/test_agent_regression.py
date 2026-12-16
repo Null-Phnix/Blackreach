@@ -154,6 +154,46 @@ class TestFlatActionFields:
         agent.stuck_detector.check.return_value = MagicMock(is_stuck=False)
         return agent
 
+    def test_done_false_does_not_finish_the_run(self, agent):
+        """{"done": false} means the model is not finished.
+
+        The key alone used to count as the done action, so the run succeeded
+        with an empty answer while the model was still working.
+        """
+        agent.llm.generate = MagicMock(
+            return_value='{"thought":"still reading the methods","done":false}'
+        )
+
+        result = agent._step("summarize the paper", step_num=1, quiet=True)
+
+        assert result.get("done") is not True
+        assert result.get("result") in (None, "")
+
+    def test_done_string_keeps_the_answer(self, agent):
+        """{"done": "the answer"} is the whole result, not an unused value."""
+        agent.llm.generate = MagicMock(
+            return_value='{"thought":"I read the page","done":"Attention is all you need."}'
+        )
+
+        result = agent._step("summarize the paper", step_num=1, quiet=True)
+
+        assert result["done"] is True
+        assert result["result"] == "Attention is all you need."
+
+    def test_navigate_string_uses_the_url(self, agent):
+        """{"navigate": "https://..."} must open that URL."""
+        agent.llm.generate = MagicMock(
+            return_value='{"thought":"open the pdf","navigate":"https://example.com/paper.pdf"}'
+        )
+        agent._execute_action = MagicMock(return_value={"action": "navigate"})
+
+        result = agent._step("summarize the paper", step_num=1, quiet=True)
+
+        assert result.get("done") is not True
+        called_action, called_args = agent._execute_action.call_args[0]
+        assert called_action == "navigate"
+        assert called_args["url"] == "https://example.com/paper.pdf"
+
     def test_flat_done_keeps_the_answer(self, agent):
         agent.llm.generate = MagicMock(
             return_value=(
