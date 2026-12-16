@@ -48,6 +48,20 @@ _ALIASES = {
     "finish": "done",
     "complete": "done",
 }
+# {"navigate": "https://..."} names the action as the key. The string is the
+# field that action reads. "type" is absent: there the value names the action.
+_SHORTHAND_FIELDS = {
+    "done": "result",
+    "navigate": "url",
+    "download": "url",
+    "click": "text",
+    "scroll": "direction",
+}
+_LEADING_THOUGHTS = re.compile(r"\A\s*<think>.*?</think>", re.DOTALL)
+# Only a quoted key opens a decision. "{x}" in the text before it does not.
+_JSON_START = re.compile(r'\[\s*\{\s*"|\{\s*"')
+# "{x}" and "[1]" are prose. "{action: 3}" is a decision that went wrong.
+_PROSE_BRACKETS = re.compile(r'\{[^{}\[\]:"]*\}|\[[^{}\[\]"]*\]')
 
 
 def normalize_action(action: str) -> str:
@@ -55,20 +69,62 @@ def normalize_action(action: str) -> str:
     return _ALIASES.get(name, name)
 
 
+def _without_nulls(pairs: list) -> dict:
+    """Models write null for a field they do not use.
+
+    A repeated key keeps its last value, so a later null still removes it.
+    """
+    return {key: value for key, value in dict(pairs).items() if value is not None}
+
+
 def _object(response: str) -> dict:
-    """Accept fences and prose around JSON, preserving literal braces inside strings."""
-    text = response.strip()
-    if text.startswith(("{", "[")):
-        start = 0
-    else:
-        match = re.search(r"\{|\[\s*\{", text)
-        if not match:
-            return {}
-        start = match.start()
-    data, _ = json.JSONDecoder().raw_decode(text, start)
+    """Return the first object with a quoted key, or an empty dict when there is none.
+
+    Raises ValueError when that object is malformed, when it sits inside a
+    bracket that never closed, or when the reasoning before it never ended. It
+    does not try a later one, because a cut-off reply could quote an action the
+    model never chose.
+    """
+    text = _LEADING_THOUGHTS.sub("", response)
+    if text.lstrip().startswith("<think>"):
+        raise ValueError("reasoning block never closed")
+    start = _JSON_START.search(text)
+    if not start:
+        return {}
+    if re.search(r"[{\[]", _PROSE_BRACKETS.sub("", text[: start.start()])):
+        raise ValueError("decision sits inside a malformed bracket")
+    data, _ = json.JSONDecoder(object_pairs_hook=_without_nulls).raw_decode(text, start.start())
     if isinstance(data, list):
         data = next((entry for entry in data if isinstance(entry, dict) and entry), {})
-    return data if isinstance(data, dict) else {}
+    return data
+
+
+def _shorthand(data: dict) -> tuple[str, dict] | None:
+    """Read {"done": "the answer"} and {"click": {...}}, where the key is the action.
+
+    None when no key names an action, when two do, or when the string disagrees
+    with the field it stands for.
+    """
+    named = {
+        key: value
+        for key, value in data.items()
+        if key in _ACTIONS
+        and (isinstance(value, dict) or (isinstance(value, str) and value.strip()))
+        # A flag written as text is not an answer, so it cannot finish a run.
+        and not (key == "done" and str(value).strip().lower() in ("true", "false"))
+    }
+    if len(named) != 1:
+        return None
+    [(key, value)] = named.items()
+    if isinstance(value, dict):
+        return key, value
+    field = _SHORTHAND_FIELDS.get(key)
+    args = data.get("args", {})
+    if field is None or not isinstance(args, dict):
+        return None
+    if any(given.get(field, value) != value for given in (args, data)):
+        return None
+    return key, {**args, field: value}
 
 
 def _unpack(data: dict) -> tuple[object, dict, dict]:
@@ -82,16 +138,17 @@ def _unpack(data: dict) -> tuple[object, dict, dict]:
             action = "done"
         elif isinstance(data.get("type"), str):
             action = data["type"]
-        else:
-            for key in data:
-                if key in _ACTIONS and isinstance(data[key], dict):
-                    return key, data[key], data
+        elif shorthand := _shorthand(data):
+            return *shorthand, data
     args = payload.get("args", {})
     return action, args, payload
 
 
 def parse_action(response: str) -> LLMResponse:
-    """Use one precedence rule for nested fields, flat fields and an actions wrapper."""
+    """Use one precedence rule for nested fields, flat fields and an actions wrapper.
+
+    A refused reply has no action, and its thought says what was wrong.
+    """
 
     def invalid(message):
         return LLMResponse(message, None, {}, False, raw_response=response)
@@ -114,7 +171,7 @@ def parse_action(response: str) -> LLMResponse:
         return invalid("Expected an action name and arguments")
     action = normalize_action(action)
     if action not in _ACTIONS:
-        return invalid("Unsupported action")
+        return invalid(f"Unsupported action. Use one of {', '.join(sorted(_ACTIONS))}")
     done = action == "done"
     for obj in (data, envelope, payload):
         if isinstance(obj.get("done"), bool) and obj["done"] != done:
@@ -134,7 +191,7 @@ def parse_action(response: str) -> LLMResponse:
             continue
         value = obj["element"]
         if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value.strip()):
-            value = int(value)
+            value = int(value.strip())
         if type(value) is not int or value < 1:
             return invalid("Expected a positive element ID")
         if args.get("_element_id", value) != value:
@@ -150,8 +207,12 @@ def parse_action(response: str) -> LLMResponse:
             return invalid("Expected text before submitting a field")
         if "selector" in args and not args["selector"].strip():
             return invalid("Expected a non-empty field selector")
-    if action == "scroll" and type(args.get("amount", 500)) is not int:
-        return invalid("Expected a whole number for scroll amount")
+    if action == "scroll":
+        amount = args.get("amount", 500)
+        if isinstance(amount, str) and re.fullmatch(r"[0-9]{1,9}", amount.strip()):
+            amount = args["amount"] = int(amount.strip())
+        if type(amount) is not int:
+            return invalid("Expected a whole number for scroll amount")
     if action == "wait":
         seconds = args.get("seconds", 1)
         if (

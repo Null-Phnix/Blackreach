@@ -1648,8 +1648,10 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
         decision = parse_action(response)
         if not decision.is_valid:
             # Invalid output cannot authorize another navigation or a completed task.
-            self._record_failure(url, "parse", "No valid JSON action in response")
-            return {"done": False, "error": "No valid JSON action in response", "recoverable": True}
+            # The next prompt repeats this reason, so the model can correct itself.
+            error = f"Reply refused: {decision.thought}"
+            self._record_failure(url, "parse", error)
+            return {"done": False, "error": error, "recoverable": True}
         thought, action, args = decision.thought, decision.action, decision.args
 
         # CRITICAL: Detect refusal language in the raw response
