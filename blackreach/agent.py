@@ -17,7 +17,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from blackreach.action_tracker import ActionTracker
@@ -1224,26 +1224,14 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         return self._finish_run(goal, status, stop_reason, error, final_result_text,
                                 resumable=resumable, sources=sources)
 
-    def _refuse_private_page(self, log, read_mark: Any = None) -> Optional[Dict[str, Any]]:
-        """A step result when the browser shows a private page, else None.
-
-        With ``read_mark`` it also refuses a read during which the page left
-        its document, so a page that went private and came back is dropped.
-        """
+    def _refuse_private_page(self, log) -> Optional[Dict[str, Any]]:
+        """A step result when the browser shows a private page, else None."""
         try:
-            self.hand.refuse_private_landing(read_mark=read_mark)
+            self.hand.refuse_private_landing()
         except PrivateNetworkError as exc:
             log(f"  [{exc}]")
             return {"done": False, "error": str(exc), "recoverable": True}
         return None
-
-    def _begin_read(self, log) -> Tuple[Any, Optional[Dict[str, Any]]]:
-        """Check the page before it is read, and mark the document it shows."""
-        try:
-            return self.hand.read_mark(), None
-        except PrivateNetworkError as exc:
-            log(f"  [{exc}]")
-            return None, {"done": False, "error": str(exc), "recoverable": True}
 
     def _step(self, goal: str, step_num: int, quiet: bool = False) -> Dict[str, Any]:
         """Execute one ReAct iteration with a SINGLE LLM call."""
@@ -1270,7 +1258,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         # A click, a script or back can land on a private network without
         # goto. Leave that page before anything on it is read.
-        read_mark, refused = self._begin_read(log)
+        refused = self._refuse_private_page(log)
         if refused:
             return refused
 
@@ -1292,7 +1280,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         url = self.hand.get_url()
         title = self.hand.get_title()
         # The page can move while it is read. Discard what was read if it did.
-        refused = self._refuse_private_page(log, read_mark)
+        refused = self._refuse_private_page(log)
         if refused:
             return refused
 

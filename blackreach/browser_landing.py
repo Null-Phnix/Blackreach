@@ -1,181 +1,165 @@
-"""What a Playwright page reached, for the private-landing check in ssrf.py."""
+"""Which documents a Playwright page showed, for the private-landing check in ssrf.py.
+
+Chromium gives each document a loader id. Its CDP session reports the loader
+id of every main-frame commit and of every document response, with the IP
+that served it. A check first makes one call over the same session, so every
+commit and response from before it has arrived, and the last commit is the
+document the page shows. Measured in real Chromium: a load, a click, back,
+forward, a cached page, a 204, a load that commits and then fails, and a
+script that navigates during a read.
+
+That call is Page.getNavigationHistory, which the browser process answers at
+once. Page.getFrameTree and Runtime.evaluate wait for a pending navigation to
+commit, so a stalled server would hang the check. getNavigationHistory fails
+for a moment while a cross-site navigation swaps processes, so it is tried
+three times before the check fails closed.
+
+Firefox and WebKit have no CDP. Their documents come from Playwright's
+main-frame navigation event, with no server address, so on a direct
+connection every web page they show is refused.
+"""
 
 from __future__ import annotations
 
-import urllib.parse
-from typing import Any, Callable, List, Optional, Tuple
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional
 
 from playwright.sync_api import Error as PlaywrightError
 
-from blackreach.ssrf import is_private_landing, peer_is_refused
+from blackreach.ssrf import is_private_landing
 
 # Not an IP, so is_private_landing refuses the page.
 UNVERIFIABLE_PEER = "unverifiable"
 
-
-def response_peer(response: Any) -> Optional[str]:
-    """The IP that served a main-document response, or None when no network did.
-
-    Chromium reports the server address for network responses, for responses
-    from its HTTP cache and for back and forward. Only a response that a
-    service worker made has none, and Playwright marks it. Any other missing
-    or empty address is unverifiable.
-    """
-    if response is None or response.from_service_worker is True:
-        return None
-    try:
-        address = response.server_addr()
-    except PlaywrightError:
-        return UNVERIFIABLE_PEER
-    ip = address.get("ipAddress") if isinstance(address, dict) else None
-    return ip if isinstance(ip, str) and ip else UNVERIFIABLE_PEER
+# Documents and responses kept between two checks. Past this, a check fails closed.
+_MAX_KEPT = 64
+_ROUND_TRIP_TRIES = 3
 
 
-def _origin(url: str) -> str:
-    try:
-        parts = urllib.parse.urlsplit(url)
-    except ValueError:
-        return url
-    return f"{parts.scheme}://{parts.netloc}"
+@dataclass(frozen=True)
+class _Document:
+    loader: Optional[str]  # None without CDP
+    url: str
+    requested_url: str  # what the caller had asked for when it committed
 
 
-def _without_fragment(url: str) -> str:
-    return url.split("#", 1)[0]
+@dataclass(frozen=True)
+class Landing:
+    """A refused document. ``current`` says the page still shows it."""
 
-
-def _main_frame_navigation(request: Any) -> bool:
-    """Whether a request loads a main-frame document."""
-    try:
-        return request.is_navigation_request() and request.frame.parent_frame is None
-    except PlaywrightError:
-        # A service worker's request has no frame.
-        return False
-
-
-def _is_web_url(url: str) -> bool:
-    return url.lower().startswith(("http:", "https:"))
-
-
-def _document_peer(url: str, response: Any) -> Optional[str]:
-    if response is not None:
-        return response_peer(response)
-    return UNVERIFIABLE_PEER if _is_web_url(url) else None
-
-
-# Documents a page can commit between two checks before the log stops
-# keeping each one and fails closed.
-_MAX_UNJUDGED = 64
+    url: str
+    current: bool
 
 
 class LandingLog:
-    """Main-frame addresses a page reached since the last check.
+    """Every main-frame document a page showed since the last check.
 
-    A script or a click can move a page to a private address and back while
-    its content is read, so the location before and after the read can both
-    be public. Playwright reports each main-frame navigation as it happens.
-    This log keeps each one with the address the caller had asked for at the
-    time, and a check judges all of them.
-
-    Only a change of origin is kept. The landing check judges the origin, and
-    a hash or pushState change keeps it, so a script cannot grow the log.
-
-    It also tracks the current main document and the response that delivered
-    it, so every check can judge the server of a document it has not judged
-    yet, however that document arrived: a goto that failed after it
-    committed, a commit that came after goto gave up, a click or a script.
+    A page can go private and come back while it is read, so each document
+    is judged by its own address and server, against the address the caller
+    had asked for when it committed.
     """
 
     def __init__(self) -> None:
-        self._entries: List[Tuple[str, str]] = []
-        self._last_origin: Optional[str] = None
-        # New main documents committed, and how many of them a check judged.
-        self.navigations = 0
-        # Documents committed since the last check, each with its own response.
-        self._unjudged: List[Tuple[str, Any]] = []
+        self._session: Any = None
+        self._requested_url: Callable[[], str] = lambda: ""
+        self._judge_peer = False
+        self._documents: List[_Document] = []
+        self._shown: Optional[_Document] = None  # the last main-frame commit
+        # Loader id to the IP that served it: "" when none was reported,
+        # None when a service worker made the response.
+        self._served: Dict[str, Optional[str]] = {}
         self._overflowed = False
-        self.document_url = ""
-        # The response that delivered the current document, or None if unknown.
-        self.document_response: Any = None
-        self._pending_response: Any = None
-        self._request_pending = False
 
-    def watch(self, page: Any, requested_url: Callable[[], str]) -> None:
-        def record(frame: Any) -> None:
-            if frame.parent_frame is None:
-                self.committed(frame.url)
-                self.add(frame.url, requested_url())
+    def watch(self, page: Any, requested_url: Callable[[], str], judge_peer: bool) -> None:
+        """Start recording ``page``. ``judge_peer`` is False behind a proxy,
+        where the server address is the proxy's."""
+        self._requested_url = requested_url
+        self._judge_peer = judge_peer
+        try:
+            session = page.context.new_cdp_session(page)
+            session.send("Page.enable")
+            session.send("Network.enable")
+            frame = session.send("Page.getFrameTree")["frameTree"]["frame"]
+            main = frame["id"]
+        except Exception:
+            # Firefox and WebKit have no CDP. Any other failure to open a
+            # session takes the same path, which fails closed.
+            page.on("framenavigated", self._navigated)
+            return
+        self._session = session
 
-        def request(message: Any) -> None:
-            if _main_frame_navigation(message):
-                self._request_pending = True
+        def committed(event: Dict[str, Any]) -> None:
+            if event["frame"]["id"] == main:
+                self._commit(event["frame"])
 
-        def respond(response: Any) -> None:
-            if _main_frame_navigation(response.request):
-                self._pending_response = response
+        def responded(event: Dict[str, Any]) -> None:
+            if event.get("type") == "Document" and event.get("frameId") == main:
+                response = event["response"]
+                served = None if response.get("fromServiceWorker") else response.get("remoteIPAddress", "")
+                self._served[event["loaderId"]] = served
+                if len(self._served) > _MAX_KEPT:
+                    del self._served[next(iter(self._served))]
 
-        page.on("request", request)
-        page.on("response", respond)
-        page.on("framenavigated", record)
+        session.on("Page.frameNavigated", committed)
+        session.on("Network.responseReceived", responded)
+        self._commit(frame)
 
-    def committed(self, url: str) -> None:
-        """Note a main-frame commit of ``url`` and match it to its response.
+    def _commit(self, frame: Dict[str, Any]) -> None:
+        self._shown = _Document(frame["loaderId"], frame["url"], self._requested_url())
+        self._keep(self._shown)
 
-        A commit that matches the pending main-document response is a new
-        document from that response. A new document asks the network for
-        itself, so a commit that follows no navigation request is a hash or
-        pushState change in the same document. After a request, a commit
-        that changes only the fragment is a hash change on the old document,
-        and it leaves the pending request and response for the load still
-        coming. Any other commit after a request, a reload of the same
-        address included, is a new document from an unknown server.
+    def _navigated(self, frame: Any) -> None:
+        if frame.parent_frame is None:
+            self._keep(_Document(None, frame.url, self._requested_url()))
+
+    def _keep(self, document: _Document) -> None:
+        if len(self._documents) < _MAX_KEPT:
+            self._documents.append(document)
+        else:
+            self._overflowed = True
+
+    def check(self, page: Any, requested_url: str) -> Optional[Landing]:
+        """The first refused document since the last check, or None.
+
+        A page this log does not watch is judged by its address only.
         """
-        pending = self._pending_response
-        matched = pending is not None and _without_fragment(pending.url) == _without_fragment(url)
-        hash_only = url != self.document_url and _without_fragment(url) == _without_fragment(self.document_url)
-        if matched or (self._request_pending and not hash_only):
-            self._pending_response, self._request_pending = None, False
-            self.navigations += 1
-            self.document_response = pending if matched else None
-            if len(self._unjudged) < _MAX_UNJUDGED:
-                self._unjudged.append((url, self.document_response))
-            else:
-                # Too many documents between two checks to keep: fail closed.
-                self._overflowed = True
-        self.document_url = url
-
-    def current_peer(self, response: Any = None) -> Optional[str]:
-        """The peer a check should judge, or None when there is none.
-
-        Every document that committed since the last check is judged by its
-        own logged response, so a private document that a later public one
-        replaced during a read is still refused. The first refused peer is
-        returned, otherwise the newest document's. An http or https document
-        with no response of its own is unverifiable, so it fails closed.
-        ``response`` is goto's response, used only when no document
-        committed since the last check.
-        """
-        documents, self._unjudged = self._unjudged, []
+        current = self._current(page, requested_url)
+        documents, self._documents = self._documents, []
         overflowed, self._overflowed = self._overflowed, False
-        if overflowed:
-            return UNVERIFIABLE_PEER
-        if not documents:
-            return response_peer(response)
-        peers = [_document_peer(url, logged) for url, logged in documents]
-        for peer in peers:
-            if peer is not None and peer_is_refused(peer):
-                return peer
-        return peers[-1]
+        if current is None or overflowed:
+            # The page cannot be read, or too many documents went past.
+            return Landing(current.url if current else "", current=True)
+        if self._session is None:
+            documents.append(current)
+        refused = [d for d in documents if self._refuses(d)]
+        if not refused:
+            return None
+        return Landing(refused[0].url, current=any(d == current for d in refused))
 
-    def add(self, url: str, requested_url: str) -> None:
-        origin = _origin(url)
-        if origin != self._last_origin:
-            self._entries.append((url, requested_url))
-            self._last_origin = origin
-
-    def take_private(self) -> Optional[str]:
-        """The first private address logged since the last call, if any. Clears the log."""
-        entries, self._entries, self._last_origin = self._entries, [], None
-        for url, requested in entries:
-            if is_private_landing(url, requested):
-                return url
+    def _current(self, page: Any, requested_url: str) -> Optional[_Document]:
+        if self._session is None:
+            return _Document(None, page.url, requested_url)
+        for attempt in range(_ROUND_TRIP_TRIES):
+            try:
+                self._session.send("Page.getNavigationHistory")
+                return self._shown
+            except PlaywrightError:
+                if attempt + 1 < _ROUND_TRIP_TRIES:
+                    time.sleep(0.05)
         return None
+
+    def _refuses(self, document: _Document) -> bool:
+        return is_private_landing(document.url, document.requested_url, self._peer(document))
+
+    def _peer(self, document: _Document) -> Optional[str]:
+        # Pages such as about:blank and error pages pass is_private_landing
+        # before it looks at the server.
+        if not self._judge_peer:
+            return None
+        if document.loader not in self._served:
+            return UNVERIFIABLE_PEER
+        served = self._served[document.loader]
+        if served is None:
+            return None  # A service worker made it, so no network served it.
+        return served or UNVERIFIABLE_PEER

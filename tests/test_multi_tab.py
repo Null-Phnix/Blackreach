@@ -14,6 +14,7 @@ from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from blackreach.exceptions import PrivateNetworkError
 from blackreach.multi_tab import (
@@ -1219,8 +1220,8 @@ class TestSyncTabManagerPrivateLandingRaces:
         assert manager.get_tab().tab_id != tab.tab_id
 
 
-class TestSyncTabManagerPeerAndReadRace:
-    """The IP that served a tab and the pages it passed through are judged too."""
+class TestSyncTabManagerDocuments:
+    """Every document a tab showed is judged by the server Chromium reported."""
 
     @pytest.fixture(autouse=True)
     def public_dns(self, monkeypatch):
@@ -1230,61 +1231,94 @@ class TestSyncTabManagerPeerAndReadRace:
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
         ])
 
-    def _manager(self, direct_connection=False):
+    def _tab(self, direct_connection=True, *steps):
+        """A tab whose page.goto runs ``steps`` (functions of the fake CDP
+        session) and raises a timeout at a None step. about:blank commits."""
+        from tests.fake_cdp import attach
+
         page = Mock()
-        page.url = "https://rebind.example/"
-        response = Mock(from_service_worker=False)
-        response.server_addr.return_value = {"ipAddress": "127.0.0.1", "port": 80}
-        page.goto.return_value = response
+        page.url = "about:blank"
+        cdp = attach(page)
         context = Mock()
         context.new_page.return_value = page
         manager = SyncTabManager(context, direct_connection=direct_connection)
-        return manager, manager.create_tab(), page
+        tab = manager.create_tab()
 
-    def test_private_peer_is_refused_on_a_direct_connection(self):
-        manager, tab, page = self._manager(direct_connection=True)
+        def goto(url, **kwargs):
+            if url == "about:blank":
+                cdp.load("about:blank", ip=None)
+                return None
+            for step in steps:
+                if step is None:
+                    raise PlaywrightError("Timeout 30000ms exceeded")
+                step(cdp)
+            return Mock(status=200)
+
+        page.goto.side_effect = goto
+        return manager, tab, page, cdp
+
+    def test_private_server_is_refused_on_a_direct_connection(self):
+        manager, tab, page, cdp = self._tab(True, lambda c: c.load("https://rebind.example/", ip="127.0.0.1"))
 
         assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
-        page.goto.assert_called_with("about:blank", wait_until="commit")
         assert "private network" in manager.tabs[tab.tab_id].error
+        assert page.url == "about:blank"
 
-    def test_peer_is_not_judged_when_the_caller_does_not_say_there_is_no_proxy(self):
-        manager, tab, page = self._manager()
+    def test_server_is_not_judged_behind_a_proxy(self):
+        manager, tab, page, cdp = self._tab(False, lambda c: c.load("https://rebind.example/", ip="127.0.0.1"))
 
         assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is True
 
-    def test_parallel_manager_passes_the_connection_to_its_tab_pools(self):
-        from blackreach.parallel_ops import ParallelOperationManager
+    def test_failed_load_that_committed_is_judged_by_its_server(self):
+        manager, tab, page, cdp = self._tab(True, lambda c: c.load("https://rebind.example/", ip="127.0.0.1"), None)
 
-        operations = ParallelOperationManager(Mock(), direct_connection=True)
-        for handler in (operations.fetcher, operations.downloader, operations.searcher):
-            assert handler.tab_manager.direct_connection is True
-        assert ParallelOperationManager(Mock(), direct_connection=False).fetcher.tab_manager.direct_connection is False
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "private network" in manager.tabs[tab.tab_id].error
+        assert page.url == "about:blank"
 
-    def test_read_that_spans_a_private_page_is_dropped(self):
-        manager, tab, page = self._manager()
-        tab.requested_url = "https://rebind.example/"
+    def test_failed_load_that_committed_on_a_public_server_keeps_its_error(self):
+        manager, tab, page, cdp = self._tab(True, lambda c: c.load("https://rebind.example/"), None)
 
-        def content():
-            # A script moves the tab away and back while it is read.
-            tab.landings.add("http://127.0.0.1:8080/secret", tab.requested_url)
-            tab.landings.add("https://rebind.example/", tab.requested_url)
-            return "<p>LOOPBACK-SECRET</p>"
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "Timeout" in manager.tabs[tab.tab_id].error
+        assert page.url == "https://rebind.example/"
 
-        page.content.side_effect = content
-        page.title.return_value = "Public"
-        with pytest.raises(PrivateNetworkError, match="127.0.0.1"):
+    def test_reload_with_no_response_of_its_own_is_refused_and_unreadable(self):
+        manager, tab, page, cdp = self._tab(
+            True,
+            lambda c: c.load("https://rebind.example/"),
+            lambda c: c.load("https://rebind.example/", ip=None),
+            None,
+        )
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "private network" in manager.tabs[tab.tab_id].error
+        page.content.return_value = "<p>blank</p>"
+        assert manager.read_tab(tab.tab_id)["url"] == "about:blank"
+
+    def test_document_that_commits_after_the_load_gave_up_is_refused_by_read_tab(self):
+        manager, tab, page, cdp = self._tab(True, None)
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "Timeout" in manager.tabs[tab.tab_id].error
+
+        cdp.load("https://rebind.example/", ip="127.0.0.1")
+        with pytest.raises(PrivateNetworkError):
             manager.read_tab(tab.tab_id)
+        page.content.assert_not_called()
 
-    def test_tab_registers_for_main_frame_navigations(self):
-        manager, tab, page = self._manager()
+    def test_read_through_a_private_server_is_refused_and_names_it(self):
+        manager, tab, page, cdp = self._tab(True, lambda c: c.load("https://one.example/"))
+        assert manager.navigate_in_tab(tab.tab_id, "https://one.example/") is True
 
-        handlers = dict(call.args for call in page.on.call_args_list)
-        assert set(handlers) == {"framenavigated", "request", "response"}
-        record = handlers["framenavigated"]
-        record(Mock(parent_frame=None, url="http://127.0.0.1:8080/"))
-        record(Mock(parent_frame=Mock(), url="http://10.0.0.1/"))
-        assert [url for url, _ in tab.landings._entries] == ["http://127.0.0.1:8080/"]
+        def read():
+            cdp.load("https://two.example/secret", ip="127.0.0.1")
+            cdp.load("https://one.example/")
+            return "<p>SECRET</p>"
+
+        page.content.side_effect = read
+        with pytest.raises(PrivateNetworkError, match="two.example"):
+            manager.read_tab(tab.tab_id)
+        assert page.url == "https://one.example/"
 
 
 class TestSyncTabManagerConnectionMode:
@@ -1328,128 +1362,10 @@ class TestSyncTabManagerConnectionMode:
         finally:
             reset_parallel_manager()
 
-    def _direct_tab(self, monkeypatch):
-        """A direct-connection tab, and a function that plays a page event
-        through the handlers the tab registered."""
-        import socket
+    def test_parallel_manager_passes_the_connection_to_its_tab_pools(self):
+        from blackreach.parallel_ops import ParallelOperationManager
 
-        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
-        ])
-        page = Mock()
-        page.url = "about:blank"
-        context = Mock()
-        context.new_page.return_value = page
-        manager = SyncTabManager(context, direct_connection=True)
-        tab = manager.create_tab()
-        handlers = {call.args[0]: call.args[1] for call in page.on.call_args_list}
-
-        def load(url, ip=None):
-            """A new document: its request, its response when ``ip`` is set, its commit."""
-            request = Mock()
-            request.is_navigation_request.return_value = True
-            request.frame.parent_frame = None
-            handlers["request"](request)
-            if ip is not None:
-                response = Mock(url=url, request=request, from_service_worker=False)
-                response.server_addr.return_value = {"ipAddress": ip, "port": 443}
-                handlers["response"](response)
-            page.url = url
-            handlers["framenavigated"](Mock(parent_frame=None, url=url))
-
-        return manager, tab, page, load
-
-    def _commit_then_time_out(self, page, *loads):
-        from playwright.sync_api import Error as PlaywrightError
-
-        def goto(url, **kwargs):
-            if url == "about:blank":
-                page.url = url
-                return None
-            for load in loads:
-                load()
-            raise PlaywrightError("Timeout 30000ms exceeded")
-
-        page.goto.side_effect = goto
-
-    def test_failed_load_that_committed_is_judged_by_the_reported_response(self, monkeypatch):
-        manager, tab, page, load = self._direct_tab(monkeypatch)
-        self._commit_then_time_out(page, lambda: load("https://rebind.example/", ip="127.0.0.1"))
-
-        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
-        assert "private network" in manager.tabs[tab.tab_id].error
-        page.goto.assert_called_with("about:blank", wait_until="commit")
-
-    def test_failed_load_that_committed_on_a_public_server_keeps_its_error(self, monkeypatch):
-        manager, tab, page, load = self._direct_tab(monkeypatch)
-        self._commit_then_time_out(page, lambda: load("https://rebind.example/", ip="93.184.216.34"))
-
-        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
-        assert "Timeout" in manager.tabs[tab.tab_id].error
-        assert page.url == "https://rebind.example/"
-
-    def test_failed_load_that_committed_with_no_response_fails_closed(self, monkeypatch):
-        manager, tab, page, load = self._direct_tab(monkeypatch)
-        self._commit_then_time_out(page, lambda: load("https://rebind.example/"))
-
-        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
-        assert "private network" in manager.tabs[tab.tab_id].error
-
-    def test_failed_load_judges_the_last_document_and_the_tab_stays_unreadable(self, monkeypatch):
-        manager, tab, page, load = self._direct_tab(monkeypatch)
-        self._commit_then_time_out(
-            page,
-            lambda: load("https://rebind.example/", ip="93.184.216.34"),
-            lambda: load("https://rebind.example/next"),
-        )
-
-        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
-        assert "private network" in manager.tabs[tab.tab_id].error
-        assert page.url == "about:blank"
-        page.content.return_value = "<p>blank</p>"
-        assert manager.read_tab(tab.tab_id)["url"] == "about:blank"
-
-    def test_reload_of_the_same_address_with_no_response_is_unverifiable(self, monkeypatch):
-        manager, tab, page, load = self._direct_tab(monkeypatch)
-        self._commit_then_time_out(
-            page,
-            lambda: load("https://rebind.example/", ip="93.184.216.34"),
-            lambda: load("https://rebind.example/"),
-        )
-
-        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
-        assert "private network" in manager.tabs[tab.tab_id].error
-        assert page.url == "about:blank"
-
-    def test_read_tab_refuses_a_private_server_replaced_by_a_public_one_during_the_read(self, monkeypatch):
-        # Both names resolve publicly. Only the servers tell the documents apart.
-        manager, tab, page, load = self._direct_tab(monkeypatch)
-        page.goto.side_effect = lambda url, **kwargs: load(url, ip="93.184.216.34")
-        assert manager.navigate_in_tab(tab.tab_id, "https://one.example/") is True
-
-        def read():
-            load("https://two.example/", ip="127.0.0.1")
-            load("https://one.example/", ip="93.184.216.34")
-            return "<p>SECRET</p>"
-
-        page.content.side_effect = read
-        page.goto.side_effect = None
-        with pytest.raises(PrivateNetworkError):
-            manager.read_tab(tab.tab_id)
-        page.goto.assert_called_with("about:blank", wait_until="commit")
-
-    def test_document_that_commits_after_the_load_gave_up_is_judged_by_read_tab(self, monkeypatch):
-        from playwright.sync_api import Error as PlaywrightError
-
-        manager, tab, page, load = self._direct_tab(monkeypatch)
-        page.goto.side_effect = PlaywrightError("Timeout 30000ms exceeded")
-        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
-        assert "Timeout" in manager.tabs[tab.tab_id].error
-
-        page.goto.side_effect = None
-        load("https://rebind.example/", ip="127.0.0.1")
-        page.content.return_value = "<p>SECRET</p>"
-        with pytest.raises(PrivateNetworkError):
-            manager.read_tab(tab.tab_id)
-        page.content.assert_not_called()
-        page.goto.assert_called_with("about:blank", wait_until="commit")
+        operations = ParallelOperationManager(Mock(), direct_connection=True)
+        for handler in (operations.fetcher, operations.downloader, operations.searcher):
+            assert handler.tab_manager.direct_connection is True
+        assert ParallelOperationManager(Mock(), direct_connection=False).fetcher.tab_manager.direct_connection is False

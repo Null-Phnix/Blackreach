@@ -11,7 +11,6 @@ from playwright.sync_api import (
     Download,
     Page,
     Playwright,
-    Response,
     Route,
     sync_playwright,
 )
@@ -57,7 +56,6 @@ from blackreach.ssrf import (
     _is_ssrf_safe,
     assert_download_url_safe,
     is_private_landing,
-    peer_is_refused,
     urlopen_guarded,
 )
 from blackreach.stealth import Stealth, StealthConfig
@@ -662,7 +660,7 @@ class Hand:
         # Navigate and wait for initial DOM
         response = self.page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
         # Chromium has followed any redirect. Check before the page is read.
-        self.refuse_private_landing(response)
+        self.refuse_private_landing()
 
         # Track HTTP status for error detection
         http_status = response.status if response else None
@@ -742,68 +740,34 @@ class Hand:
             "site_type": site_chars.site_type.value
         }
 
-    def read_mark(self) -> None:
-        """Check the page before a read. The landing log covers the read itself,
-        so the mark is None. It exists so the agent treats both backends alike."""
-        self.refuse_private_landing()
-
-    def refuse_private_landing(self, response: Optional[Response] = None, read_mark: None = None) -> None:
+    def refuse_private_landing(self) -> None:
         """Leave a private-network page the caller did not ask for, then raise.
 
-        Every main-frame address the page reached since the last check is
-        judged too, so a page that went private and came back during a read
-        still raises, and the caller discards what it read.
-
-        Back returns to the page that linked here when there is one. A page
-        refused only for the IP that served it is blanked instead, since back
-        can keep the same document. A tab that cannot be left is closed, so no
-        later read can see the page.
-
-        A document this check has not judged before is judged by its server,
-        however it arrived, including one that committed after a goto failed.
-        ``read_mark`` is accepted for the agent and not needed here, since the
-        landing log already covers the read.
+        Every main-frame document the page showed since the last check is
+        judged by its address and, on a direct connection, by the server that
+        sent it, including one that committed after a goto failed. A page that
+        went private and came back during a read still raises, and the caller
+        discards what it read. A refused page that is still shown is blanked,
+        and closed if that fails, so no later read can see it.
         """
-        landed = self.page.url
-        peer = self._peer_address(response)
-        reached = self._landings.take_private()
-        if not is_private_landing(landed, self._requested_url, peer):
-            if reached is None:
-                return
-            # The page is public again. Only what was read in between is lost.
-            raise PrivateNetworkError(reached)
-        # Judged from the peer alone. A second lookup of the host can fail or
-        # change, and back can keep the same document under a new URL.
-        refused_for_peer = peer is not None and peer_is_refused(peer)
-        if not refused_for_peer:
+        landing = self._landings.check(self.page, self._requested_url)
+        if landing is None:
+            return
+        if landing.current:
             try:
-                self.page.go_back(wait_until="commit", timeout=3000)
-            except PlaywrightError:
-                logger.debug("Could not go back from the blocked page", exc_info=True)
-        try:
-            current = self.page.url
-            if refused_for_peer or current == landed or is_private_landing(current, self._requested_url):
                 self.page.goto("about:blank", wait_until="commit", timeout=3000)
-        except PlaywrightError:
-            logger.debug("Could not leave the blocked page; closing it", exc_info=True)
-            with suppress(PlaywrightError):
-                self.page.close()
-        # Name the private page the read passed through, when the log has one.
-        raise PrivateNetworkError(reached or landed)
-
-    def _peer_address(self, response: Optional[Response]) -> Optional[str]:
-        """The IP that served the current document, when it names the site.
-
-        Behind a proxy it is the proxy's IP, and a borrowed browser over CDP
-        can have a proxy this process does not know about.
-        """
-        if self._current_proxy is not None or self.use_cdp:
-            return None
-        return self._landings.current_peer(response)
+            except PlaywrightError:
+                logger.debug("Could not leave the blocked page; closing it", exc_info=True)
+                with suppress(PlaywrightError):
+                    self.page.close()
+        raise PrivateNetworkError(landing.url)
 
     def _watch_landings(self) -> None:
+        # Behind a proxy the server address is the proxy's, and a borrowed
+        # browser over CDP can have a proxy this process does not know about.
         self._landings = LandingLog()
-        self._landings.watch(self._page, lambda: self._requested_url)
+        direct = self._current_proxy is None and not self.use_cdp
+        self._landings.watch(self._page, lambda: self._requested_url, judge_peer=direct)
 
     def _quick_content_ready_check(self, min_links: int = MIN_LINKS_FOR_READY, min_text: int = MIN_TEXT_LENGTH_FOR_READY) -> bool:
         """

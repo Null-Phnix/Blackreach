@@ -56,6 +56,22 @@ failed launch. When connected to an existing browser, it closes only
 tabs or contexts it created. The direct search helper uses a short-lived socket and can run
 without the Python client.
 
+### Pages on a private network
+
+A redirect, a click or a script can take a page to a private address the
+agent did not ask for. Both adapters check the page before and after it is
+read, and a refused page is blanked and its content dropped.
+
+| Adapter | What is judged |
+| --- | --- |
+| Playwright with Chromium | Every main-frame document since the last check, by its address and, on a direct connection, by the IP Chromium reports for the server that sent it. Documents and servers are joined by Chromium's loader id over a CDP session. |
+| Playwright with Firefox or WebKit | These browsers have no CDP, so no server address. On a direct connection every web page is refused. Use Chromium, or a proxy, where only the address is judged. |
+| StarSearch | The location before and after a read. The daemon's egress gateway refuses private addresses before it connects (StarSearch change 946). |
+
+Behind a proxy the server address is the proxy's, so only the address is
+judged. A page the caller asked for on a private address, such as a local
+test page, is allowed, and so are pages it leads to.
+
 See [setup and live browser checks](START_HERE.md) to verify a particular
 installation. Two launchers can point to different checkouts even when their
 version strings match.

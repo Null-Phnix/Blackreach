@@ -7,12 +7,13 @@ loopback server that holds a secret.
 
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
 import pytest
 
-from blackreach import browser_landing, browser_playwright, multi_tab
+from blackreach import browser_landing, browser_playwright
 from blackreach.agent import Agent, AgentConfig
 from blackreach.browser import Hand
 from blackreach.exceptions import PrivateNetworkError
@@ -82,18 +83,19 @@ def _serve_public(hand, secret_url, monkeypatch, public_peer=True):
 
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
     if public_peer:
-        real_peer = browser_landing.response_peer
+        real_peer = browser_landing.LandingLog._peer
 
-        def peer(response):
-            if response is not None and response.url.startswith(PUBLIC):
+        def peer(log, document):
+            if log._judge_peer and document.url.startswith(PUBLIC):
                 return "93.184.216.34"
-            return real_peer(response)
+            return real_peer(log, document)
 
-        monkeypatch.setattr(browser_landing, "response_peer", peer)
-        monkeypatch.setattr(multi_tab, "response_peer", peer)
+        monkeypatch.setattr(browser_landing.LandingLog, "_peer", peer)
 
     def respond(route):
         url = route.request.url
+        if url.endswith("/slow"):
+            time.sleep(0.5)
         if url.endswith("/redirect"):
             route.fulfill(status=302, headers={"Location": secret_url})
         else:
@@ -135,8 +137,7 @@ def test_click_from_public_page_to_loopback_is_refused(hand, secret_url, monkeyp
     with pytest.raises(PrivateNetworkError):
         hand.refuse_private_landing()
 
-    # The click's document is judged by its server, 127.0.0.1, so the page is
-    # blanked rather than sent back.
+    # A refused page that is still shown is blanked.
     assert hand.page.url == "about:blank"
     assert SECRET not in _page_text(hand)
 
@@ -339,25 +340,24 @@ def test_tab_load_that_commits_then_times_out_on_a_loopback_server_is_refused(re
     assert tab.page.url == "about:blank"
 
 
-def test_committed_document_is_matched_to_the_response_that_delivered_it(hand, secret_url):
-    before = hand._landings.navigations
-    hand.goto(secret_url + "#part")
-
-    log = hand._landings
-    assert log.navigations == before + 1
-    assert log.document_response is not None and log.document_response.url == secret_url
-    assert log.document_response.server_addr()["ipAddress"] == "127.0.0.1"
-
-
-def test_hash_and_push_state_changes_are_the_same_document(hand, secret_url):
-    hand.goto(secret_url)
-    log = hand._landings
-    before, response = log.navigations, log.document_response
+def test_hash_and_push_state_changes_are_not_new_documents(hand, secret_url, monkeypatch):
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
     hand.page.evaluate("location.hash = 'part'")
     hand.page.evaluate("history.pushState({}, '', '/elsewhere')")
     hand.page.wait_for_url("**/elsewhere")
-    assert log.navigations == before and log.document_response is response
-    assert log.document_url.endswith("/elsewhere")
+    hand.refuse_private_landing()
+    assert hand._landings._documents == []
+
+
+def test_push_state_while_a_load_is_pending_does_not_refuse_the_load(hand, secret_url, monkeypatch):
+    # The old page changes its path while the next document is still on its
+    # way. Chromium reports that as a same-document change, not a document.
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
+    hand.page.evaluate("setTimeout(() => history.pushState({}, '', '/moved'), 100)")
+    hand.goto(f"{PUBLIC}/slow")
+    assert hand.page.url == f"{PUBLIC}/slow"
 
 
 def test_failed_load_shows_an_error_page_with_no_server_and_keeps_its_error(hand):
@@ -372,60 +372,6 @@ def test_failed_load_shows_an_error_page_with_no_server_and_keeps_its_error(hand
     with pytest.raises(Exception) as caught:
         hand.goto(f"http://127.0.0.1:{port}/")
     assert not isinstance(caught.value, PrivateNetworkError)
-
-
-def _mark_scripts(mark):
-    from blackreach.extras.browser_starsearch import _READ_CHECK_SCRIPT, _READ_MARK_SCRIPT
-
-    quoted = f'"{mark}"'
-    return _READ_MARK_SCRIPT % quoted, _READ_CHECK_SCRIPT % quoted
-
-
-def test_starsearch_read_mark_sees_a_round_trip_through_history(hand, secret_url, monkeypatch):
-    # The StarSearch mark scripts, run in real Chromium. history.back() can
-    # restore the public document from the back-forward cache, so its window
-    # survives. pagehide still fired, so the mark shows the page was left.
-    _serve_public(hand, secret_url, monkeypatch)
-    hand.goto(f"{PUBLIC}/index.html")
-    begin, check = _mark_scripts("__blackreach_read_test")
-
-    assert hand.page.evaluate(begin) == f"{PUBLIC}/index.html"
-    hand.page.evaluate("location.hash = 'section'")
-    assert hand.page.evaluate(check)["intact"] is True
-
-    begin, check = _mark_scripts("__blackreach_read_test_2")
-    hand.page.evaluate(begin)
-    hand.page.click("#same")
-    hand.page.wait_for_url(secret_url)
-    hand.page.go_back()
-    hand.page.wait_for_url(f"{PUBLIC}/index.html#section")
-    state = hand.page.evaluate(check)
-    assert state["href"] == f"{PUBLIC}/index.html#section" and state["intact"] is False
-
-
-def test_starsearch_read_mark_records_pagehide_on_a_surviving_document(hand, secret_url, monkeypatch):
-    # A document restored from the back-forward cache keeps its window, so
-    # only pagehide shows it was left. Playwright's Chromium did not restore
-    # from that cache here, so the event is dispatched as the browser would.
-    _serve_public(hand, secret_url, monkeypatch)
-    hand.goto(f"{PUBLIC}/index.html")
-    begin, check = _mark_scripts("__blackreach_read_bfcache")
-
-    hand.page.evaluate(begin)
-    hand.page.evaluate("dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))")
-    assert hand.page.evaluate(check)["intact"] is False
-
-
-def test_starsearch_read_check_retires_its_listener(hand, secret_url, monkeypatch):
-    _serve_public(hand, secret_url, monkeypatch)
-    hand.goto(f"{PUBLIC}/index.html")
-    begin, check = _mark_scripts("__blackreach_read_retire")
-
-    hand.page.evaluate(begin)
-    assert hand.page.evaluate(check)["intact"] is True
-    # The listener is gone: a later pagehide no longer reaches this mark.
-    hand.page.evaluate("dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))")
-    assert hand.page.evaluate(check)["intact"] is True
 
 
 def _rebinding_hand(tmp_path):
@@ -454,7 +400,7 @@ def test_document_that_commits_after_goto_gave_up_is_refused_at_the_next_read(re
         browser.page.wait_for_url(late, timeout=10000)
 
         with pytest.raises(PrivateNetworkError):
-            browser.read_mark()
+            browser.refuse_private_landing()
         assert browser.page.url == "about:blank"
         assert SECRET not in browser.page.content()
 
@@ -472,3 +418,43 @@ def test_tab_document_that_commits_after_the_load_gave_up_is_refused_by_read_tab
     with pytest.raises(PrivateNetworkError):
         manager.read_tab(tab.tab_id)
     assert tab.page.url == "about:blank"
+
+
+def test_check_during_a_stalled_navigation_returns_at_once(rebinding, tmp_path):
+    # Page.getFrameTree would wait here until the server answers. The check
+    # must not, and the document is judged once it commits.
+    late = rebinding + "late1"
+    browser = _rebinding_hand(tmp_path)
+    with browser:
+        browser.page.evaluate(f"location.href = {late!r}")
+        started = time.monotonic()
+        browser.refuse_private_landing()
+        assert time.monotonic() - started < 1.0
+
+        browser.page.wait_for_url(late, timeout=10000)
+        with pytest.raises(PrivateNetworkError, match="rebind.test"):
+            browser.refuse_private_landing()
+
+
+def test_firefox_on_a_direct_connection_refuses_a_page_it_cannot_verify(secret_url, monkeypatch, tmp_path):
+    # Firefox has no CDP, so no server address: a public page fails closed.
+    browser = Hand(
+        headless=True,
+        browser_type="firefox",
+        stealth_config=StealthConfig(
+            min_delay=0.0, max_delay=0.01, randomize_viewport=False,
+            randomize_user_agent=False, human_mouse=False,
+        ),
+        retry_config=RetryConfig(max_attempts=1, base_delay=0.1),
+        download_dir=tmp_path / "downloads",
+    )
+    try:
+        browser.wake()
+    except Exception as exc:  # The Firefox build may be missing on this machine.
+        pytest.skip(f"Firefox did not start: {type(exc).__name__}")
+    try:
+        _serve_public(browser, secret_url, monkeypatch, public_peer=False)
+        with pytest.raises(PrivateNetworkError):
+            browser.goto(f"{PUBLIC}/index.html")
+    finally:
+        browser.sleep()

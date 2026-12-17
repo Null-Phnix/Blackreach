@@ -15,9 +15,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, Optional
 
-from blackreach.browser_landing import LandingLog, response_peer
+from blackreach.browser_landing import LandingLog
 from blackreach.exceptions import PrivateNetworkError
-from blackreach.ssrf import is_private_landing
 
 
 class TabStatus(Enum):
@@ -246,7 +245,7 @@ class SyncTabManager:
             status=TabStatus.ACTIVE,
             task=task
         )
-        tab.landings.watch(page, lambda: tab.requested_url)
+        tab.landings.watch(page, lambda: tab.requested_url, judge_peer=self.direct_connection)
 
         self.tabs[tab_id] = tab
         return tab
@@ -325,14 +324,13 @@ class SyncTabManager:
 
         try:
             try:
-                response = page.goto(url)
+                page.goto(url)
             except Exception:
-                # A failed load can follow a committed navigation. goto's
-                # response is lost, so the one the page reported is judged,
-                # and a committed document with none fails closed.
+                # A failed load can follow a committed document, which is
+                # judged by the server Chromium reported for it.
                 self._leave_if_private(tab_id, page, url)
                 raise
-            self._leave_if_private(tab_id, page, url, response)
+            self._leave_if_private(tab_id, page, url)
             with self._lock:
                 if tab_id in self.tabs:
                     tab.current_url = url
@@ -362,32 +360,26 @@ class SyncTabManager:
         self._leave_if_private(tab_id, page, requested)
         return result
 
-    def _leave_if_private(self, tab_id: str, page: Any, requested_url: str, response: Any = None) -> None:
+    def _leave_if_private(self, tab_id: str, page: Any, requested_url: str) -> None:
         """Blank a tab that shows a private page the caller did not ask for, then raise.
 
-        Callers read tabs even after a failed navigation, so a tab that cannot
-        be blanked is closed and removed from the pool. A document no check
-        has judged yet is judged by its server, including one that committed
-        after a failed load.
+        Every document the tab showed since the last check is judged, by its
+        server too on a direct connection, including one that committed after
+        a failed load. Callers read tabs even after a failed navigation, so a
+        tab that cannot be blanked is closed and removed from the pool.
         """
         with self._lock:
             tab = self.tabs.get(tab_id)
-        reached = tab.landings.take_private() if tab is not None else None
-        landed = page.url
-        peer = None
-        if self.direct_connection:
-            peer = tab.landings.current_peer(response) if tab is not None else response_peer(response)
-        if not is_private_landing(landed, requested_url, peer):
-            if reached is None:
-                return
-            # The tab is public again. Only what was read in between is lost.
-            raise PrivateNetworkError(reached)
-        try:
-            page.goto("about:blank", wait_until="commit")
-        except Exception:
-            self.close_tab(tab_id)
-        # Name the private page the tab passed through, when the log has one.
-        raise PrivateNetworkError(reached or landed)
+        landings = tab.landings if tab is not None else LandingLog()
+        landing = landings.check(page, requested_url)
+        if landing is None:
+            return
+        if landing.current:
+            try:
+                page.goto("about:blank", wait_until="commit")
+            except Exception:
+                self.close_tab(tab_id)
+        raise PrivateNetworkError(landing.url)
 
     def get_status(self) -> Dict:
         """Get overall tab pool status (thread-safe)."""
