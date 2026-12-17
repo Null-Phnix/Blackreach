@@ -33,7 +33,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from blackreach.artifact_files import DownloadRoot
 from blackreach.browser_config import ProxyConfig, ProxyRotator
 from blackreach.browser_config import ProxyType as ProxyType
-from blackreach.browser_landing import LandingLog, response_peer
+from blackreach.browser_landing import UNVERIFIABLE_PEER, LandingLog, response_peer
 from blackreach.cloudflare_bypass import CloudflareBypasser
 from blackreach.detection import SiteDetector, SiteType, get_site_characteristics
 from blackreach.download_transport import fetch_download, sanitize_filename, save_browser_download
@@ -44,6 +44,7 @@ from blackreach.exceptions import (
     InvalidActionArgsError,
     PrivateNetworkError,
     UnknownActionError,
+    url_origin,
 )
 from blackreach.resilience import (
     PopupHandler,
@@ -56,6 +57,7 @@ from blackreach.ssrf import (
     _is_ssrf_safe,
     assert_download_url_safe,
     is_private_landing,
+    peer_is_refused,
     urlopen_guarded,
 )
 from blackreach.stealth import Stealth, StealthConfig
@@ -267,7 +269,10 @@ class Hand:
                     try:
                         self.goto(current_url, wait_for_content=False)
                     except Exception as e:
-                        logger.warning("Failed to navigate to %s after restart: %s", current_url, e)
+                        # The saved URL and the error text can carry tokens.
+                        logger.warning(
+                            "Failed to reopen %s after restart: %s", url_origin(current_url), type(e).__name__
+                        )
                     finally:
                         self._requested_url = requested
 
@@ -627,12 +632,17 @@ class Hand:
     def _goto_with_retry(self, url: str, handle_popups: bool = True, wait_for_content: bool = True) -> dict:
         """Load ``url`` once. A failure can follow a committed navigation, so
         the landing is checked before the error reaches the retry."""
+        mark = self._landings.navigations
         try:
             return self._load(url, handle_popups=handle_popups, wait_for_content=wait_for_content)
         except PrivateNetworkError:
             raise
         except Exception:
-            self.refuse_private_landing()
+            # goto raised, so its response is lost. A document it committed is
+            # judged by the response the page reported, and fails closed when
+            # none matched.
+            committed, response = self._landings.document_since(mark)
+            self.refuse_private_landing(response, peer_required=committed)
             raise
 
     def _load(self, url: str, handle_popups: bool = True, wait_for_content: bool = True) -> dict:
@@ -735,7 +745,14 @@ class Hand:
             "site_type": site_chars.site_type.value
         }
 
-    def refuse_private_landing(self, response: Optional[Response] = None) -> None:
+    def read_mark(self) -> None:
+        """Check the page before a read. The landing log covers the read itself,
+        so the mark is None. It exists so the agent treats both backends alike."""
+        self.refuse_private_landing()
+
+    def refuse_private_landing(
+        self, response: Optional[Response] = None, peer_required: bool = False, read_mark: None = None
+    ) -> None:
         """Leave a private-network page the caller did not ask for, then raise.
 
         Every main-frame address the page reached since the last check is
@@ -746,16 +763,23 @@ class Hand:
         refused only for the IP that served it is blanked instead, since back
         can keep the same document. A tab that cannot be left is closed, so no
         later read can see the page.
+
+        ``peer_required`` says a new document committed, so a missing
+        ``response`` means its server is unknown, not that there was none.
+        ``read_mark`` is accepted for the agent and not needed here, since the
+        landing log already covers the read.
         """
         landed = self.page.url
-        peer = self._peer_address(response)
+        peer = self._peer_address(response, peer_required)
         reached = self._landings.take_private()
         if not is_private_landing(landed, self._requested_url, peer):
             if reached is None:
                 return
             # The page is public again. Only what was read in between is lost.
             raise PrivateNetworkError(reached)
-        refused_for_peer = peer is not None and not is_private_landing(landed, self._requested_url)
+        # Judged from the peer alone. A second lookup of the host can fail or
+        # change, and back can keep the same document under a new URL.
+        refused_for_peer = peer is not None and peer_is_refused(peer)
         if not refused_for_peer:
             try:
                 self.page.go_back(wait_until="commit", timeout=3000)
@@ -771,7 +795,7 @@ class Hand:
                 self.page.close()
         raise PrivateNetworkError(landed)
 
-    def _peer_address(self, response: Optional[Response]) -> Optional[str]:
+    def _peer_address(self, response: Optional[Response], required: bool = False) -> Optional[str]:
         """The IP that served ``response``, when it names the site.
 
         Behind a proxy it is the proxy's IP, and a borrowed browser over CDP
@@ -779,6 +803,8 @@ class Hand:
         """
         if self._current_proxy is not None or self.use_cdp:
             return None
+        if response is None and required:
+            return UNVERIFIABLE_PEER
         return response_peer(response)
 
     def _watch_landings(self) -> None:

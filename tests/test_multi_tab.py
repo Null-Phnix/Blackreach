@@ -224,13 +224,13 @@ class TestSyncTabManagerInit:
     def test_init_with_context(self):
         """SyncTabManager initializes with browser context."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         assert manager.context == mock_context
 
     def test_init_with_default_config(self):
         """SyncTabManager uses default config when not provided."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         assert manager.config.max_tabs == 5
         assert manager.config.reuse_tabs is True
 
@@ -238,19 +238,19 @@ class TestSyncTabManagerInit:
         """SyncTabManager accepts custom config."""
         mock_context = Mock()
         config = TabPoolConfig(max_tabs=10)
-        manager = SyncTabManager(mock_context, config)
+        manager = SyncTabManager(mock_context, config, direct_connection=False)
         assert manager.config.max_tabs == 10
 
     def test_init_tabs_empty(self):
         """SyncTabManager starts with empty tabs dict."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         assert manager.tabs == {}
 
     def test_init_tab_counter_zero(self):
         """SyncTabManager starts with tab counter at 0."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         assert manager._tab_counter == 0
 
 
@@ -263,7 +263,7 @@ class TestSyncTabManagerCreateTab:
         mock_page = Mock()
         mock_context.new_page.return_value = mock_page
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
 
         assert isinstance(tab, TabInfo)
@@ -273,7 +273,7 @@ class TestSyncTabManagerCreateTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         manager.create_tab()
         assert manager._tab_counter == 1
         manager.create_tab()
@@ -284,7 +284,7 @@ class TestSyncTabManagerCreateTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab1 = manager.create_tab()
         tab2 = manager.create_tab()
 
@@ -295,7 +295,7 @@ class TestSyncTabManagerCreateTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
 
         assert tab.tab_id in manager.tabs
@@ -306,7 +306,7 @@ class TestSyncTabManagerCreateTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab(task="fetch_data")
 
         assert tab.task == "fetch_data"
@@ -316,7 +316,7 @@ class TestSyncTabManagerCreateTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
 
         assert tab.status == TabStatus.ACTIVE
@@ -326,7 +326,7 @@ class TestSyncTabManagerCreateTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         manager.create_tab()
 
         mock_context.new_page.assert_called_once()
@@ -340,7 +340,7 @@ class TestSyncTabManagerGetTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.get_tab()
 
         assert len(manager.tabs) == 1
@@ -351,7 +351,7 @@ class TestSyncTabManagerGetTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab1 = manager.create_tab()
         manager.release_tab(tab1.tab_id)  # Make it idle
 
@@ -365,7 +365,7 @@ class TestSyncTabManagerGetTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab1 = manager.create_tab()
         manager.release_tab(tab1.tab_id)
 
@@ -378,7 +378,7 @@ class TestSyncTabManagerGetTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab1 = manager.create_tab()
         old_activity = tab1.last_activity
         manager.release_tab(tab1.tab_id)
@@ -393,7 +393,7 @@ class TestSyncTabManagerGetTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab1 = manager.create_tab()  # ACTIVE by default
 
         tab2 = manager.get_tab()
@@ -408,7 +408,7 @@ class TestSyncTabManagerGetTab:
 
         # Disable reuse_tabs to test the max_tabs closing behavior
         config = TabPoolConfig(max_tabs=2, reuse_tabs=False)
-        manager = SyncTabManager(mock_context, config)
+        manager = SyncTabManager(mock_context, config, direct_connection=False)
 
         # Create and release 2 tabs
         tab1 = manager.create_tab()
@@ -433,7 +433,7 @@ class TestSyncTabManagerReleaseTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
         manager.release_tab(tab.tab_id)
 
@@ -444,7 +444,7 @@ class TestSyncTabManagerReleaseTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab(task="some_task")
         manager.release_tab(tab.tab_id)
 
@@ -455,7 +455,7 @@ class TestSyncTabManagerReleaseTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
         old_activity = tab.last_activity
 
@@ -467,7 +467,7 @@ class TestSyncTabManagerReleaseTab:
     def test_release_nonexistent_tab(self):
         """release_tab does nothing for nonexistent tab."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
 
         # Should not raise
         manager.release_tab("nonexistent_tab")
@@ -482,7 +482,7 @@ class TestSyncTabManagerCloseTab:
         mock_page = Mock()
         mock_context.new_page.return_value = mock_page
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
         manager.close_tab(tab.tab_id)
 
@@ -494,7 +494,7 @@ class TestSyncTabManagerCloseTab:
         mock_page = Mock()
         mock_context.new_page.return_value = mock_page
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
         manager.close_tab(tab.tab_id)
 
@@ -507,7 +507,7 @@ class TestSyncTabManagerCloseTab:
         mock_page.close.side_effect = Exception("Page already closed")
         mock_context.new_page.return_value = mock_page
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
 
         # Should not raise
@@ -519,7 +519,7 @@ class TestSyncTabManagerCloseTab:
     def test_close_nonexistent_tab(self):
         """close_tab does nothing for nonexistent tab."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
 
         # Should not raise
         manager.close_tab("nonexistent_tab")
@@ -533,7 +533,7 @@ class TestSyncTabManagerCloseAll:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         manager.create_tab()
         manager.create_tab()
         manager.create_tab()
@@ -545,7 +545,7 @@ class TestSyncTabManagerCloseAll:
     def test_close_all_with_no_tabs(self):
         """close_all works with no tabs."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
 
         # Should not raise
         manager.close_all()
@@ -561,7 +561,7 @@ class TestSyncTabManagerNavigate:
         mock_page.url = "https://93.184.216.34/"
         mock_context.new_page.return_value = mock_page
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
 
         result = manager.navigate_in_tab(tab.tab_id, "https://example.com")
@@ -575,7 +575,7 @@ class TestSyncTabManagerNavigate:
         mock_page.url = "https://93.184.216.34/"
         mock_context.new_page.return_value = mock_page
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
         manager.navigate_in_tab(tab.tab_id, "https://example.com")
 
@@ -588,7 +588,7 @@ class TestSyncTabManagerNavigate:
         mock_page.url = "https://93.184.216.34/"
         mock_context.new_page.return_value = mock_page
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
         manager.navigate_in_tab(tab.tab_id, "https://example.com")
 
@@ -601,7 +601,7 @@ class TestSyncTabManagerNavigate:
         mock_page.url = "https://93.184.216.34/"
         mock_context.new_page.return_value = mock_page
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
         manager.navigate_in_tab(tab.tab_id, "https://example.com")
 
@@ -615,7 +615,7 @@ class TestSyncTabManagerNavigate:
         mock_page.goto.side_effect = Exception("Network error")
         mock_context.new_page.return_value = mock_page
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
 
         result = manager.navigate_in_tab(tab.tab_id, "https://example.com")
@@ -627,7 +627,7 @@ class TestSyncTabManagerNavigate:
     def test_navigate_nonexistent_tab(self):
         """navigate_in_tab returns False for nonexistent tab."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
 
         result = manager.navigate_in_tab("nonexistent", "https://example.com")
 
@@ -640,7 +640,7 @@ class TestSyncTabManagerStatus:
     def test_status_with_no_tabs(self):
         """get_status returns correct info with no tabs."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
 
         status = manager.get_status()
 
@@ -654,7 +654,7 @@ class TestSyncTabManagerStatus:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         manager.create_tab()
         manager.create_tab()
 
@@ -669,7 +669,7 @@ class TestSyncTabManagerStatus:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab1 = manager.create_tab()
         manager.create_tab()
         manager.release_tab(tab1.tab_id)  # Make idle
@@ -687,7 +687,7 @@ class TestSyncTabManagerGetMainTab:
     def test_get_main_tab_with_no_tabs(self):
         """get_main_tab returns None when no tabs exist."""
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
 
         result = manager.get_main_tab()
 
@@ -698,7 +698,7 @@ class TestSyncTabManagerGetMainTab:
         mock_context = Mock()
         mock_context.new_page.return_value = Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab1 = manager.create_tab()
         manager.create_tab()
 
@@ -842,7 +842,7 @@ class TestSyncTabManagerThreadSafety:
         """SyncTabManager should have a _lock attribute."""
         import threading
         mock_context = Mock()
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         assert hasattr(manager, '_lock')
         assert isinstance(manager._lock, type(threading.Lock()))
 
@@ -857,7 +857,7 @@ class TestSyncTabManagerThreadSafety:
 
         # Disable reuse to ensure new tabs are created
         config = TabPoolConfig(max_tabs=100, reuse_tabs=False)
-        manager = SyncTabManager(mock_context, config)
+        manager = SyncTabManager(mock_context, config, direct_connection=False)
 
         tabs_returned = []
         lock = threading.Lock()
@@ -886,7 +886,7 @@ class TestSyncTabManagerThreadSafety:
         mock_context.new_page.side_effect = lambda: Mock()
 
         config = TabPoolConfig(max_tabs=100, reuse_tabs=True)
-        manager = SyncTabManager(mock_context, config)
+        manager = SyncTabManager(mock_context, config, direct_connection=False)
 
         # Create and release some tabs
         initial_tabs = []
@@ -922,7 +922,7 @@ class TestSyncTabManagerThreadSafety:
         mock_context = Mock()
         mock_context.new_page.side_effect = lambda: Mock()
 
-        manager = SyncTabManager(mock_context, TabPoolConfig(max_tabs=100))
+        manager = SyncTabManager(mock_context, TabPoolConfig(max_tabs=100), direct_connection=False)
 
         def create_tabs():
             tabs = []
@@ -960,7 +960,7 @@ class TestSyncTabManagerThreadSafety:
         mock_context.new_page.side_effect = lambda: Mock()
 
         config = TabPoolConfig(max_tabs=100, reuse_tabs=True)
-        manager = SyncTabManager(mock_context, config)
+        manager = SyncTabManager(mock_context, config, direct_connection=False)
 
         # Create initial tabs
         tab1 = manager.create_tab()
@@ -994,7 +994,7 @@ class TestSyncTabManagerThreadSafety:
         mock_context = Mock()
         mock_context.new_page.side_effect = lambda: Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
 
         # Create some tabs
         for _ in range(3):
@@ -1038,7 +1038,7 @@ class TestSyncTabManagerThreadSafety:
         mock_context = Mock()
         mock_context.new_page.side_effect = lambda: Mock()
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
 
         # Create tabs
         for _ in range(10):
@@ -1064,7 +1064,7 @@ class TestSyncTabManagerThreadSafety:
         mock_context = Mock()
         mock_context.new_page.side_effect = lambda: Mock(url="https://93.184.216.34/")
 
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
 
         # Create tabs
         tabs = [manager.create_tab() for _ in range(5)]
@@ -1098,7 +1098,7 @@ class TestSyncTabManagerThreadSafety:
         mock_context = Mock()
         mock_context.new_page.side_effect = lambda: Mock()
 
-        manager = SyncTabManager(mock_context, TabPoolConfig(max_tabs=1000))
+        manager = SyncTabManager(mock_context, TabPoolConfig(max_tabs=1000), direct_connection=False)
 
         tab_ids = []
         lock = threading.Lock()
@@ -1130,7 +1130,7 @@ class TestSyncTabManagerPrivateLanding:
         mock_page = Mock()
         mock_page.url = "http://169.254.169.254/latest/meta-data/"
         mock_context.new_page.return_value = mock_page
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
 
         assert manager.navigate_in_tab(tab.tab_id, "https://8.8.8.8/start") is False
@@ -1142,7 +1142,7 @@ class TestSyncTabManagerPrivateLanding:
         mock_page = Mock()
         mock_page.url = "http://127.0.0.1:9000/"
         mock_context.new_page.return_value = mock_page
-        manager = SyncTabManager(mock_context)
+        manager = SyncTabManager(mock_context, direct_connection=False)
         tab = manager.create_tab()
 
         assert manager.navigate_in_tab(tab.tab_id, "http://127.0.0.1:9000/") is True
@@ -1153,7 +1153,7 @@ class TestSyncTabManagerPrivateLandingRaces:
     def _manager(self, page):
         context = Mock()
         context.new_page.return_value = page
-        manager = SyncTabManager(context)
+        manager = SyncTabManager(context, direct_connection=False)
         return manager, manager.create_tab()
 
     def test_failed_load_after_a_private_commit_blanks_the_tab(self):
@@ -1259,7 +1259,7 @@ class TestSyncTabManagerPeerAndReadRace:
         operations = ParallelOperationManager(Mock(), direct_connection=True)
         for handler in (operations.fetcher, operations.downloader, operations.searcher):
             assert handler.tab_manager.direct_connection is True
-        assert ParallelOperationManager(Mock()).fetcher.tab_manager.direct_connection is False
+        assert ParallelOperationManager(Mock(), direct_connection=False).fetcher.tab_manager.direct_connection is False
 
     def test_read_that_spans_a_private_page_is_dropped(self):
         manager, tab, page = self._manager()
@@ -1279,9 +1279,96 @@ class TestSyncTabManagerPeerAndReadRace:
     def test_tab_registers_for_main_frame_navigations(self):
         manager, tab, page = self._manager()
 
-        page.on.assert_called_once()
-        event, record = page.on.call_args.args
-        assert event == "framenavigated"
+        handlers = dict(call.args for call in page.on.call_args_list)
+        assert set(handlers) == {"framenavigated", "response"}
+        record = handlers["framenavigated"]
         record(Mock(parent_frame=None, url="http://127.0.0.1:8080/"))
         record(Mock(parent_frame=Mock(), url="http://10.0.0.1/"))
         assert [url for url, _ in tab.landings._entries] == ["http://127.0.0.1:8080/"]
+
+
+class TestSyncTabManagerConnectionMode:
+    def test_connection_mode_has_no_default(self):
+        with pytest.raises(TypeError):
+            SyncTabManager(Mock())
+
+    def test_parallel_classes_need_the_connection_mode(self):
+        from blackreach.parallel_ops import (
+            ParallelDownloader,
+            ParallelFetcher,
+            ParallelOperationManager,
+            ParallelSearcher,
+            get_parallel_manager,
+            reset_parallel_manager,
+        )
+
+        for build in (
+            lambda: ParallelFetcher(Mock()),
+            lambda: ParallelDownloader(Mock(), download_dir="/tmp"),
+            lambda: ParallelSearcher(Mock()),
+            lambda: ParallelOperationManager(Mock()),
+        ):
+            with pytest.raises(TypeError):
+                build()
+        reset_parallel_manager()
+        with pytest.raises(TypeError):
+            get_parallel_manager(browser_context=Mock())
+        assert get_parallel_manager() is None
+
+    def test_failed_load_that_committed_is_judged_by_the_reported_response(self, monkeypatch):
+        import socket
+
+        from playwright.sync_api import Error as PlaywrightError
+
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ])
+        page = Mock()
+        page.url = "about:blank"
+        context = Mock()
+        context.new_page.return_value = page
+        manager = SyncTabManager(context, direct_connection=True)
+        tab = manager.create_tab()
+        reported = Mock(url="https://rebind.example/", from_service_worker=False)
+        reported.server_addr.return_value = {"ipAddress": "127.0.0.1", "port": 80}
+
+        def commit_then_time_out(url, **kwargs):
+            if url == "about:blank":
+                page.url = url
+                return None
+            tab.landings._pending_response = reported
+            tab.landings.committed("https://rebind.example/")
+            page.url = "https://rebind.example/"
+            raise PlaywrightError("Timeout 30000ms exceeded")
+
+        page.goto.side_effect = commit_then_time_out
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "private network" in manager.tabs[tab.tab_id].error
+        page.goto.assert_called_with("about:blank", wait_until="commit")
+
+    def test_failed_load_that_committed_with_no_response_fails_closed(self, monkeypatch):
+        import socket
+
+        from playwright.sync_api import Error as PlaywrightError
+
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ])
+        page = Mock()
+        page.url = "about:blank"
+        context = Mock()
+        context.new_page.return_value = page
+        manager = SyncTabManager(context, direct_connection=True)
+        tab = manager.create_tab()
+
+        def commit_then_time_out(url, **kwargs):
+            if url == "about:blank":
+                page.url = url
+                return None
+            tab.landings.committed("https://rebind.example/")
+            page.url = "https://rebind.example/"
+            raise PlaywrightError("Timeout 30000ms exceeded")
+
+        page.goto.side_effect = commit_then_time_out
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "private network" in manager.tabs[tab.tab_id].error

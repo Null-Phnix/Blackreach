@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -59,6 +60,21 @@ logger = logging.getLogger(__name__)
 
 # Navigation timeouts (milliseconds)
 GOTO_TIMEOUT_MS = 30_000
+
+# A read mark lives on the document's window under a random name. pagehide
+# fires whenever the tab leaves the document, including into the back-forward
+# cache, so a document that came back still shows it was left.
+_READ_MARK_SCRIPT = """(() => {
+  const mark = %s;
+  let left = false;
+  addEventListener('pagehide', () => { left = true; }, true);
+  Object.defineProperty(window, mark, { value: () => !left });
+  return location.href;
+})()"""
+_READ_CHECK_SCRIPT = """(() => {
+  const check = window[%s];
+  return { href: location.href, intact: typeof check === 'function' && check() === true };
+})()"""
 LOAD_STATE_TIMEOUT_MS = 10_000
 ELEMENT_WAIT_TIMEOUT_MS = 3_000
 DOWNLOAD_TIMEOUT_MS = 60_000
@@ -299,13 +315,51 @@ class Hand:
         location = self.refuse_private_landing()
         return {"action": "goto", "url": location, "requested_url": url}
 
-    def refuse_private_landing(self) -> str:
+    def read_mark(self) -> str:
+        """Check the page before a read and mark its document. Returns the mark.
+
+        One script reads the location and starts watching the document for
+        pagehide, which fires whenever the tab leaves it, even for a moment.
+        Pass the mark to refuse_private_landing after the read. If the
+        document was left or replaced in between, the read is dropped. The
+        location alone cannot show this: a page that went private and came
+        back has the same address at both ends.
+        """
+        mark = "__blackreach_read_" + secrets.token_hex(16)
+        landed = self._evaluated_location(_READ_MARK_SCRIPT % json.dumps(mark))
+        self._judge_location(landed if isinstance(landed, str) else "")
+        return mark
+
+    def refuse_private_landing(self, read_mark: Optional[str] = None) -> str:
         """Return the checked location, or leave a private page and raise.
 
         An address that cannot be read counts as private. A session that cannot
-        leave the page is released, so no later read can see it.
+        leave the page is released, so no later read can see it. With a
+        ``read_mark`` from read_mark, the location and the mark are read in
+        one script, so both come from the same document.
         """
-        landed = self._location()
+        if read_mark is None:
+            return self._judge_location(self._location())
+        state = self._evaluated_location(_READ_CHECK_SCRIPT % json.dumps(read_mark))
+        landed = state.get("href") if isinstance(state, dict) else None
+        landed = landed if isinstance(landed, str) else ""
+        if state is None or not isinstance(state, dict) or state.get("intact") is not True:
+            self._judge_location(landed)
+            # The document was left or replaced during the read. Where it went
+            # is unknown, so what was read is dropped.
+            raise PrivateNetworkError("")
+        return self._judge_location(landed)
+
+    def _evaluated_location(self, script: str) -> Any:
+        """The value of ``script``, or None when it cannot be read. Never wakes a session."""
+        if self._session is None:
+            return None
+        try:
+            return self._session.evaluate(script)
+        except StarSearchError:
+            return None
+
+    def _judge_location(self, landed: str) -> str:
         if not is_private_landing(landed, self._requested_url):
             return landed
         if self._session is None:

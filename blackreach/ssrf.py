@@ -187,17 +187,24 @@ def is_private_landing(landed_url: str, requested_url: str, peer_address: str | 
         return True
     if isinstance(requested_url, str) and _names_private_host(requested_url):
         return False
-    if peer_address:
-        try:
-            if _ip_is_blocked(ipaddress.ip_address(peer_address.strip("[]"))):
-                return True
-        except ValueError:
-            return True
+    if peer_address and peer_is_refused(peer_address):
+        return True
     try:
         _is_ssrf_safe(landed_url)
     except ValueError:
         return True
     return False
+
+
+def peer_is_refused(peer_address: str) -> bool:
+    """True when the IP a browser reports for a response is private or not an IP.
+
+    It needs no lookup, so it gives the same answer every time it is asked.
+    """
+    try:
+        return _ip_is_blocked(ipaddress.ip_address(peer_address.strip("[]")))
+    except ValueError:
+        return True
 
 
 def _is_ssrf_safe(url: str) -> bool:

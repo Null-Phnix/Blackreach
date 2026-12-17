@@ -116,10 +116,11 @@ class PrivateNetworkError(NavigationError):
     def __init__(self, url: str):
         # Name only the host. A redirect target can carry tokens in its path,
         # query or user info.
-        super().__init__(_origin(url), reason="SSRF blocked: page is on a private network")
+        super().__init__(url_origin(url), reason="SSRF blocked: page is on a private network")
 
 
-def _origin(url: object) -> str:
+def url_origin(url: object) -> str:
+    """Scheme, host and port only. A path, query or user info can carry tokens."""
     try:
         parsed = urlsplit(url) if isinstance(url, str) else None
         port = parsed.port if parsed else None

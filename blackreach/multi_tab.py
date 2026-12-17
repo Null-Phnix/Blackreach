@@ -15,7 +15,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, Optional
 
-from blackreach.browser_landing import LandingLog, response_peer
+from blackreach.browser_landing import UNVERIFIABLE_PEER, LandingLog, response_peer
 from blackreach.exceptions import PrivateNetworkError
 from blackreach.ssrf import is_private_landing
 
@@ -195,12 +195,15 @@ class SyncTabManager:
         self,
         browser_context,
         config: Optional[TabPoolConfig] = None,
-        direct_connection: bool = False,
+        *,
+        direct_connection: bool,
     ):
-        """``direct_connection`` says the context uses no proxy.
+        """``direct_connection`` says whether the context uses no proxy.
 
-        Only then is the IP that served a page the site's own, so only then
-        is it judged. A caller that does not say gets the DNS check alone.
+        It has no default, so a caller that forgets it fails at once instead
+        of getting a weaker check. When it is True, the IP that served each
+        page is the site's own and is judged. Behind a proxy that IP is the
+        proxy's, so pass False and only the DNS check runs.
         """
         self.context = browser_context
         self.config = config or TabPoolConfig()
@@ -319,14 +322,19 @@ class SyncTabManager:
             tab.status = TabStatus.LOADING
             tab.requested_url = url
             page = tab.page  # Capture stable reference under lock
+            landings, mark = tab.landings, tab.landings.navigations
 
         try:
-            response = None
             try:
                 response = page.goto(url)
-            finally:
-                # A failed load can follow a committed navigation.
-                self._leave_if_private(tab_id, page, url, response)
+            except Exception:
+                # A failed load can follow a committed navigation. goto's
+                # response is lost, so the one the page reported is judged,
+                # and a committed document with none fails closed.
+                committed, response = landings.document_since(mark)
+                self._leave_if_private(tab_id, page, url, response, peer_required=committed)
+                raise
+            self._leave_if_private(tab_id, page, url, response)
             with self._lock:
                 if tab_id in self.tabs:
                     tab.current_url = url
@@ -356,7 +364,9 @@ class SyncTabManager:
         self._leave_if_private(tab_id, page, requested)
         return result
 
-    def _leave_if_private(self, tab_id: str, page: Any, requested_url: str, response: Any = None) -> None:
+    def _leave_if_private(
+        self, tab_id: str, page: Any, requested_url: str, response: Any = None, peer_required: bool = False
+    ) -> None:
         """Blank a tab that shows a private page the caller did not ask for, then raise.
 
         Callers read tabs even after a failed navigation, so a tab that cannot
@@ -366,7 +376,9 @@ class SyncTabManager:
             tab = self.tabs.get(tab_id)
         reached = tab.landings.take_private() if tab is not None else None
         landed = page.url
-        peer = response_peer(response) if self.direct_connection else None
+        peer = None
+        if self.direct_connection:
+            peer = UNVERIFIABLE_PEER if response is None and peer_required else response_peer(response)
         if not is_private_landing(landed, requested_url, peer):
             if reached is None:
                 return

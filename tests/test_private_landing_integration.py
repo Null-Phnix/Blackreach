@@ -230,3 +230,131 @@ def test_tab_read_that_spans_a_private_page_is_refused(hand, secret_url, monkeyp
 
     with pytest.raises(PrivateNetworkError, match="127.0.0.1"):
         manager.read_tab(tab.tab_id)
+
+
+class _StallingHandler(BaseHTTPRequestHandler):
+    """Sends the start of the secret page, then stalls, so the load commits
+    and DOMContentLoaded never comes."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(f"<html><title>{SECRET}</title><body>{SECRET}".encode() + b" " * 4096)
+        self.wfile.flush()
+        threading.Event().wait(8)
+
+    def log_message(self, fmt, *args):
+        return
+
+
+@pytest.fixture
+def rebinding(monkeypatch):
+    """rebind.test looks public to the guard, but Chromium connects to loopback."""
+    from http.server import ThreadingHTTPServer
+
+    from playwright.sync_api import BrowserType
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _StallingHandler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    real_launch = BrowserType.launch
+
+    def launch(self, *args, **kwargs):
+        rule = "--host-resolver-rules=MAP rebind.test 127.0.0.1"
+        kwargs["args"] = [*(kwargs.get("args") or []), rule]
+        return real_launch(self, *args, **kwargs)
+
+    monkeypatch.setattr(BrowserType, "launch", launch)
+    real_lookup = socket.getaddrinfo
+
+    def lookup(host, *args, **kwargs):
+        if host == "rebind.test":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+        return real_lookup(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(browser_playwright, "GOTO_TIMEOUT_MS", 2000)
+    try:
+        yield f"http://rebind.test:{server.server_address[1]}/"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_load_that_commits_then_times_out_on_a_loopback_server_is_refused(rebinding, tmp_path):
+    browser = Hand(
+        headless=True,
+        stealth_config=StealthConfig(
+            min_delay=0.0, max_delay=0.01, randomize_viewport=False,
+            randomize_user_agent=False, human_mouse=False,
+        ),
+        retry_config=RetryConfig(max_attempts=2, base_delay=0.1),
+        download_dir=tmp_path / "downloads",
+    )
+    with browser:
+        with pytest.raises(PrivateNetworkError):
+            browser.goto(rebinding)
+        assert browser.page.url == "about:blank"
+        assert SECRET not in browser.page.content()
+
+
+def test_tab_load_that_commits_then_times_out_on_a_loopback_server_is_refused(rebinding, hand):
+    manager = SyncTabManager(hand.page.context, direct_connection=True)
+    tab = manager.create_tab()
+    tab.page.set_default_navigation_timeout(2000)
+
+    assert manager.navigate_in_tab(tab.tab_id, rebinding) is False
+    assert "private network" in manager.tabs[tab.tab_id].error
+    assert tab.page.url == "about:blank"
+
+
+def test_committed_document_is_matched_to_the_response_that_delivered_it(hand, secret_url):
+    mark = hand._landings.navigations
+    hand.goto(secret_url + "#part")
+
+    committed, response = hand._landings.document_since(mark)
+    assert committed and response is not None
+    assert response.url == secret_url
+    assert response.server_addr()["ipAddress"] == "127.0.0.1"
+
+
+def _mark_scripts(mark):
+    from blackreach.extras.browser_starsearch import _READ_CHECK_SCRIPT, _READ_MARK_SCRIPT
+
+    quoted = f'"{mark}"'
+    return _READ_MARK_SCRIPT % quoted, _READ_CHECK_SCRIPT % quoted
+
+
+def test_starsearch_read_mark_sees_a_round_trip_through_history(hand, secret_url, monkeypatch):
+    # The StarSearch mark scripts, run in real Chromium. history.back() can
+    # restore the public document from the back-forward cache, so its window
+    # survives. pagehide still fired, so the mark shows the page was left.
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
+    begin, check = _mark_scripts("__blackreach_read_test")
+
+    assert hand.page.evaluate(begin) == f"{PUBLIC}/index.html"
+    hand.page.evaluate("location.hash = 'section'")
+    assert hand.page.evaluate(check)["intact"] is True
+
+    hand.page.click("#same")
+    hand.page.wait_for_url(secret_url)
+    hand.page.go_back()
+    hand.page.wait_for_url(f"{PUBLIC}/index.html#section")
+    state = hand.page.evaluate(check)
+    assert state["href"] == f"{PUBLIC}/index.html#section" and state["intact"] is False
+
+
+def test_starsearch_read_mark_records_pagehide_on_a_surviving_document(hand, secret_url, monkeypatch):
+    # A document restored from the back-forward cache keeps its window, so
+    # only pagehide shows it was left. Playwright's Chromium did not restore
+    # from that cache here, so the event is dispatched as the browser would.
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
+    begin, check = _mark_scripts("__blackreach_read_bfcache")
+
+    hand.page.evaluate(begin)
+    assert hand.page.evaluate(check)["intact"] is True
+    hand.page.evaluate("dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))")
+    assert hand.page.evaluate(check)["intact"] is False

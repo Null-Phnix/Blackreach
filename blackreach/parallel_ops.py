@@ -87,7 +87,8 @@ class ParallelFetcher:
         max_parallel: int = 3,
         rate_limiter: Optional[RateLimiter] = None,
         timeout_manager: Optional[TimeoutManager] = None,
-        direct_connection: bool = False,
+        *,
+        direct_connection: bool,
     ):
         self.tab_manager = SyncTabManager(
             browser_context,
@@ -253,7 +254,8 @@ class ParallelDownloader:
         download_dir: str,
         max_parallel: int = 3,
         rate_limiter: Optional[RateLimiter] = None,
-        direct_connection: bool = False,
+        *,
+        direct_connection: bool,
     ):
         self.tab_manager = SyncTabManager(
             browser_context,
@@ -425,7 +427,8 @@ class ParallelSearcher:
         browser_context,
         max_parallel: int = 2,
         rate_limiter: Optional[RateLimiter] = None,
-        direct_connection: bool = False,
+        *,
+        direct_connection: bool,
     ):
         self.tab_manager = SyncTabManager(
             browser_context,
@@ -537,10 +540,11 @@ class ParallelOperationManager:
         browser_context,
         download_dir: str = "./downloads",
         max_tabs: int = 5,
-        direct_connection: bool = False,
+        *,
+        direct_connection: bool,
     ):
-        """``direct_connection`` says the context uses no proxy, so the IP
-        that served each page can be judged. See SyncTabManager."""
+        """``direct_connection`` says whether the context uses no proxy, and has
+        no default. See SyncTabManager."""
         self.browser_context = browser_context
         self.download_dir = download_dir
         self.max_tabs = max_tabs
@@ -621,11 +625,17 @@ def get_parallel_manager(
     browser_context=None,
     download_dir: str = "./downloads",
     max_tabs: int = 5,
-    direct_connection: bool = False,
+    *,
+    direct_connection: Optional[bool] = None,
 ) -> Optional[ParallelOperationManager]:
-    """Get the global parallel operation manager."""
+    """Get the global parallel operation manager.
+
+    Creating it needs ``direct_connection``. See SyncTabManager.
+    """
     global _parallel_manager
     if _parallel_manager is None and browser_context is not None:
+        if direct_connection is None:
+            raise TypeError("get_parallel_manager() needs direct_connection to create the manager")
         _parallel_manager = ParallelOperationManager(
             browser_context,
             download_dir,

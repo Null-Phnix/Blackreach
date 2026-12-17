@@ -342,7 +342,7 @@ class TestParallelFetcherConfig:
 
         # Create mock browser context
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
         # Default max_parallel should be reasonable (3-10)
         assert 1 <= fetcher.max_parallel <= 10
@@ -354,7 +354,7 @@ class TestParallelFetcherConfig:
         from blackreach.parallel_ops import ParallelFetcher
 
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context, max_parallel=5)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False, max_parallel=5)
 
         assert fetcher.max_parallel == 5
 
@@ -405,7 +405,7 @@ class TestParallelFetcherInit:
     def test_init_with_defaults(self):
         """ParallelFetcher initializes with default parameters."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
         assert fetcher.max_parallel == 3  # default
         assert fetcher.rate_limiter is not None
@@ -416,7 +416,7 @@ class TestParallelFetcherInit:
     def test_init_with_custom_max_parallel(self):
         """ParallelFetcher accepts custom max_parallel."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context, max_parallel=10)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False, max_parallel=10)
 
         assert fetcher.max_parallel == 10
 
@@ -424,7 +424,7 @@ class TestParallelFetcherInit:
         """ParallelFetcher accepts custom rate limiter."""
         mock_context = MagicMock()
         custom_limiter = RateLimiter(RateLimitConfig(default_requests_per_minute=60.0))
-        fetcher = ParallelFetcher(mock_context, rate_limiter=custom_limiter)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False, rate_limiter=custom_limiter)
 
         assert fetcher.rate_limiter is custom_limiter
 
@@ -434,14 +434,14 @@ class TestParallelFetcherInit:
 
         mock_context = MagicMock()
         custom_tm = TimeoutManager(TimeoutConfig(default_timeout=60.0))
-        fetcher = ParallelFetcher(mock_context, timeout_manager=custom_tm)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False, timeout_manager=custom_tm)
 
         assert fetcher.timeout_manager is custom_tm
 
     def test_init_creates_tab_manager(self):
         """ParallelFetcher creates a SyncTabManager."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context, max_parallel=5)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False, max_parallel=5)
 
         assert fetcher.tab_manager is not None
         assert fetcher.tab_manager.config.max_tabs == 5
@@ -449,7 +449,7 @@ class TestParallelFetcherInit:
     def test_init_thread_lock_created(self):
         """ParallelFetcher creates a thread lock."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
         assert isinstance(fetcher._lock, type(threading.Lock()))
 
@@ -460,7 +460,7 @@ class TestParallelFetcherTaskId:
     def test_generate_task_id_format(self):
         """Task ID has expected format."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
         task_id = fetcher._generate_task_id()
 
@@ -472,7 +472,7 @@ class TestParallelFetcherTaskId:
     def test_generate_task_id_increments(self):
         """Task IDs increment sequentially."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
         id1 = fetcher._generate_task_id()
         id2 = fetcher._generate_task_id()
@@ -485,7 +485,7 @@ class TestParallelFetcherTaskId:
     def test_generate_task_id_uniqueness(self):
         """Generated task IDs are unique."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
         ids = [fetcher._generate_task_id() for _ in range(100)]
 
@@ -494,7 +494,7 @@ class TestParallelFetcherTaskId:
     def test_generate_task_id_thread_safe(self):
         """Task ID generation is thread-safe."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
         ids = []
         errors = []
 
@@ -522,7 +522,7 @@ class TestParallelFetcherFetchPages:
     def test_fetch_pages_empty_urls(self):
         """fetch_pages handles empty URL list."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
         result = fetcher.fetch_pages([])
 
@@ -536,7 +536,7 @@ class TestParallelFetcherFetchPages:
         mock_context = MagicMock()
 
         with patch.object(ParallelFetcher, '_fetch_single'):
-            fetcher = ParallelFetcher(mock_context)
+            fetcher = ParallelFetcher(mock_context, direct_connection=False)
             fetcher._fetch_single = MagicMock()
 
             urls = ["https://example.com/1", "https://example.com/2"]
@@ -554,7 +554,7 @@ class TestParallelFetcherFetchPages:
             progress_calls.append((completed, total))
 
         with patch.object(ParallelFetcher, '_fetch_single'):
-            fetcher = ParallelFetcher(mock_context)
+            fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
             def mock_fetch(task, callback=None):
                 task.status = ParallelTaskStatus.COMPLETED
@@ -574,7 +574,7 @@ class TestParallelFetcherFetchPages:
         mock_context = MagicMock()
 
         with patch.object(ParallelFetcher, '_fetch_single'):
-            fetcher = ParallelFetcher(mock_context)
+            fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
             def mock_fetch(task, callback=None):
                 task.status = ParallelTaskStatus.COMPLETED
@@ -591,7 +591,7 @@ class TestParallelFetcherFetchPages:
         mock_context = MagicMock()
 
         with patch.object(ParallelFetcher, '_fetch_single'):
-            fetcher = ParallelFetcher(mock_context)
+            fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
             def mock_fetch(task, callback=None):
                 time.sleep(0.01)
@@ -608,7 +608,7 @@ class TestParallelFetcherFetchPages:
         mock_context = MagicMock()
 
         with patch.object(ParallelFetcher, '_fetch_single'):
-            fetcher = ParallelFetcher(mock_context)
+            fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
             def mock_fetch(task, callback=None):
                 task.status = ParallelTaskStatus.COMPLETED
@@ -625,7 +625,7 @@ class TestParallelFetcherFetchPages:
         mock_context = MagicMock()
 
         with patch.object(ParallelFetcher, '_fetch_single'):
-            fetcher = ParallelFetcher(mock_context)
+            fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
             def mock_fetch(task, callback=None):
                 task.status = ParallelTaskStatus.FAILED
@@ -643,7 +643,7 @@ class TestParallelFetcherFetchPages:
         mock_context = MagicMock()
 
         with patch.object(ParallelFetcher, '_fetch_single'):
-            fetcher = ParallelFetcher(mock_context)
+            fetcher = ParallelFetcher(mock_context, direct_connection=False)
 
             def mock_fetch(task, callback=None):
                 raise Exception("Test exception")
@@ -672,7 +672,7 @@ class TestParallelFetcherFetchSingle:
             status=TabStatus.ACTIVE
         )
 
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
         fetcher.tab_manager = MagicMock()
         fetcher.tab_manager.get_tab.return_value = mock_tab
         fetcher.tab_manager.navigate_in_tab.return_value = True
@@ -706,7 +706,7 @@ class TestParallelFetcherFetchSingle:
             status=TabStatus.ACTIVE
         )
 
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
         fetcher.tab_manager = MagicMock()
         fetcher.tab_manager.get_tab.return_value = mock_tab
         fetcher.tab_manager.navigate_in_tab.return_value = True
@@ -741,7 +741,7 @@ class TestParallelFetcherFetchSingle:
         mock_page = MagicMock()
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
 
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
         fetcher.tab_manager = MagicMock()
         fetcher.tab_manager.get_tab.return_value = mock_tab
         fetcher.tab_manager.navigate_in_tab.return_value = False  # Failure
@@ -765,7 +765,7 @@ class TestParallelFetcherFetchSingle:
         """_fetch_single handles exceptions."""
         mock_context = MagicMock()
 
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
         fetcher.tab_manager = MagicMock()
         fetcher.tab_manager.get_tab.side_effect = Exception("Tab error")
         fetcher.rate_limiter = MagicMock()
@@ -794,7 +794,7 @@ class TestParallelFetcherFetchSingle:
         mock_page.url = "https://example.com"
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
 
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
         fetcher.tab_manager = MagicMock()
         fetcher.tab_manager.get_tab.return_value = mock_tab
         fetcher.tab_manager.navigate_in_tab.return_value = True
@@ -826,7 +826,7 @@ class TestParallelFetcherFetchSingle:
         mock_page.url = "https://example.com"
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
 
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
         fetcher.tab_manager = MagicMock()
         fetcher.tab_manager.get_tab.return_value = mock_tab
         fetcher.tab_manager.navigate_in_tab.return_value = True
@@ -866,7 +866,7 @@ class TestParallelFetcherFetchSingle:
         mock_page.url = "https://example.com"
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
 
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
         fetcher.tab_manager = MagicMock()
         fetcher.tab_manager.get_tab.return_value = mock_tab
         fetcher.tab_manager.navigate_in_tab.return_value = True
@@ -892,7 +892,7 @@ class TestParallelFetcherClose:
     def test_close_calls_tab_manager_close_all(self):
         """close() calls tab_manager.close_all()."""
         mock_context = MagicMock()
-        fetcher = ParallelFetcher(mock_context)
+        fetcher = ParallelFetcher(mock_context, direct_connection=False)
         fetcher.tab_manager = MagicMock()
 
         fetcher.close()
@@ -910,7 +910,7 @@ class TestParallelDownloaderInit:
     def test_init_with_defaults(self):
         """ParallelDownloader initializes with default parameters."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp/downloads")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp/downloads")
 
         assert downloader.max_parallel == 3  # default
         assert downloader.download_dir == "/tmp/downloads"
@@ -921,7 +921,7 @@ class TestParallelDownloaderInit:
     def test_init_with_custom_max_parallel(self):
         """ParallelDownloader accepts custom max_parallel."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp", max_parallel=5)
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp", max_parallel=5)
 
         assert downloader.max_parallel == 5
 
@@ -932,7 +932,8 @@ class TestParallelDownloaderInit:
         downloader = ParallelDownloader(
             mock_context,
             download_dir="/tmp",
-            rate_limiter=custom_limiter
+            rate_limiter=custom_limiter,
+            direct_connection=False,
         )
 
         assert downloader.rate_limiter is custom_limiter
@@ -940,7 +941,7 @@ class TestParallelDownloaderInit:
     def test_init_creates_tab_manager(self):
         """ParallelDownloader creates a SyncTabManager."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp", max_parallel=4)
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp", max_parallel=4)
 
         assert downloader.tab_manager is not None
         assert downloader.tab_manager.config.max_tabs == 4
@@ -948,7 +949,7 @@ class TestParallelDownloaderInit:
     def test_init_thread_lock(self):
         """ParallelDownloader creates a thread lock."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
         assert isinstance(downloader._lock, type(threading.Lock()))
 
@@ -959,7 +960,7 @@ class TestParallelDownloaderDownloadId:
     def test_generate_download_id_format(self):
         """Download ID has expected format."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
         dl_id = downloader._generate_download_id()
 
@@ -971,7 +972,7 @@ class TestParallelDownloaderDownloadId:
     def test_generate_download_id_increments(self):
         """Download IDs increment sequentially."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
         id1 = downloader._generate_download_id()
         id2 = downloader._generate_download_id()
@@ -984,7 +985,7 @@ class TestParallelDownloaderDownloadId:
     def test_generate_download_id_uniqueness(self):
         """Generated download IDs are unique."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
         ids = [downloader._generate_download_id() for _ in range(100)]
 
@@ -993,7 +994,7 @@ class TestParallelDownloaderDownloadId:
     def test_generate_download_id_thread_safe(self):
         """Download ID generation is thread-safe."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
         ids = []
         errors = []
 
@@ -1021,7 +1022,7 @@ class TestParallelDownloaderDownloadFiles:
     def test_download_files_empty_list(self):
         """download_files handles empty list."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
         result = downloader.download_files([])
 
@@ -1034,7 +1035,7 @@ class TestParallelDownloaderDownloadFiles:
         mock_context = MagicMock()
 
         with patch.object(ParallelDownloader, '_download_single'):
-            downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+            downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
             downloader._download_single = MagicMock(return_value=True)
 
             items = [
@@ -1054,7 +1055,7 @@ class TestParallelDownloaderDownloadFiles:
             progress_calls.append((completed, failed, total))
 
         with patch.object(ParallelDownloader, '_download_single'):
-            downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+            downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
             def mock_download(task):
                 task.status = ParallelTaskStatus.COMPLETED
@@ -1079,7 +1080,7 @@ class TestParallelDownloaderDownloadFiles:
             complete_calls.append((url, path, success))
 
         with patch.object(ParallelDownloader, '_download_single'):
-            downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+            downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
             def mock_download(task):
                 task.status = ParallelTaskStatus.COMPLETED
@@ -1100,7 +1101,7 @@ class TestParallelDownloaderDownloadFiles:
         mock_context = MagicMock()
 
         with patch.object(ParallelDownloader, '_download_single'):
-            downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+            downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
             def mock_download(task):
                 task.status = ParallelTaskStatus.COMPLETED
@@ -1122,7 +1123,7 @@ class TestParallelDownloaderDownloadFiles:
         mock_context = MagicMock()
 
         with patch.object(ParallelDownloader, '_download_single'):
-            downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+            downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
             def mock_download(task):
                 task.status = ParallelTaskStatus.FAILED
@@ -1141,7 +1142,7 @@ class TestParallelDownloaderDownloadFiles:
         mock_context = MagicMock()
 
         with patch.object(ParallelDownloader, '_download_single'):
-            downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+            downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
             def mock_download(task):
                 raise Exception("Download error")
@@ -1158,7 +1159,7 @@ class TestParallelDownloaderDownloadFiles:
         mock_context = MagicMock()
 
         with patch.object(ParallelDownloader, '_download_single'):
-            downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+            downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
 
             def mock_download(task):
                 time.sleep(0.01)
@@ -1187,7 +1188,7 @@ class TestParallelDownloaderDownloadSingle:
         mock_download.suggested_filename = "secret.bin"
 
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
-        downloader = ParallelDownloader(mock_context, download_dir=str(tmp_path))
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir=str(tmp_path))
         downloader.tab_manager = MagicMock()
         downloader.tab_manager.get_tab.return_value = mock_tab
         downloader.rate_limiter = MagicMock()
@@ -1224,7 +1225,7 @@ class TestParallelDownloaderDownloadSingle:
 
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
 
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
         downloader.tab_manager = MagicMock()
         downloader.tab_manager.get_tab.return_value = mock_tab
         downloader.rate_limiter = MagicMock()
@@ -1255,7 +1256,7 @@ class TestParallelDownloaderDownloadSingle:
     def test_download_single_rate_limit_wait(self):
         """_download_single waits when rate limited."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
         downloader.tab_manager = MagicMock()
         downloader.tab_manager.get_tab.side_effect = Exception("Stop early")
         downloader.rate_limiter = MagicMock()
@@ -1282,7 +1283,7 @@ class TestParallelDownloaderDownloadSingle:
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))
         ])
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
         downloader.tab_manager = MagicMock()
         downloader.tab_manager.get_tab.side_effect = Exception("Tab error")
         downloader.rate_limiter = MagicMock()
@@ -1305,7 +1306,7 @@ class TestParallelDownloaderDownloadSingle:
     def test_download_single_uses_filename_from_params(self):
         """_download_single uses filename from params."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
         downloader.tab_manager = MagicMock()
         downloader.tab_manager.get_tab.side_effect = Exception("Stop")
         downloader.rate_limiter = MagicMock()
@@ -1329,7 +1330,7 @@ class TestParallelDownloaderClose:
     def test_close_calls_tab_manager_close_all(self):
         """close() calls tab_manager.close_all()."""
         mock_context = MagicMock()
-        downloader = ParallelDownloader(mock_context, download_dir="/tmp")
+        downloader = ParallelDownloader(mock_context, direct_connection=False, download_dir="/tmp")
         downloader.tab_manager = MagicMock()
 
         downloader.close()
@@ -1347,7 +1348,7 @@ class TestParallelSearcherInit:
     def test_init_with_defaults(self):
         """ParallelSearcher initializes with default parameters."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         assert searcher.max_parallel == 2  # default
         assert searcher.rate_limiter is not None
@@ -1356,7 +1357,7 @@ class TestParallelSearcherInit:
     def test_init_with_custom_max_parallel(self):
         """ParallelSearcher accepts custom max_parallel."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context, max_parallel=4)
+        searcher = ParallelSearcher(mock_context, direct_connection=False, max_parallel=4)
 
         assert searcher.max_parallel == 4
 
@@ -1364,14 +1365,14 @@ class TestParallelSearcherInit:
         """ParallelSearcher accepts custom rate limiter."""
         mock_context = MagicMock()
         custom_limiter = RateLimiter()
-        searcher = ParallelSearcher(mock_context, rate_limiter=custom_limiter)
+        searcher = ParallelSearcher(mock_context, direct_connection=False, rate_limiter=custom_limiter)
 
         assert searcher.rate_limiter is custom_limiter
 
     def test_init_creates_tab_manager(self):
         """ParallelSearcher creates a SyncTabManager."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context, max_parallel=3)
+        searcher = ParallelSearcher(mock_context, direct_connection=False, max_parallel=3)
 
         assert searcher.tab_manager is not None
         assert searcher.tab_manager.config.max_tabs == 3
@@ -1383,7 +1384,7 @@ class TestParallelSearcherSearchMultipleSources:
     def test_search_empty_sources(self):
         """search_multiple_sources handles empty sources."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         results = searcher.search_multiple_sources("test query", [])
 
@@ -1397,7 +1398,7 @@ class TestParallelSearcherSearchMultipleSources:
 
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
 
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.return_value = mock_tab
         searcher.tab_manager.navigate_in_tab.return_value = True
@@ -1418,7 +1419,7 @@ class TestParallelSearcherSearchMultipleSources:
 
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
 
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.return_value = mock_tab
         searcher.tab_manager.navigate_in_tab.return_value = True
@@ -1439,7 +1440,7 @@ class TestParallelSearcherSearchMultipleSources:
 
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
 
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.return_value = mock_tab
         searcher.tab_manager.navigate_in_tab.return_value = True
@@ -1461,7 +1462,7 @@ class TestParallelSearcherSearchMultipleSources:
         """search_multiple_sources handles exceptions gracefully."""
         mock_context = MagicMock()
 
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.side_effect = Exception("Tab error")
 
@@ -1482,7 +1483,7 @@ class TestParallelSearcherSearchMultipleSources:
 
         mock_tab = TabInfo(tab_id="tab_1", page=mock_page, status=TabStatus.ACTIVE)
 
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.return_value = mock_tab
         searcher.tab_manager.navigate_in_tab.return_value = True
@@ -1506,7 +1507,7 @@ class TestParallelSearcherExtractSearchResults:
     def test_extract_empty_html(self):
         """_extract_search_results handles empty HTML."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         results = searcher._extract_search_results("<html></html>", "test_source")
 
@@ -1515,7 +1516,7 @@ class TestParallelSearcherExtractSearchResults:
     def test_extract_basic_links(self):
         """_extract_search_results extracts basic links."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         html = """
         <html>
@@ -1535,7 +1536,7 @@ class TestParallelSearcherExtractSearchResults:
     def test_extract_skips_short_text(self):
         """_extract_search_results skips links with short text."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         html = """
         <html>
@@ -1554,7 +1555,7 @@ class TestParallelSearcherExtractSearchResults:
     def test_extract_skips_anchor_links(self):
         """_extract_search_results skips anchor (#) links."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         html = """
         <html>
@@ -1573,7 +1574,7 @@ class TestParallelSearcherExtractSearchResults:
     def test_extract_skips_javascript_links(self):
         """_extract_search_results skips javascript: links."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         html = """
         <html>
@@ -1591,7 +1592,7 @@ class TestParallelSearcherExtractSearchResults:
     def test_extract_skips_navigation_links(self):
         """_extract_search_results skips login/signup/settings links."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         html = """
         <html>
@@ -1612,7 +1613,7 @@ class TestParallelSearcherExtractSearchResults:
     def test_extract_limits_results(self):
         """_extract_search_results limits to 20 results."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         links = "\n".join([
             f'<a href="https://result{i}.com">Search result number {i} with enough text</a>'
@@ -1627,7 +1628,7 @@ class TestParallelSearcherExtractSearchResults:
     def test_extract_truncates_long_titles(self):
         """_extract_search_results truncates titles to 200 chars."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
 
         long_title = "A" * 300
         html = f'<html><body><a href="https://test.com">{long_title}</a></body></html>'
@@ -1644,7 +1645,7 @@ class TestParallelSearcherClose:
     def test_close_calls_tab_manager_close_all(self):
         """close() calls tab_manager.close_all()."""
         mock_context = MagicMock()
-        searcher = ParallelSearcher(mock_context)
+        searcher = ParallelSearcher(mock_context, direct_connection=False)
         searcher.tab_manager = MagicMock()
 
         searcher.close()
@@ -1662,7 +1663,7 @@ class TestParallelOperationManagerInit:
     def test_init_with_defaults(self):
         """ParallelOperationManager initializes with defaults."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         assert manager.browser_context is mock_context
         assert manager.download_dir == "./downloads"
@@ -1676,14 +1677,14 @@ class TestParallelOperationManagerInit:
     def test_init_with_custom_download_dir(self):
         """ParallelOperationManager accepts custom download_dir."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context, download_dir="/custom/downloads")
+        manager = ParallelOperationManager(mock_context, direct_connection=False, download_dir="/custom/downloads")
 
         assert manager.download_dir == "/custom/downloads"
 
     def test_init_with_custom_max_tabs(self):
         """ParallelOperationManager accepts custom max_tabs."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context, max_tabs=10)
+        manager = ParallelOperationManager(mock_context, direct_connection=False, max_tabs=10)
 
         assert manager.max_tabs == 10
 
@@ -1694,7 +1695,7 @@ class TestParallelOperationManagerFetcherProperty:
     def test_fetcher_lazy_initialization(self):
         """fetcher is lazily initialized."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         assert manager._fetcher is None
 
@@ -1706,7 +1707,7 @@ class TestParallelOperationManagerFetcherProperty:
     def test_fetcher_reuses_instance(self):
         """fetcher returns same instance on multiple calls."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         fetcher1 = manager.fetcher
         fetcher2 = manager.fetcher
@@ -1716,7 +1717,7 @@ class TestParallelOperationManagerFetcherProperty:
     def test_fetcher_uses_max_tabs(self):
         """fetcher uses manager's max_tabs."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context, max_tabs=7)
+        manager = ParallelOperationManager(mock_context, direct_connection=False, max_tabs=7)
 
         fetcher = manager.fetcher
 
@@ -1725,7 +1726,7 @@ class TestParallelOperationManagerFetcherProperty:
     def test_fetcher_uses_rate_limiter(self):
         """fetcher uses manager's rate_limiter."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         fetcher = manager.fetcher
 
@@ -1734,7 +1735,7 @@ class TestParallelOperationManagerFetcherProperty:
     def test_fetcher_uses_timeout_manager(self):
         """fetcher uses manager's timeout_manager."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         fetcher = manager.fetcher
 
@@ -1747,7 +1748,7 @@ class TestParallelOperationManagerDownloaderProperty:
     def test_downloader_lazy_initialization(self):
         """downloader is lazily initialized."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         assert manager._downloader is None
 
@@ -1759,7 +1760,7 @@ class TestParallelOperationManagerDownloaderProperty:
     def test_downloader_reuses_instance(self):
         """downloader returns same instance on multiple calls."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         dl1 = manager.downloader
         dl2 = manager.downloader
@@ -1769,7 +1770,7 @@ class TestParallelOperationManagerDownloaderProperty:
     def test_downloader_uses_download_dir(self):
         """downloader uses manager's download_dir."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context, download_dir="/my/downloads")
+        manager = ParallelOperationManager(mock_context, direct_connection=False, download_dir="/my/downloads")
 
         downloader = manager.downloader
 
@@ -1778,7 +1779,7 @@ class TestParallelOperationManagerDownloaderProperty:
     def test_downloader_limits_max_parallel(self):
         """downloader limits max_parallel to min(3, max_tabs)."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context, max_tabs=10)
+        manager = ParallelOperationManager(mock_context, direct_connection=False, max_tabs=10)
 
         downloader = manager.downloader
 
@@ -1787,7 +1788,7 @@ class TestParallelOperationManagerDownloaderProperty:
     def test_downloader_max_parallel_small_max_tabs(self):
         """downloader uses max_tabs when less than 3."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context, max_tabs=2)
+        manager = ParallelOperationManager(mock_context, direct_connection=False, max_tabs=2)
 
         downloader = manager.downloader
 
@@ -1800,7 +1801,7 @@ class TestParallelOperationManagerSearcherProperty:
     def test_searcher_lazy_initialization(self):
         """searcher is lazily initialized."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         assert manager._searcher is None
 
@@ -1812,7 +1813,7 @@ class TestParallelOperationManagerSearcherProperty:
     def test_searcher_reuses_instance(self):
         """searcher returns same instance on multiple calls."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         s1 = manager.searcher
         s2 = manager.searcher
@@ -1822,7 +1823,7 @@ class TestParallelOperationManagerSearcherProperty:
     def test_searcher_limits_max_parallel(self):
         """searcher limits max_parallel to min(2, max_tabs)."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context, max_tabs=10)
+        manager = ParallelOperationManager(mock_context, direct_connection=False, max_tabs=10)
 
         searcher = manager.searcher
 
@@ -1835,7 +1836,7 @@ class TestParallelOperationManagerDelegationMethods:
     def test_fetch_pages_delegates_to_fetcher(self):
         """fetch_pages delegates to fetcher.fetch_pages."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
         manager._fetcher = MagicMock()
         mock_result = ParallelResult(total_tasks=1, completed=1, failed=0, cancelled=0)
         manager._fetcher.fetch_pages.return_value = mock_result
@@ -1848,7 +1849,7 @@ class TestParallelOperationManagerDelegationMethods:
     def test_download_files_delegates_to_downloader(self):
         """download_files delegates to downloader.download_files."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
         manager._downloader = MagicMock()
         mock_result = ParallelResult(total_tasks=1, completed=1, failed=0, cancelled=0)
         manager._downloader.download_files.return_value = mock_result
@@ -1861,7 +1862,7 @@ class TestParallelOperationManagerDelegationMethods:
     def test_search_sources_delegates_to_searcher(self):
         """search_sources delegates to searcher.search_multiple_sources."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
         manager._searcher = MagicMock()
         manager._searcher.search_multiple_sources.return_value = {"source": []}
 
@@ -1877,7 +1878,7 @@ class TestParallelOperationManagerClose:
     def test_close_nothing_when_nothing_initialized(self):
         """close() doesn't error when nothing initialized."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
 
         # Should not raise
         manager.close()
@@ -1885,7 +1886,7 @@ class TestParallelOperationManagerClose:
     def test_close_closes_fetcher(self):
         """close() closes fetcher if initialized."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
         manager._fetcher = MagicMock()
 
         manager.close()
@@ -1895,7 +1896,7 @@ class TestParallelOperationManagerClose:
     def test_close_closes_downloader(self):
         """close() closes downloader if initialized."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
         manager._downloader = MagicMock()
 
         manager.close()
@@ -1905,7 +1906,7 @@ class TestParallelOperationManagerClose:
     def test_close_closes_searcher(self):
         """close() closes searcher if initialized."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
         manager._searcher = MagicMock()
 
         manager.close()
@@ -1915,7 +1916,7 @@ class TestParallelOperationManagerClose:
     def test_close_closes_all_initialized(self):
         """close() closes all initialized components."""
         mock_context = MagicMock()
-        manager = ParallelOperationManager(mock_context)
+        manager = ParallelOperationManager(mock_context, direct_connection=False)
         manager._fetcher = MagicMock()
         manager._downloader = MagicMock()
         manager._searcher = MagicMock()
@@ -1947,7 +1948,7 @@ class TestGetParallelManager:
         reset_parallel_manager()
         mock_context = MagicMock()
 
-        result = get_parallel_manager(browser_context=mock_context)
+        result = get_parallel_manager(browser_context=mock_context, direct_connection=False)
 
         assert result is not None
         assert isinstance(result, ParallelOperationManager)
@@ -1959,7 +1960,7 @@ class TestGetParallelManager:
         reset_parallel_manager()
         mock_context = MagicMock()
 
-        result1 = get_parallel_manager(browser_context=mock_context)
+        result1 = get_parallel_manager(browser_context=mock_context, direct_connection=False)
         result2 = get_parallel_manager()
 
         assert result1 is result2
@@ -1973,7 +1974,8 @@ class TestGetParallelManager:
 
         result = get_parallel_manager(
             browser_context=mock_context,
-            download_dir="/custom/path"
+            download_dir="/custom/path",
+            direct_connection=False,
         )
 
         assert result.download_dir == "/custom/path"
@@ -1987,7 +1989,8 @@ class TestGetParallelManager:
 
         result = get_parallel_manager(
             browser_context=mock_context,
-            max_tabs=8
+            max_tabs=8,
+            direct_connection=False,
         )
 
         assert result.max_tabs == 8
@@ -2001,7 +2004,7 @@ class TestResetParallelManager:
     def test_reset_clears_manager(self):
         """reset_parallel_manager clears the global manager."""
         mock_context = MagicMock()
-        get_parallel_manager(browser_context=mock_context)
+        get_parallel_manager(browser_context=mock_context, direct_connection=False)
 
         reset_parallel_manager()
 
@@ -2013,7 +2016,7 @@ class TestResetParallelManager:
         reset_parallel_manager()  # Start clean
         mock_context = MagicMock()
 
-        manager = get_parallel_manager(browser_context=mock_context)
+        manager = get_parallel_manager(browser_context=mock_context, direct_connection=False)
         # Initialize some components
         manager._fetcher = MagicMock()
 

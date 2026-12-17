@@ -39,6 +39,10 @@ def _origin(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _without_fragment(url: str) -> str:
+    return url.split("#", 1)[0]
+
+
 class LandingLog:
     """Main-frame addresses a page reached since the last check.
 
@@ -50,18 +54,52 @@ class LandingLog:
 
     Only a change of origin is kept. The landing check judges the origin, and
     a hash or pushState change keeps it, so a script cannot grow the log.
+
+    It also keeps the response that delivered the current main document, so a
+    load that commits and then fails can still have its server judged.
     """
 
     def __init__(self) -> None:
         self._entries: List[Tuple[str, str]] = []
         self._last_origin: Optional[str] = None
+        # Main-frame navigations seen, and the response for the committed one.
+        self.navigations = 0
+        self.document_response: Any = None
+        self.document_navigation = 0
+        self._pending_response: Any = None
 
     def watch(self, page: Any, requested_url: Callable[[], str]) -> None:
         def record(frame: Any) -> None:
             if frame.parent_frame is None:
+                self.committed(frame.url)
                 self.add(frame.url, requested_url())
 
+        def respond(response: Any) -> None:
+            if response.request.is_navigation_request() and response.frame.parent_frame is None:
+                self._pending_response = response
+
+        page.on("response", respond)
         page.on("framenavigated", record)
+
+    def committed(self, url: str) -> None:
+        """Note a main-frame navigation to ``url`` and match it to its response.
+
+        A navigation with no matching response, such as a hash change or a
+        page restored from history, gets none: document_since reports it as
+        a navigation with an unknown response.
+        """
+        self.navigations += 1
+        pending, self._pending_response = self._pending_response, None
+        if pending is not None and _without_fragment(pending.url) == _without_fragment(url):
+            self.document_response, self.document_navigation = pending, self.navigations
+
+    def document_since(self, mark: int) -> Tuple[bool, Any]:
+        """Whether a main-frame navigation happened after ``mark``, and the
+        response for the document it committed, or None when none matched."""
+        if self.navigations <= mark:
+            return False, None
+        response = self.document_response if self.document_navigation > mark else None
+        return True, response
 
     def add(self, url: str, requested_url: str) -> None:
         origin = _origin(url)
