@@ -142,12 +142,17 @@ class LLM:
         except ImportError:
             raise ProviderNotInstalledError("xai", "openai")
 
-    def generate(self, system_prompt: str, user_message: str) -> str:
+    def generate(
+        self, system_prompt: str, user_message: str, *,
+        json_schema: Optional[dict] = None, num_ctx: Optional[int] = None,
+    ) -> str:
         """Generate a response from the LLM.
 
         Args:
             system_prompt: System-level instructions for the LLM
             user_message: The user's message/prompt to respond to
+            json_schema: Ollama only: the reply must match this JSON schema.
+            num_ctx: Ollama only: the context size in tokens for this call.
 
         Returns:
             The generated text response from the LLM
@@ -164,7 +169,12 @@ class LLM:
                 }.get(self._provider_type)
                 if call is None:
                     raise provider_error(self.config.provider, "configuration", "Unsupported provider")
-                return self._require_text(call(system_prompt, user_message))
+                # Other providers have no such options, so they get the plain call.
+                extra = {} if self._provider_type != "ollama" else {
+                    name: value for name, value in (("json_schema", json_schema), ("num_ctx", num_ctx))
+                    if value is not None
+                }
+                return self._require_text(call(system_prompt, user_message, **extra))
             except Exception as exc:
                 error = classify_error(self.config.provider, exc)
                 error.details["attempts"] = attempt + 1
@@ -179,7 +189,10 @@ class LLM:
             raise provider_error(self.config.provider, "empty_output", "Model returned no usable text. Check model capabilities and output budget.")
         return text
 
-    def _call_ollama(self, system_prompt: str, user_message: str) -> str:
+    def _call_ollama(
+        self, system_prompt: str, user_message: str, *,
+        json_schema: Optional[dict] = None, num_ctx: Optional[int] = None,
+    ) -> str:
         """Call Ollama API with GPU acceleration."""
         options = {
             "temperature": self.config.temperature,
@@ -189,6 +202,9 @@ class LLM:
         # Enable GPU acceleration if configured
         if self.config.use_gpu:
             options["num_gpu"] = self.config.num_gpu_layers
+        if num_ctx is not None:
+            options["num_ctx"] = num_ctx
+        extra = {} if json_schema is None else {"format": json_schema}
 
         response = self._client.chat(
             model=self.config.model,
@@ -196,10 +212,19 @@ class LLM:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message}
             ],
-            options=options
+            options=options,
+            **extra,
         )
         if response.get("done_reason") == "length":
             raise self._output_limit()
+        used = response.get("prompt_eval_count")
+        # Ollama cuts a prompt that does not fit and says nothing, so a full context is a failure.
+        if num_ctx is not None and isinstance(used, int) and used + self.config.max_tokens > num_ctx:
+            raise provider_error(
+                "ollama", "context_limit",
+                f"The prompt used {used} of {num_ctx} context tokens, leaving too little room for the answer, "
+                "so part of it may have been cut. No answer was accepted.",
+            )
         return self._require_text(response["message"]["content"])
 
     def complete(self, prompt: str) -> str:

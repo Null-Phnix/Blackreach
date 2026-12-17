@@ -882,3 +882,46 @@ class TestLLMCompleteMethod:
         with patch.object(llm, 'generate', return_value="response"):
             result = llm.complete("prompt")
             assert isinstance(result, str)
+
+
+class TestOllamaBriefOptions:
+    """The brief asks Ollama for a schema and a context size. Other callers send neither."""
+
+    def make(self, prompt_tokens=100):
+        llm = LLM.__new__(LLM)
+        llm.config = LLMConfig(provider="ollama", max_tokens=2048)
+        llm._provider_type = "ollama"
+        llm._client = MagicMock()
+        llm._client.chat.return_value = {"message": {"content": "{}"}, "prompt_eval_count": prompt_tokens}
+        return llm
+
+    def test_schema_and_context_size_reach_ollama(self):
+        llm = self.make()
+        llm.generate("system", "user", json_schema={"type": "object"}, num_ctx=8192)
+        kwargs = llm._client.chat.call_args.kwargs
+        assert kwargs["format"] == {"type": "object"} and kwargs["options"]["num_ctx"] == 8192
+
+    def test_plain_call_sends_neither(self):
+        llm = self.make()
+        llm.generate("system", "user")
+        kwargs = llm._client.chat.call_args.kwargs
+        assert "format" not in kwargs and "num_ctx" not in kwargs["options"]
+
+    def test_other_providers_get_the_plain_call(self):
+        llm = LLM.__new__(LLM)
+        llm.config = LLMConfig(provider="openai", max_retries=1)
+        llm._provider_type = "openai"
+        seen = []
+        llm._call_openai = lambda *args, **kwargs: seen.append(kwargs) or "ok"
+        assert llm.generate("system", "user", json_schema={"type": "object"}, num_ctx=8192) == "ok"
+        assert seen == [{}]
+
+    def test_a_full_context_is_refused(self):
+        # 6200 prompt tokens and 2048 for the answer do not fit in 8192.
+        llm = self.make(prompt_tokens=6200)
+        llm.config.max_retries = 1
+        with pytest.raises(ProviderError, match="may have been cut"):
+            llm.generate("system", "user", num_ctx=8192)
+
+    def test_a_prompt_with_room_to_answer_is_accepted(self):
+        assert self.make(prompt_tokens=6100).generate("system", "user", num_ctx=8192) == "{}"

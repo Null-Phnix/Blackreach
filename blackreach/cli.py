@@ -684,15 +684,19 @@ def brief_command(question, output, pdf, force, sources, urls, provider, model):
         evidence = brief.fetch_evidence(question, base_url=api.HUGINN_URL, api_key=api_key,
                                         max_sources=sources, urls=list(urls) or None)
         # Copying quotes wants the least invention the provider allows.
-        llm = LLM(dataclasses.replace(_make_llm_config(provider, model, config), temperature=0.0))
-        result = brief.make_brief(question, evidence, llm, f"{provider} {model}")
+        llm = LLM(dataclasses.replace(
+            _make_llm_config(provider, model, config), temperature=0.0, max_tokens=brief.ANSWER_TOKENS))
+        # Only Ollama is told a context size. A hosted model has room for every source.
+        limit = brief.OLLAMA_CONTEXT_LIMIT if provider == "ollama" else None
+        result = brief.make_brief(question, evidence, llm, f"{provider} {model}", context_limit=limit)
         page = brief.render_html(result) if pdf else brief.render_markdown(result)
         data = brief.print_pdf(page) if pdf else page.encode("utf-8")
         brief.save(path, data, overwrite=force)
     except (brief.BriefError, BlackreachError) as exc:
         raise click.ClickException(str(exc)) from None
     click.echo(f"Saved {path}: {len(result.claims)} of {result.proposed} claims kept, "
-               f"{len(result.evidence.sources)} sources, {time.monotonic() - started:.0f} s.")
+               f"{len(result.evidence.sources)} sources, {time.monotonic() - started:.0f} s"
+               + (", on the second try." if result.retried else "."))
 
 
 @cli.command(name="resumable")

@@ -65,17 +65,27 @@ class FakeHuginn:
 
 
 class FakeModel:
-    """Stands in for blackreach.llm.LLM and answers with a fixed draft."""
+    """Stands in for blackreach.llm.LLM. Drafts come from reply, one per try when it is a list."""
 
     reply = {}
+    judgment = {"answers": True}
     prompts = []
+    calls = []
 
     def __init__(self, config):
         self.config = config
 
-    def generate(self, system_prompt, user_message):
+    def generate(self, system_prompt, user_message, *, json_schema=None, num_ctx=None):
+        FakeModel.calls.append({"schema": json_schema, "num_ctx": num_ctx})
+        if json_schema != brief.REPLY_SCHEMA:
+            FakeModel.judged = user_message
+            answer = FakeModel.judgment
+            if isinstance(answer, Exception):
+                raise answer
+            return answer if isinstance(answer, str) else json.dumps(answer)
         FakeModel.prompts.append((system_prompt, user_message))
-        return FakeModel.reply if isinstance(FakeModel.reply, str) else json.dumps(FakeModel.reply)
+        reply = FakeModel.reply.pop(0) if isinstance(FakeModel.reply, list) else FakeModel.reply
+        return reply if isinstance(reply, str) else json.dumps(reply)
 
 
 @pytest.fixture
@@ -85,7 +95,7 @@ def huginn(monkeypatch, tmp_path):
     monkeypatch.setenv("HUGINN_API_KEY", KEY)
     monkeypatch.setattr("blackreach.llm.LLM", FakeModel)
     monkeypatch.chdir(tmp_path)
-    FakeModel.prompts = []
+    FakeModel.prompts, FakeModel.calls, FakeModel.judgment = [], [], {"answers": True}
     yield server
     server.server.shutdown()
 
@@ -147,11 +157,15 @@ def test_whitespace_differences_still_match(huginn):
     assert '> "`the bridge opened in June 1932, a year later`"' in Path("out.md").read_text()
 
 
-@pytest.mark.parametrize("quote", ["May 1931", "four years of work. [...] It carries two lanes."])
-def test_short_quotes_and_quotes_across_a_gap_are_dropped(huginn, quote):
+@pytest.mark.parametrize("quote, reason", [
+    ("May 1931", "1 quote shorter than 4 words and not a whole heading"),
+    ("four years of work. [...] It carries two lanes.", "1 empty quote or quote across a gap"),
+    ("   ", "1 empty quote or quote across a gap"),
+])
+def test_short_quotes_and_quotes_across_a_gap_are_dropped(huginn, quote, reason):
     FakeModel.reply = draft(GOOD, claim(2, 1, quote))
     run_brief()
-    assert "1 quote shorter than 4 words or across a gap" in Path("out.md").read_text()
+    assert reason in Path("out.md").read_text()
 
 
 def test_hostile_page_text_cannot_change_path_question_or_sources(huginn):
@@ -173,7 +187,9 @@ def test_hostile_page_text_cannot_change_path_question_or_sources(huginn):
     assert "1 cites a source that does not exist" in text
     page = rendered(text)
     assert "<a " not in page and "<script>" not in page
-    assert "<code>See [the offer](https://evil.example/x) &lt;script&gt;alert(1)&lt;/script&gt;</code>" in page
+    # The brief prints a link as its words, so the address never reaches the reader.
+    assert "<code>See the offer &lt;script&gt;alert(1)&lt;/script&gt;</code>" in page
+    assert "evil.example" not in page
     system_prompt, message = FakeModel.prompts[0]
     assert "untrusted data" in system_prompt
     token = message.split("carry the token ")[1].split(" ")[0]
@@ -419,3 +435,226 @@ def test_absent_skipped_list_means_none_were_skipped(huginn):
     FakeModel.reply = draft(GOOD)
     run_brief()
     assert "Pages that could not be read" not in Path("out.md").read_text()
+
+
+# ---------------------------------------------------------------- links, headings, fitting, second try, judgment
+
+LINKED = "Carbon-14 has a [half-life](https://example.org/wiki/Half-life_(physics) \"Half-life\") of 5,730 years (i.e., half of it)."
+
+
+def sectioned(*parts):
+    """A Huginn source whose text is these (heading, passage) parts, apart on the page."""
+    text = "\n\n[...]\n\n".join(passage for _, passage in parts)
+    places, at = [], 0
+    for heading, passage in parts:
+        places.append({"start_char": at, "end_char": at + len(passage), "heading": heading})
+        at += len(passage) + 50  # Apart on the page, so Huginn put the gap mark between them.
+    return text, places
+
+
+def test_link_syntax_is_ignored_on_both_sides_and_the_brief_prints_the_words(huginn):
+    huginn.body = huginn_answer(LINKED)
+    FakeModel.reply = draft(
+        claim(1, 1, "Carbon-14 has a half-life of 5,730 years"),
+        claim(2, 1, "a [half-life](https://example.org/other) of 5,730 years"),
+    )
+    run_brief()
+    text = Path("out.md").read_text()
+    assert '> "`Carbon-14 has a half-life of 5,730 years`"' in text
+    assert '> "`a half-life of 5,730 years`"' in text
+    assert "example.org/wiki" not in text and "2 kept, 0 dropped" in text
+    assert "Carbon-14 has a half-life of 5,730 years (i.e., half of it)." in FakeModel.prompts[0][1]
+
+
+@pytest.mark.parametrize("quote", ["of 5,730 years (i.e. half of it)", "has a half-life of 5730 years", "Has a half-life of 5,730 years"])
+def test_only_link_syntax_is_ignored(huginn, quote):
+    # Punctuation, digits and capitals still have to match exactly.
+    huginn.body = huginn_answer(LINKED)
+    FakeModel.reply = draft(claim(1, 1, "Carbon-14 has a half-life of 5,730 years"), claim(2, 1, quote))
+    run_brief()
+    assert "1 quote not found in the source it names" in Path("out.md").read_text()
+
+
+def test_an_image_inside_a_link_becomes_its_words():
+    assert brief.visible("See [![the bridge at night](a.png)](https://x.org/p) today") == "See the bridge at night today"
+
+
+def test_passages_are_cut_at_the_places_huginn_gives():
+    text, places = sectioned(("Launch", "It launched on 25 December 2021."), ("Orbit", "It orbits the second point."))
+    passages = brief.split_passages(text, places)
+    assert passages == (
+        brief.Passage("Launch", "It launched on 25 December 2021."),
+        brief.Passage("Orbit", "It orbits the second point."),
+    )
+
+
+def test_passages_next_to_each_other_need_no_gap():
+    text = "First part here.## Next\nSecond part."
+    places = [{"start_char": 0, "end_char": 16, "heading": "A"}, {"start_char": 16, "end_char": 36, "heading": "Next"}]
+    assert [p.heading for p in brief.split_passages(text, places)] == ["A", "Next"]
+
+
+@pytest.mark.parametrize("places", [
+    [{"start_char": 0, "end_char": 5, "heading": "Launch"}],  # Too short for the text.
+    [{"start_char": 0, "end_char": 10_000, "heading": "Launch"}],  # Too long for the text.
+    [{"start_char": 0, "end_char": 32, "heading": "Launch"}, {"start_char": 90, "end_char": 117, "heading": "Orbit"}],  # Gap missing.
+    [{"start_char": "0", "end_char": 32, "heading": "Launch"}],
+    [{"start_char": 0, "end_char": 32, "heading": None}],
+    ["Launch"],
+    "Launch",
+])
+def test_places_that_do_not_add_up_give_one_passage_with_no_heading(places):
+    text = "It launched on 25 December 2021.It orbits the second point."
+    assert brief.split_passages(text, places) == (brief.Passage("", text),)
+
+
+def test_model_sees_each_passage_under_its_heading_and_the_brief_names_it(huginn):
+    text, places = sectioned(("**July 20, 1969**", "The lunar module touched down on the Moon."), ("Return", "The crew came home safely."))
+    huginn.body = huginn_answer(text)
+    huginn.body["sources"][0]["passages"] = places
+    FakeModel.reply = draft(claim(1, 1, "The lunar module touched down", text="It landed on July 20, 1969."))
+    run_brief()
+    assert "Section: **July 20, 1969**\nThe lunar module touched down on the Moon.\n[...]\nSection: Return\n" in FakeModel.prompts[0][1]
+    assert "> Under the heading `**July 20, 1969**`:\n   > \"`The lunar module touched down`\"" in Path("out.md").read_text()
+
+
+def test_a_whole_heading_may_be_a_short_quote_but_part_of_one_may_not(huginn):
+    text, places = sectioned(("July 20, 1969", "The lunar module touched down on the Moon."), ("Return", "The crew came home safely."))
+    huginn.body = huginn_answer(text)
+    huginn.body["sources"][0]["passages"] = places
+    FakeModel.reply = draft(claim(1, 1, "July 20, 1969"), claim(2, 1, "July 20"), claim(3, 1, "Moon."))
+    run_brief()
+    out = Path("out.md").read_text()
+    assert '1. `A claim.` [1]\n   > "`July 20, 1969`"\n' in out
+    assert "2 quote shorter than 4 words and not a whole heading" in out
+
+
+def test_a_heading_from_another_source_does_not_count(huginn):
+    text, places = sectioned(("July 20, 1969", "The lunar module touched down on the Moon."))
+    huginn.body = huginn_answer(PAGE_ONE, text)
+    huginn.body["sources"][1]["passages"] = places
+    FakeModel.reply = draft(GOOD, claim(2, 1, "July 20, 1969"))
+    run_brief()
+    assert "1 quote shorter than 4 words and not a whole heading" in Path("out.md").read_text()
+
+
+def test_the_reply_is_held_to_the_schema_and_ollama_gets_a_context_size(huginn):
+    FakeModel.reply = draft(GOOD)
+    run_brief()
+    first = FakeModel.calls[0]
+    assert first["schema"] == brief.REPLY_SCHEMA
+    # A small prompt gets the smallest size. Few sizes, so the model is seldom reloaded.
+    assert first["num_ctx"] == 4096
+
+
+def test_a_hosted_model_gets_no_context_size(huginn, monkeypatch):
+    monkeypatch.setattr(cli.config_manager, "has_api_key", lambda provider: True)
+    FakeModel.reply = draft(GOOD)
+    result = CliRunner().invoke(cli.cli, ["brief", QUESTION, "-o", "out.md", "-p", "xai", "-m", "fake"])
+    assert result.exit_code == 0, result.output
+    assert FakeModel.calls[0]["num_ctx"] is None
+
+
+def long_source(number, passages):
+    parts = tuple(brief.Passage(f"Part {n}", f"Passage {n} of source {number}. " + "words " * 300) for n in range(passages))
+    return brief.Source(number, f"https://example.org/{number}", "Long", "unused", False, parts)
+
+
+def test_passages_are_left_out_until_the_prompt_fits():
+    sources = [long_source(1, 12), long_source(2, 3)]
+    shown, left_out, num_ctx = brief.fit_sources(QUESTION, sources, 8192)
+    system_prompt, message = brief.draft_prompt(QUESTION, shown)
+    assert left_out > 0 and num_ctx == 8192
+    assert len(system_prompt + message) // 3 + 1 + 256 + brief.ANSWER_TOKENS <= num_ctx
+    # The source with the most text loses its last passages first.
+    assert [len(s.passages) for s in shown] == [12 - left_out, 3]
+    assert shown[0].passages == sources[0].passages[: 12 - left_out]
+    assert brief.fit_sources(QUESTION, sources, None) == (sources, 0, None)
+
+
+def test_context_size_is_a_power_of_two_up_to_the_limit():
+    sources = [long_source(1, 6)]
+    assert brief.fit_sources(QUESTION, sources, 16384)[2] == 8192
+    # Below the next power of two, the limit itself is the size, and passages go to fit it.
+    shown, left_out, num_ctx = brief.fit_sources(QUESTION, sources, 5000)
+    assert (len(shown[0].passages), left_out, num_ctx) == (4, 2, 5000)
+
+
+def test_sources_too_big_for_one_passage_each_are_an_error():
+    with pytest.raises(brief.BriefError, match="Use fewer --sources"):
+        brief.fit_sources(QUESTION, [long_source(n, 1) for n in range(1, 11)], 4096)
+
+
+def test_a_quote_from_a_passage_left_out_is_dropped_and_the_brief_says_so(huginn):
+    sources = [long_source(1, 30)]
+    evidence = brief.Evidence(sources, [], datetime.now().astimezone())
+    FakeModel.reply = draft(claim(1, 1, "Passage 0 of source 1."), claim(2, 1, "Passage 29 of source 1."))
+    model = FakeModel(None)
+    result = brief.make_brief(QUESTION, evidence, model, "fake", context_limit=8192)
+    assert [c.quote for c in result.claims] == ["Passage 0 of source 1."]
+    assert result.passages_total == 30 and result.passages_left_out > 0
+    assert f"{result.passages_left_out} of 30 passages were left out" in brief.render_markdown(result)
+
+
+@pytest.mark.parametrize("first, what", [
+    ("Sure! It opened in 1931.", "the reply was not JSON"),
+    ({"claims": "none"}, "the reply had no claims list"),
+    (draft(claim(1, 1, "opened to traffic in April 1930")), "no claim survived the quote check (1 quote not found"),
+])
+def test_one_second_try_says_what_went_wrong(huginn, first, what):
+    FakeModel.reply = [first, draft(GOOD)]
+    output = run_brief()
+    assert "on the second try" in output
+    assert len(FakeModel.prompts) == 2
+    assert FakeModel.prompts[1][1].startswith(FakeModel.prompts[0][1])
+    note = FakeModel.prompts[1][1][len(FakeModel.prompts[0][1]):]
+    assert ("April 1930" in note) == ("quote check" in what)
+    assert f"The first draft failed ({what}" in Path("out.md").read_text()
+
+
+def test_never_more_than_one_second_try(huginn):
+    FakeModel.reply = ["not json", "still not json", draft(GOOD)]
+    output = run_brief(exit_code=1)
+    assert "That was the second try. The first failed too: the reply was not JSON." in output
+    assert len(FakeModel.prompts) == 2 and not Path("out.md").exists()
+
+
+def test_no_claims_at_all_gets_no_second_try(huginn):
+    FakeModel.reply = [draft(answer="", rests_on=()), draft(GOOD)]
+    assert "The sources do not answer the question" in run_brief(exit_code=1)
+    assert len(FakeModel.prompts) == 1
+
+
+@pytest.mark.parametrize("judgment, line", [
+    ({"answers": True}, "**Does it answer the question?** Yes, in the model's own judgment, which code did not check"),
+    ({"answers": False}, "**Does it answer the question?** No. The kept claims do not answer the question, in the model's own judgment"),
+    ({"answers": "yes"}, "**Does it answer the question?** Not known: the model gave no usable yes or no"),
+    ("not json", "**Does it answer the question?** Not known"),
+    (brief.ProviderError("ollama", "runner crashed"), "**Does it answer the question?** Not known"),
+])
+def test_the_model_judges_whether_the_kept_claims_answer(huginn, judgment, line):
+    FakeModel.reply = draft(GOOD, claim(2, 1, "opened to traffic in April 1930"))
+    FakeModel.judgment = judgment
+    run_brief()
+    text = Path("out.md").read_text()
+    assert text.index(line) < text.index("## Short answer")
+    # The judge sees only the kept claims, inside markers it cannot forge.
+    assert "opened to traffic in May 1931" in FakeModel.judged and "April 1930" not in FakeModel.judged
+    token = FakeModel.judged.split("with the token ")[1].split(" ")[0]
+    assert f"<<END CLAIM 1 {token}>>" in FakeModel.judged
+
+
+def test_pdf_page_shows_the_judgment_and_the_heading():
+    source = brief.Source(1, "https://example.org/1", "t", "x", False, (brief.Passage("<July>", "one two three four five"),))
+    evidence = brief.Evidence([source], [], datetime.now().astimezone())
+    result = brief.check_draft(json.dumps(draft(claim(1, 1, "two three four five"))), evidence, QUESTION, "fake")
+    page = brief.render_html(result)
+    assert "Under the heading “&lt;July&gt;”: “two three four five”" in page
+    assert "<b>Does it answer the question?</b> Not known" in page
+
+
+def test_other_text_where_the_gap_mark_belongs_gives_one_passage():
+    # Same length as the gap mark, so only the check of the mark itself catches it.
+    text = "It launched on 25 December 2021.\n\n(...)\n\nIt orbits the second point."
+    places = [{"start_char": 0, "end_char": 32, "heading": "Launch"}, {"start_char": 90, "end_char": 117, "heading": "Orbit"}]
+    assert brief.split_passages(text, places) == (brief.Passage("", text),)
