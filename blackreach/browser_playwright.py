@@ -33,7 +33,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from blackreach.artifact_files import DownloadRoot
 from blackreach.browser_config import ProxyConfig, ProxyRotator
 from blackreach.browser_config import ProxyType as ProxyType
-from blackreach.browser_landing import UNVERIFIABLE_PEER, LandingLog, response_peer
+from blackreach.browser_landing import LandingLog
 from blackreach.cloudflare_bypass import CloudflareBypasser
 from blackreach.detection import SiteDetector, SiteType, get_site_characteristics
 from blackreach.download_transport import fetch_download, sanitize_filename, save_browser_download
@@ -632,17 +632,14 @@ class Hand:
     def _goto_with_retry(self, url: str, handle_popups: bool = True, wait_for_content: bool = True) -> dict:
         """Load ``url`` once. A failure can follow a committed navigation, so
         the landing is checked before the error reaches the retry."""
-        mark = self._landings.navigations
         try:
             return self._load(url, handle_popups=handle_popups, wait_for_content=wait_for_content)
         except PrivateNetworkError:
             raise
         except Exception:
             # goto raised, so its response is lost. A document it committed is
-            # judged by the response the page reported, and fails closed when
-            # none matched.
-            committed, response = self._landings.document_since(mark)
-            self.refuse_private_landing(response, peer_required=committed)
+            # judged by the response the page reported.
+            self.refuse_private_landing()
             raise
 
     def _load(self, url: str, handle_popups: bool = True, wait_for_content: bool = True) -> dict:
@@ -750,9 +747,7 @@ class Hand:
         so the mark is None. It exists so the agent treats both backends alike."""
         self.refuse_private_landing()
 
-    def refuse_private_landing(
-        self, response: Optional[Response] = None, peer_required: bool = False, read_mark: None = None
-    ) -> None:
+    def refuse_private_landing(self, response: Optional[Response] = None, read_mark: None = None) -> None:
         """Leave a private-network page the caller did not ask for, then raise.
 
         Every main-frame address the page reached since the last check is
@@ -764,13 +759,13 @@ class Hand:
         can keep the same document. A tab that cannot be left is closed, so no
         later read can see the page.
 
-        ``peer_required`` says a new document committed, so a missing
-        ``response`` means its server is unknown, not that there was none.
+        A document this check has not judged before is judged by its server,
+        however it arrived, including one that committed after a goto failed.
         ``read_mark`` is accepted for the agent and not needed here, since the
         landing log already covers the read.
         """
         landed = self.page.url
-        peer = self._peer_address(response, peer_required)
+        peer = self._peer_address(response)
         reached = self._landings.take_private()
         if not is_private_landing(landed, self._requested_url, peer):
             if reached is None:
@@ -795,17 +790,15 @@ class Hand:
                 self.page.close()
         raise PrivateNetworkError(landed)
 
-    def _peer_address(self, response: Optional[Response], required: bool = False) -> Optional[str]:
-        """The IP that served ``response``, when it names the site.
+    def _peer_address(self, response: Optional[Response]) -> Optional[str]:
+        """The IP that served the current document, when it names the site.
 
         Behind a proxy it is the proxy's IP, and a borrowed browser over CDP
         can have a proxy this process does not know about.
         """
         if self._current_proxy is not None or self.use_cdp:
             return None
-        if response is None and required:
-            return UNVERIFIABLE_PEER
-        return response_peer(response)
+        return self._landings.current_peer(response)
 
     def _watch_landings(self) -> None:
         self._landings = LandingLog()

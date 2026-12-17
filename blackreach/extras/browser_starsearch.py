@@ -63,12 +63,16 @@ GOTO_TIMEOUT_MS = 30_000
 
 # A read mark lives on the document's window under a random name. pagehide
 # fires whenever the tab leaves the document, including into the back-forward
-# cache, so a document that came back still shows it was left.
+# cache, so a document that came back still shows it was left. The check
+# removes the mark's listener, so a long session on one page keeps none.
 _READ_MARK_SCRIPT = """(() => {
   const mark = %s;
   let left = false;
-  addEventListener('pagehide', () => { left = true; }, true);
-  Object.defineProperty(window, mark, { value: () => !left });
+  const hide = () => { left = true; };
+  addEventListener('pagehide', hide, true);
+  Object.defineProperty(window, mark, {
+    value: () => { removeEventListener('pagehide', hide, true); return !left; },
+  });
   return location.href;
 })()"""
 _READ_CHECK_SCRIPT = """(() => {

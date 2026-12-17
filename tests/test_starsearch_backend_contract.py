@@ -413,7 +413,14 @@ def test_read_that_stayed_on_its_document_is_kept(tmp_path):
     assert hand.refuse_private_landing(read_mark=mark) == "https://8.8.8.8/start"
 
 
-@pytest.mark.parametrize("state", [None, "garbage", {"href": "https://8.8.8.8/start"}])
+@pytest.mark.parametrize("state", [
+    None,
+    "garbage",
+    {"href": "https://8.8.8.8/start"},
+    {"href": "https://8.8.8.8/start", "intact": "false"},
+    {"href": "https://8.8.8.8/start", "intact": "true"},
+    {"href": "https://8.8.8.8/start", "intact": 1},
+])
 def test_read_check_that_cannot_be_read_fails_closed(tmp_path, state):
     from blackreach.exceptions import PrivateNetworkError
 

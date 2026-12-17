@@ -15,7 +15,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, Optional
 
-from blackreach.browser_landing import UNVERIFIABLE_PEER, LandingLog, response_peer
+from blackreach.browser_landing import LandingLog, response_peer
 from blackreach.exceptions import PrivateNetworkError
 from blackreach.ssrf import is_private_landing
 
@@ -322,7 +322,6 @@ class SyncTabManager:
             tab.status = TabStatus.LOADING
             tab.requested_url = url
             page = tab.page  # Capture stable reference under lock
-            landings, mark = tab.landings, tab.landings.navigations
 
         try:
             try:
@@ -331,8 +330,7 @@ class SyncTabManager:
                 # A failed load can follow a committed navigation. goto's
                 # response is lost, so the one the page reported is judged,
                 # and a committed document with none fails closed.
-                committed, response = landings.document_since(mark)
-                self._leave_if_private(tab_id, page, url, response, peer_required=committed)
+                self._leave_if_private(tab_id, page, url)
                 raise
             self._leave_if_private(tab_id, page, url, response)
             with self._lock:
@@ -364,13 +362,13 @@ class SyncTabManager:
         self._leave_if_private(tab_id, page, requested)
         return result
 
-    def _leave_if_private(
-        self, tab_id: str, page: Any, requested_url: str, response: Any = None, peer_required: bool = False
-    ) -> None:
+    def _leave_if_private(self, tab_id: str, page: Any, requested_url: str, response: Any = None) -> None:
         """Blank a tab that shows a private page the caller did not ask for, then raise.
 
         Callers read tabs even after a failed navigation, so a tab that cannot
-        be blanked is closed and removed from the pool.
+        be blanked is closed and removed from the pool. A document no check
+        has judged yet is judged by its server, including one that committed
+        after a failed load.
         """
         with self._lock:
             tab = self.tabs.get(tab_id)
@@ -378,7 +376,7 @@ class SyncTabManager:
         landed = page.url
         peer = None
         if self.direct_connection:
-            peer = UNVERIFIABLE_PEER if response is None and peer_required else response_peer(response)
+            peer = tab.landings.current_peer(response) if tab is not None else response_peer(response)
         if not is_private_landing(landed, requested_url, peer):
             if reached is None:
                 return

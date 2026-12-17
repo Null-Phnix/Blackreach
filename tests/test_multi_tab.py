@@ -1280,7 +1280,7 @@ class TestSyncTabManagerPeerAndReadRace:
         manager, tab, page = self._manager()
 
         handlers = dict(call.args for call in page.on.call_args_list)
-        assert set(handlers) == {"framenavigated", "response"}
+        assert set(handlers) == {"framenavigated", "request", "response"}
         record = handlers["framenavigated"]
         record(Mock(parent_frame=None, url="http://127.0.0.1:8080/"))
         record(Mock(parent_frame=Mock(), url="http://10.0.0.1/"))
@@ -1315,10 +1315,23 @@ class TestSyncTabManagerConnectionMode:
             get_parallel_manager(browser_context=Mock())
         assert get_parallel_manager() is None
 
-    def test_failed_load_that_committed_is_judged_by_the_reported_response(self, monkeypatch):
-        import socket
+    @pytest.mark.parametrize("direct", [True, False])
+    def test_parallel_manager_passes_its_connection_mode_to_every_tab_manager(self, direct):
+        from blackreach.parallel_ops import get_parallel_manager, reset_parallel_manager
 
-        from playwright.sync_api import Error as PlaywrightError
+        reset_parallel_manager()
+        try:
+            manager = get_parallel_manager(browser_context=Mock(), direct_connection=direct)
+            assert manager.fetcher.tab_manager.direct_connection is direct
+            assert manager.downloader.tab_manager.direct_connection is direct
+            assert manager.searcher.tab_manager.direct_connection is direct
+        finally:
+            reset_parallel_manager()
+
+    def _direct_tab(self, monkeypatch):
+        """A direct-connection tab, and a function that plays a page event
+        through the handlers the tab registered."""
+        import socket
 
         monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
@@ -1329,46 +1342,85 @@ class TestSyncTabManagerConnectionMode:
         context.new_page.return_value = page
         manager = SyncTabManager(context, direct_connection=True)
         tab = manager.create_tab()
-        reported = Mock(url="https://rebind.example/", from_service_worker=False)
-        reported.server_addr.return_value = {"ipAddress": "127.0.0.1", "port": 80}
+        handlers = {call.args[0]: call.args[1] for call in page.on.call_args_list}
 
-        def commit_then_time_out(url, **kwargs):
+        def load(url, ip=None):
+            """A new document: its request, its response when ``ip`` is set, its commit."""
+            request = Mock()
+            request.is_navigation_request.return_value = True
+            request.frame.parent_frame = None
+            handlers["request"](request)
+            if ip is not None:
+                response = Mock(url=url, request=request, from_service_worker=False)
+                response.server_addr.return_value = {"ipAddress": ip, "port": 443}
+                handlers["response"](response)
+            page.url = url
+            handlers["framenavigated"](Mock(parent_frame=None, url=url))
+
+        return manager, tab, page, load
+
+    def _commit_then_time_out(self, page, *loads):
+        from playwright.sync_api import Error as PlaywrightError
+
+        def goto(url, **kwargs):
             if url == "about:blank":
                 page.url = url
                 return None
-            tab.landings._pending_response = reported
-            tab.landings.committed("https://rebind.example/")
-            page.url = "https://rebind.example/"
+            for load in loads:
+                load()
             raise PlaywrightError("Timeout 30000ms exceeded")
 
-        page.goto.side_effect = commit_then_time_out
+        page.goto.side_effect = goto
+
+    def test_failed_load_that_committed_is_judged_by_the_reported_response(self, monkeypatch):
+        manager, tab, page, load = self._direct_tab(monkeypatch)
+        self._commit_then_time_out(page, lambda: load("https://rebind.example/", ip="127.0.0.1"))
+
         assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
         assert "private network" in manager.tabs[tab.tab_id].error
         page.goto.assert_called_with("about:blank", wait_until="commit")
 
+    def test_failed_load_that_committed_on_a_public_server_keeps_its_error(self, monkeypatch):
+        manager, tab, page, load = self._direct_tab(monkeypatch)
+        self._commit_then_time_out(page, lambda: load("https://rebind.example/", ip="93.184.216.34"))
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "Timeout" in manager.tabs[tab.tab_id].error
+        assert page.url == "https://rebind.example/"
+
     def test_failed_load_that_committed_with_no_response_fails_closed(self, monkeypatch):
-        import socket
+        manager, tab, page, load = self._direct_tab(monkeypatch)
+        self._commit_then_time_out(page, lambda: load("https://rebind.example/"))
 
-        from playwright.sync_api import Error as PlaywrightError
-
-        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
-        ])
-        page = Mock()
-        page.url = "about:blank"
-        context = Mock()
-        context.new_page.return_value = page
-        manager = SyncTabManager(context, direct_connection=True)
-        tab = manager.create_tab()
-
-        def commit_then_time_out(url, **kwargs):
-            if url == "about:blank":
-                page.url = url
-                return None
-            tab.landings.committed("https://rebind.example/")
-            page.url = "https://rebind.example/"
-            raise PlaywrightError("Timeout 30000ms exceeded")
-
-        page.goto.side_effect = commit_then_time_out
         assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
         assert "private network" in manager.tabs[tab.tab_id].error
+
+    def test_failed_load_judges_the_last_document_and_the_tab_stays_unreadable(self, monkeypatch):
+        manager, tab, page, load = self._direct_tab(monkeypatch)
+        self._commit_then_time_out(
+            page,
+            lambda: load("https://rebind.example/", ip="93.184.216.34"),
+            lambda: load("https://rebind.example/next"),
+        )
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "private network" in manager.tabs[tab.tab_id].error
+        assert page.url == "about:blank"
+        page.content.return_value = "<p>blank</p>"
+        assert manager.read_tab(tab.tab_id)["url"] == "about:blank"
+
+    def test_document_that_commits_after_the_load_gave_up_is_judged_by_read_tab(self, monkeypatch):
+        from playwright.sync_api import Error as PlaywrightError
+
+        manager, tab, page, load = self._direct_tab(monkeypatch)
+        page.goto.side_effect = PlaywrightError("Timeout 30000ms exceeded")
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "Timeout" in manager.tabs[tab.tab_id].error
+
+        page.goto.side_effect = None
+        load("https://rebind.example/", ip="127.0.0.1")
+        page.content.return_value = "<p>SECRET</p>"
+        with pytest.raises(PrivateNetworkError):
+            manager.read_tab(tab.tab_id)
+        page.content.assert_not_called()
+        page.goto.assert_called_with("about:blank", wait_until="commit")

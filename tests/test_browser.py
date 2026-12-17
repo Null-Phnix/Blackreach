@@ -3386,6 +3386,7 @@ class TestGotoPrivateLandingRound4:
             if url == "about:blank":
                 hand._page.url = url
                 return None
+            hand._landings._request_pending = True
             if reported is not None:
                 hand._landings._pending_response = reported
             hand._landings.committed("https://rebind.example/")
@@ -3435,6 +3436,69 @@ class TestGotoPrivateLandingRound4:
         with pytest.raises(Exception) as caught:
             hand.goto("https://rebind.example/")
         assert not isinstance(caught.value, PrivateNetworkError)
+
+    def test_hash_change_during_a_load_that_times_out_before_commit_is_not_refused(self, monkeypatch):
+        # The public page changes its hash while the new load is still pending.
+        self._public_dns(monkeypatch)
+        hand = self._hand("https://8.8.8.8/start")
+        hand.retry_config = RetryConfig(max_attempts=1, base_delay=0)
+        hand._landings.committed("https://8.8.8.8/start")
+
+        def goto(url, **kwargs):
+            hand._landings._request_pending = True
+            hand._landings.committed("https://8.8.8.8/start#section")
+            hand._page.url = "https://8.8.8.8/start#section"
+            raise PlaywrightError("Timeout 30000ms exceeded")
+
+        hand._page.goto.side_effect = goto
+        with pytest.raises(Exception) as caught:
+            hand.goto("https://rebind.example/")
+        assert not isinstance(caught.value, PrivateNetworkError)
+        hand._page.go_back.assert_not_called()
+
+    def test_document_that_commits_after_goto_gave_up_is_judged_at_the_next_read(self, monkeypatch):
+        self._public_dns(monkeypatch)
+        hand = self._hand("https://8.8.8.8/start")
+        hand.retry_config = RetryConfig(max_attempts=1, base_delay=0)
+        hand._page.goto.side_effect = PlaywrightError("Timeout 30000ms exceeded")
+        with pytest.raises(PlaywrightError):
+            hand.goto("https://rebind.example/")
+
+        # The navigation commits later, from a loopback server.
+        late = MagicMock(url="https://rebind.example/", from_service_worker=False)
+        late.server_addr.return_value = {"ipAddress": "127.0.0.1", "port": 80}
+        hand._landings._request_pending = True
+        hand._landings._pending_response = late
+        hand._landings.committed("https://rebind.example/")
+        hand._page.url = "https://rebind.example/"
+        hand._page.goto.side_effect = None
+
+        with pytest.raises(PrivateNetworkError):
+            hand.read_mark()
+        hand._page.goto.assert_called_with("about:blank", wait_until="commit", timeout=3000)
+
+    def test_failed_load_judges_the_last_document_not_an_earlier_one(self, monkeypatch):
+        self._public_dns(monkeypatch)
+        hand = self._hand("https://8.8.8.8/start")
+        public = MagicMock(url="https://rebind.example/", from_service_worker=False)
+        public.server_addr.return_value = {"ipAddress": "93.184.216.34", "port": 443}
+
+        def goto(url, **kwargs):
+            if url == "about:blank":
+                hand._page.url = url
+                return None
+            log = hand._landings
+            log._request_pending, log._pending_response = True, public
+            log.committed("https://rebind.example/")
+            # A second document follows with no response of its own.
+            log._request_pending = True
+            log.committed("https://rebind.example/next")
+            hand._page.url = "https://rebind.example/next"
+            raise PlaywrightError("Timeout 30000ms exceeded")
+
+        hand._page.goto.side_effect = goto
+        with pytest.raises(PrivateNetworkError):
+            hand.goto("https://rebind.example/")
 
     def test_restart_does_not_log_the_saved_address(self, monkeypatch, caplog):
         self._public_dns(monkeypatch)

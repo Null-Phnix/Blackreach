@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from blackreach import browser_playwright, multi_tab
+from blackreach import browser_landing, browser_playwright, multi_tab
 from blackreach.agent import Agent, AgentConfig
 from blackreach.browser import Hand
 from blackreach.exceptions import PrivateNetworkError
@@ -82,14 +82,14 @@ def _serve_public(hand, secret_url, monkeypatch, public_peer=True):
 
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
     if public_peer:
-        real_peer = browser_playwright.response_peer
+        real_peer = browser_landing.response_peer
 
         def peer(response):
             if response is not None and response.url.startswith(PUBLIC):
                 return "93.184.216.34"
             return real_peer(response)
 
-        monkeypatch.setattr(browser_playwright, "response_peer", peer)
+        monkeypatch.setattr(browser_landing, "response_peer", peer)
         monkeypatch.setattr(multi_tab, "response_peer", peer)
 
     def respond(route):
@@ -135,7 +135,9 @@ def test_click_from_public_page_to_loopback_is_refused(hand, secret_url, monkeyp
     with pytest.raises(PrivateNetworkError):
         hand.refuse_private_landing()
 
-    assert hand.page.url == f"{PUBLIC}/index.html"
+    # The click's document is judged by its server, 127.0.0.1, so the page is
+    # blanked rather than sent back.
+    assert hand.page.url == "about:blank"
     assert SECRET not in _page_text(hand)
 
 
@@ -248,6 +250,33 @@ class _StallingHandler(BaseHTTPRequestHandler):
         return
 
 
+class _LateHandler(BaseHTTPRequestHandler):
+    """Answers /late<N> only on the Nth request for it, and only after that
+    load has given up, so the page commits after the last failed-load check.
+    Earlier requests, from goto's retries, are never answered."""
+
+    requests: dict = {}
+
+    def do_GET(self):
+        if self.path.startswith("/late"):
+            seen = self.requests[self.path] = self.requests.get(self.path, 0) + 1
+            if seen < int(self.path[len("/late"):]):
+                threading.Event().wait(15)
+                return
+            threading.Event().wait(2.5)
+            body = f"<html><title>{SECRET}</title><body>{SECRET}</body></html>".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        _StallingHandler.do_GET(self)
+
+    def log_message(self, fmt, *args):
+        return
+
+
 @pytest.fixture
 def rebinding(monkeypatch):
     """rebind.test looks public to the guard, but Chromium connects to loopback."""
@@ -255,7 +284,8 @@ def rebinding(monkeypatch):
 
     from playwright.sync_api import BrowserType
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _StallingHandler)
+    _LateHandler.requests = {}
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _LateHandler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     real_launch = BrowserType.launch
@@ -310,13 +340,38 @@ def test_tab_load_that_commits_then_times_out_on_a_loopback_server_is_refused(re
 
 
 def test_committed_document_is_matched_to_the_response_that_delivered_it(hand, secret_url):
-    mark = hand._landings.navigations
+    before = hand._landings.navigations
     hand.goto(secret_url + "#part")
 
-    committed, response = hand._landings.document_since(mark)
-    assert committed and response is not None
-    assert response.url == secret_url
-    assert response.server_addr()["ipAddress"] == "127.0.0.1"
+    log = hand._landings
+    assert log.navigations == before + 1
+    assert log.document_response is not None and log.document_response.url == secret_url
+    assert log.document_response.server_addr()["ipAddress"] == "127.0.0.1"
+
+
+def test_hash_and_push_state_changes_are_the_same_document(hand, secret_url):
+    hand.goto(secret_url)
+    log = hand._landings
+    before, response = log.navigations, log.document_response
+    hand.page.evaluate("location.hash = 'part'")
+    hand.page.evaluate("history.pushState({}, '', '/elsewhere')")
+    hand.page.wait_for_url("**/elsewhere")
+    assert log.navigations == before and log.document_response is response
+    assert log.document_url.endswith("/elsewhere")
+
+
+def test_failed_load_shows_an_error_page_with_no_server_and_keeps_its_error(hand):
+    # Nothing listens on this port, so Chromium commits its own error page.
+    import socket as real_socket
+
+    probe = real_socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    hand._requested_url = f"http://127.0.0.1:{port}/"
+    with pytest.raises(Exception) as caught:
+        hand.goto(f"http://127.0.0.1:{port}/")
+    assert not isinstance(caught.value, PrivateNetworkError)
 
 
 def _mark_scripts(mark):
@@ -338,6 +393,8 @@ def test_starsearch_read_mark_sees_a_round_trip_through_history(hand, secret_url
     hand.page.evaluate("location.hash = 'section'")
     assert hand.page.evaluate(check)["intact"] is True
 
+    begin, check = _mark_scripts("__blackreach_read_test_2")
+    hand.page.evaluate(begin)
     hand.page.click("#same")
     hand.page.wait_for_url(secret_url)
     hand.page.go_back()
@@ -355,6 +412,63 @@ def test_starsearch_read_mark_records_pagehide_on_a_surviving_document(hand, sec
     begin, check = _mark_scripts("__blackreach_read_bfcache")
 
     hand.page.evaluate(begin)
-    assert hand.page.evaluate(check)["intact"] is True
     hand.page.evaluate("dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))")
     assert hand.page.evaluate(check)["intact"] is False
+
+
+def test_starsearch_read_check_retires_its_listener(hand, secret_url, monkeypatch):
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
+    begin, check = _mark_scripts("__blackreach_read_retire")
+
+    hand.page.evaluate(begin)
+    assert hand.page.evaluate(check)["intact"] is True
+    # The listener is gone: a later pagehide no longer reaches this mark.
+    hand.page.evaluate("dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))")
+    assert hand.page.evaluate(check)["intact"] is True
+
+
+def _rebinding_hand(tmp_path):
+    # goto's retry decorator uses its own settings, three attempts.
+    return Hand(
+        headless=True,
+        stealth_config=StealthConfig(
+            min_delay=0.0, max_delay=0.01, randomize_viewport=False,
+            randomize_user_agent=False, human_mouse=False,
+        ),
+        retry_config=RetryConfig(max_attempts=1, base_delay=0.1),
+        download_dir=tmp_path / "downloads",
+    )
+
+
+def test_document_that_commits_after_goto_gave_up_is_refused_at_the_next_read(rebinding, tmp_path, monkeypatch):
+    monkeypatch.setattr(browser_playwright, "GOTO_TIMEOUT_MS", 1000)
+    # goto makes three attempts, so the third request is the one answered.
+    late = rebinding + "late3"
+    browser = _rebinding_hand(tmp_path)
+    with browser:
+        with pytest.raises(Exception) as caught:
+            browser.goto(late)
+        assert not isinstance(caught.value, PrivateNetworkError)
+        # Chromium keeps loading, and the document commits after goto failed.
+        browser.page.wait_for_url(late, timeout=10000)
+
+        with pytest.raises(PrivateNetworkError):
+            browser.read_mark()
+        assert browser.page.url == "about:blank"
+        assert SECRET not in browser.page.content()
+
+
+def test_tab_document_that_commits_after_the_load_gave_up_is_refused_by_read_tab(rebinding, hand):
+    late = rebinding + "late1"
+    manager = SyncTabManager(hand.page.context, direct_connection=True)
+    tab = manager.create_tab()
+    tab.page.set_default_navigation_timeout(1000)
+
+    assert manager.navigate_in_tab(tab.tab_id, late) is False
+    assert "private network" not in manager.tabs[tab.tab_id].error
+    tab.page.wait_for_url(late, timeout=8000)
+
+    with pytest.raises(PrivateNetworkError):
+        manager.read_tab(tab.tab_id)
+    assert tab.page.url == "about:blank"
