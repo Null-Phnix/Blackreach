@@ -1,9 +1,12 @@
 """Planning and completion must interpret the same request the same way."""
 
+import time
+
 import pytest
 
 from blackreach.agent import download_quota, goal_needs_download
 from blackreach.goal_engine import GoalEngine, GoalType
+from blackreach.goal_requirements import _WORDS
 
 
 @pytest.mark.parametrize(
@@ -50,6 +53,38 @@ from blackreach.goal_engine import GoalEngine, GoalType
         ("Download chapters 1-10 of the manual", None),
         ("Download the paper", 1),
         ("Download file no. 3", None),
+        # Counts written as words follow the same rules as digits.
+        ("Download a dozen papers", 12),
+        ("Download twenty files", 20),
+        ("Download twenty-five PDFs", 25),
+        ("Fetch eleven documents", 11),
+        ("Download two dozen images", 24),
+        ("Download a hundred papers", 100),
+        ("Download one hundred and twenty files", 120),
+        ("Download two thousand files", 2000),
+        ("Download twenty files from 2024", 20),
+        ("Download 2401.12345 and twenty files", 20),
+        ("Download the two thousand twenty-four paper", None),
+        ("Download the twenty twenty-four report", None),
+        ("Download five to ten files", None),
+        ("Download five-ten files", None),
+        ("Download chapters five to 10", None),
+        ("Download a couple of papers", None),
+        ("Download dozens of papers", None),
+        ("Download the one PDF", 1),
+        ("Get twenty-five files", 25),
+        ("Get the top one hundred and twenty papers", 120),
+        ("Download ten to a dozen files", None),
+        ("Download 10 to a dozen files", None),
+        ("Download half a dozen papers", 6),
+        ("Download a dozen and a half papers", None),
+        ("Download two thousand and fifty files", 2050),
+        ("Download one hundred thousand files", 100000),
+        ("Download one thousand-two thousand files", None),
+        ("Download three to half a dozen files", None),
+        ("Download 3 to half a dozen files", None),
+        ("Download three - half a dozen files", None),
+        ("Get the twenty-five files", 25),
     ],
 )
 def test_shared_file_requirement(goal, quota):
@@ -72,3 +107,30 @@ def test_large_request_uses_one_counted_download_task():
     files = [t for t in plan.subtasks if t.task_type == GoalType.DOWNLOAD]
     assert len(files) == 1
     assert files[0].expected_count == 1_000_000 and not files[0].optional
+
+
+def test_long_number_run_in_a_get_request_is_read_in_linear_time():
+    # Each extra word once multiplied the ways a failed match could be split.
+    goal = "Get " + "one " * 200 + "results"
+    started = time.monotonic()
+    assert download_quota(goal) == 0
+    assert time.monotonic() - started < 2
+
+
+_UNITS = "one two three four five six seven eight nine".split()
+_TENS = [word for word, value in _WORDS.items() if value >= 20]
+_GET_COUNTS = [(word, value) for word, value in _WORDS.items() if value >= 2] + [
+    (f"{ten}-{unit}", _WORDS[ten] + _WORDS[unit]) for ten in _TENS for unit in _UNITS
+]
+
+
+@pytest.mark.parametrize(("phrase", "quota"), _GET_COUNTS)
+def test_get_request_reads_every_teen_and_ten(phrase, quota):
+    # A word that starts with a shorter one, such as "sixteen", must be read whole.
+    goal = f"Get {phrase} files"
+    assert download_quota(goal) == quota
+    assert GoalEngine().decompose(goal).target_downloads == quota
+
+
+def test_get_modifier_that_starts_with_a_number_word_still_asks_for_files():
+    assert goal_needs_download("Get sixth edition files")
