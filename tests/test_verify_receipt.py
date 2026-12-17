@@ -230,6 +230,59 @@ def test_link_planted_inside_a_directory_under_a_linked_ancestor_is_rejected(fil
     assert report["integrity"] == "failed"
 
 
+def test_ancestor_retargeted_during_validation_cannot_be_credited(files, tmp_path, monkeypatch):
+    ancestor = tmp_path / "alternate"
+    ancestor.symlink_to(tmp_path, target_is_directory=True)
+    other = tmp_path / "other" / "files"
+    other.mkdir(parents=True)
+    (other / NAME).write_bytes(PDF)
+    original = receipts.verify_open_download
+
+    def retarget(artifact, digest, requirement):
+        original(artifact, digest, requirement)
+        ancestor.unlink()
+        ancestor.symlink_to(tmp_path / "other", target_is_directory=True)
+
+    monkeypatch.setattr(receipts, "verify_open_download", retarget)
+    report = verify_receipt(receipt(), ancestor / "files")
+    assert report["files"][0]["verdict"] == "changed_during_check"
+    assert report["distinct_verified"] == 0
+
+
+def test_ancestor_link_loop_is_an_invalid_directory(tmp_path):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    report = verify_receipt(receipt(), loop / "files")
+    assert report["issues"] == ["invalid_directory"]
+
+
+def test_result_file_under_a_linked_ancestor_is_read(tmp_path, files):
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    (saved / "result.json").write_text(json.dumps(receipt()))
+    ancestor = tmp_path / "alternate"
+    ancestor.symlink_to(tmp_path, target_is_directory=True)
+    result = CliRunner().invoke(
+        verify_command, [str(ancestor / "saved" / "result.json"), "--download-dir", str(files), "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["integrity"] == "verified"
+
+
+@pytest.mark.parametrize("kind", ["linked directory", "link loop"])
+def test_result_file_in_a_linked_or_looping_directory_is_unreadable(tmp_path, files, kind):
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    (saved / "result.json").write_text(json.dumps(receipt()))
+    alias = tmp_path / "alias"
+    alias.symlink_to(saved if kind == "linked directory" else alias, target_is_directory=True)
+    result = CliRunner().invoke(
+        verify_command, [str(alias / "result.json"), "--download-dir", str(files), "--json"]
+    )
+    assert result.exit_code == 1
+    assert json.loads(result.output)["issues"] == ["unreadable_result"]
+
+
 def test_replacement_during_validation_cannot_be_credited(files, monkeypatch):
     original = receipts.verify_open_download
 
