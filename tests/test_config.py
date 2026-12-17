@@ -817,6 +817,11 @@ class TestGPULayersFromConfigFile:
     def load(tmp_path, monkeypatch, ollama):
         import yaml
 
+        # No real credential may reach a file these tests save: no key from the
+        # environment, and no read of the system keyring.
+        for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr("blackreach.config.KEYRING_AVAILABLE", False)
         config_file = tmp_path / "config.yaml"
         config_file.write_text(yaml.dump({"providers": {"ollama": ollama}}))
         monkeypatch.setattr("blackreach.config.CONFIG_FILE", config_file)
@@ -843,11 +848,14 @@ class TestGPULayersFromConfigFile:
     def test_no_value_in_the_file_lets_ollama_choose_and_survives_a_save(self, tmp_path, monkeypatch):
         from blackreach.cli import _make_llm_config
 
+        monkeypatch.setenv("XAI_API_KEY", "fixture-value-not-a-key")
         manager, config = self.load(tmp_path, monkeypatch, {"max_tokens": 2048})
         assert _make_llm_config("ollama", "qwen2.5:7b", config).num_gpu_layers is None
         manager.save()
         manager._config = None
-        assert manager.load().ollama.num_gpu_layers is None
+        saved = manager.load()
+        assert saved.ollama.num_gpu_layers is None
+        assert all(not getattr(saved, name).api_key for name in ("ollama", "openai", "anthropic", "google", "xai"))
 
     def test_a_bad_value_in_the_file_is_a_validation_error(self, tmp_path, monkeypatch):
         _, config = self.load(tmp_path, monkeypatch, {"num_gpu_layers": "all"})
