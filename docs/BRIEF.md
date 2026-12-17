@@ -43,7 +43,10 @@ it sent. Otherwise the source is one passage with no heading.
 
 Markdown links and images are shown to the model as their visible words:
 `[half-life](https://...)` becomes `half-life`, and `![alt](image.png)`
-becomes `alt`. The model must answer in JSON: each claim names one source
+becomes `alt`. Text in a code span, and a bracket with a backslash before it,
+stays as written, since Markdown shows it that way. A link is only reduced
+within one line, and the text is cut at each `[...]` gap mark before any
+reduction, so no reduction can join text that was apart on the page. The model must answer in JSON: each claim names one source
 number and copies one exact quote. With Ollama the reply is held to a JSON
 schema, so the model cannot send broken JSON.
 
@@ -63,7 +66,9 @@ Code keeps a claim only when all of these hold:
   mark must match exactly. The brief prints the visible words.
 
 A kept claim names the heading of the passage its quote came from, so a date
-or a name that sits in a heading reaches the reader. A passage that was left
+or a name that sits in a heading reaches the reader. When the same quote sits
+under two different headings, no heading is named. Huginn's passage places
+must be in page order, without overlap, or the source has no headings. A passage that was left
 out to fit the model's context (see below) is not checked against, since the
 model never saw it.
 
@@ -108,9 +113,11 @@ The command exits 1 and writes nothing when:
 - The sources do not fit in the model's context even with one passage each.
   Use fewer `--sources`.
 
-When the reply is not the agreed JSON, or no quote survives the check, the
-model gets one second try. The second prompt adds what went wrong, with the
-quotes that failed. There is never more than one second try, and a reply
+When the reply is not the agreed JSON, is cut off at the output limit, or no
+quote survives the check, the model gets one second try. The second prompt
+adds what went wrong, with the quotes that failed. Those quotes came from
+pages, so they sit between fresh random markers, marked as untrusted data,
+and the note is held to the 256 tokens kept for it. There is never more than one second try, and a reply
 with no claims at all gets none. If the second try fails too, the message
 says so and gives the first failure.
 - Huginn answers 404 for `/v1/evidence`. That Huginn is older than the
@@ -142,7 +149,8 @@ brief sets the context for each run. It counts one token for every three
 characters of the prompt, which over-counts web text. It adds 256 tokens for
 a second-try note and 1024 for the reply, then rounds up to a power of two,
 at least 4096, so that runs share one loaded model: a new size makes Ollama
-load the model again. The reply is capped at 1024 tokens.
+load the model again. With Ollama the reply is capped at 1024 tokens. A
+hosted provider keeps its own configured output budget.
 
 The context never goes above 4096 tokens. That is the only size proven to
 load on the machine this was built on, an 8 GB GPU shared with other
