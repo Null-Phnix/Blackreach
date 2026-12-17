@@ -42,17 +42,22 @@ heading is shown only when Huginn's passage places add up exactly to the text
 it sent. Otherwise the source is one passage with no heading.
 
 One Markdown form is shown to the model as its visible words: a plain link,
-`[half-life](https://example.org/x)`, which becomes `half-life`. A plain link
-sits on one line with no backtick anywhere on that line. Its words hold no
-bracket or backslash, and its address holds no space, quote, bracket,
-backslash or angle bracket. Everything else stays exactly as the page wrote
-it: images, links with a title, links over two lines, links inside links,
-links with marks in their words, and any line with a code span. A quote that
-leaves out such link syntax does not match and is dropped, which is the safe
-side. The text is cut at each `[...]` gap mark before any reduction, so no
-reduction can join text that was apart on the page. One regular expression
-does the reduction, and no part of it reads past the next bracket, so a page
-full of brackets cannot slow it down. The model must answer in JSON: each claim names one source
+`[half-life](https://example.org/x)`, which becomes `half-life`. Its words hold
+no bracket or backslash. Its address starts with `http://`, `https://`,
+`mailto:`, `/`, `#`, `./` or `../` and holds no space, quote, bracket,
+backslash or angle bracket, so a reduction only ever removes an address.
+Everything else stays exactly as the page wrote it: images, links with a
+title, links over two lines, the outer link of a nested pair, links with
+marks in their words, and links to anything that is not an address. Text
+that holds a backtick, a `~~~` fence or a `<` is not reduced at all, since
+a link there may be code or part of an HTML tag or autolink. Neither is a
+line indented as code. A quote that leaves out such link syntax does not
+match and is dropped, which is the safe side. A quote is first matched as
+written, so a copy of the text the model was shown holds. Only then is a
+link in the quote reduced. The text is cut at each `[...]` gap mark before
+any reduction, so no reduction can join text that was apart on the page.
+One regular expression does the reduction, and no part of it reads past the
+next bracket, so a page full of brackets cannot slow it down. The model must answer in JSON: each claim names one source
 number and copies one exact quote. With Ollama the reply is held to a JSON
 schema, so the model cannot send broken JSON.
 

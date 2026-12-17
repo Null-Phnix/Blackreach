@@ -47,13 +47,20 @@ _MISSED_QUOTE_CHARS = 120
 OLLAMA_CONTEXT_LIMIT = 4096
 # Three characters a token over-counts web text, so the estimate errs toward leaving text out.
 _CHARS_PER_TOKEN = 3
-# The one Markdown form that is reduced: a plain link, [words](address), on a line with
-# no backtick (visible() keeps such lines whole). The words hold no bracket or backslash,
-# and the address holds no space, quote, bracket, backslash or angle bracket. Anything
-# else, such as a title, an image or a link with marks in its words, stays as the page
-# wrote it, and a quote that then misses is dropped. Each character class stops at the
-# next bracket, so a match attempt never reads past it.
-_PLAIN_LINK = re.compile(r"(?<![\\!\]])\[([^\[\]\\]{1,1000})\]\(([^\s\"'\[\]()\\<>]{1,2000})\)")
+# The one Markdown form that is reduced: a plain link, [words](address). The words hold no
+# bracket or backslash. The address is a web or page address (http, https, mailto, "/",
+# "#" or "./") with no quote, bracket, backslash or angle bracket. A space would make it
+# a titled link, which _TITLED_LINK keeps whole. So the text a reduction removes is never
+# a value a reader sees. Each character class stops at the next bracket, so a match
+# attempt never reads past it.
+_PLAIN_LINK = re.compile(
+    r"(?<![\\!\]])\[([^\[\]\\]{1,1000})\]\(((?:https?://|mailto:|/|#|\./|\.\./)[^\"'\[\]()\\<>]{0,2000})\)"
+)
+# Marks that can start code or other literal text spanning lines: a code span or fence,
+# an HTML tag or autolink. Text holding one is not reduced at all.
+_LITERAL_MARKS = ("`", "~~~", "<")
+# A link with a title, whose title could hold link-shaped text. Its line is not reduced.
+_TITLED_LINK = re.compile(r"\]\([^()\s]*\s")
 # Huginn's gap mark, with whatever space surrounds it. Text on its two sides was apart on the page.
 _GAP_SPLIT = re.compile(r"\s*\[\.\.\.\]\s*")
 
@@ -380,10 +387,19 @@ REPLY_SCHEMA = {
 def visible(text: str) -> str:
     """Plain Markdown links reduced to the words a reader sees. Nothing else changes.
 
-    A line that holds a backtick is left whole, since a link there may sit in a code span.
+    Text that holds a code, HTML or autolink mark is left whole, since a link there
+    may be literal text. So is a line indented as code, and a line with a titled link.
+    One pass, so a link nested in another reduces once and the outer one stays.
     """
-    lines = text.split("\n")
-    return "\n".join(line if "`" in line else _PLAIN_LINK.sub(r"\1", line) for line in lines)
+    if any(mark in text for mark in _LITERAL_MARKS):
+        return text
+    return "\n".join(_reduce_line(line) for line in text.split("\n"))
+
+
+def _reduce_line(line: str) -> str:
+    if line.startswith(("    ", "\t")) or _TITLED_LINK.search(line):
+        return line
+    return _PLAIN_LINK.sub(r"\1", line)
 
 
 def _excerpts(text: str) -> list[str]:
@@ -502,6 +518,20 @@ def _claim_id(item: Any) -> int | None:
     return _int(item.get("id")) if isinstance(item, dict) else None
 
 
+def _found(raw: str, passages: tuple[Passage, ...]) -> tuple[str, str | None]:
+    """The quote as matched, and the heading _locate gives it.
+
+    A quote is first matched as written, so text copied from what the model was
+    shown holds. Only then is a link in the quote reduced.
+    """
+    quote = squash(raw)
+    heading = _locate(quote, passages)
+    if heading is None and _seen(raw) != quote:
+        quote = _seen(raw)
+        heading = _locate(quote, passages)
+    return quote, heading
+
+
 def _holds(passage: Passage, quote: str) -> bool:
     """A quote of the minimum length within one excerpt of the text, or a whole heading of any length."""
     if quote == _seen(passage.heading):
@@ -534,10 +564,10 @@ def _drop_reason(item: Any, sources: dict[int, tuple[Passage, ...]], repeated: s
         return "missing claim text or quote"
     if number not in sources:
         return "cites a source that does not exist"
-    quote = _seen(quote)
+    quote, heading = _found(quote, sources[number])
     if not quote or _GAP in quote:
         return "empty quote or quote across a gap"
-    if _locate(quote, sources[number]) is None:
+    if heading is None:
         if len(quote.split()) < _MIN_QUOTE_WORDS:
             return f"quote shorter than {_MIN_QUOTE_WORDS} words and not a whole heading"
         return "quote not found in the source it names"
@@ -566,8 +596,8 @@ def check_draft(reply_text: str, evidence: Evidence, question: str, model: str) 
             if isinstance(item, dict) and isinstance(item.get("quote"), str):
                 missed.append(squash(item["quote"])[:200])
             continue
-        quote = _seen(item["quote"])
-        heading = _locate(quote, passages[item["source"]]) or ""
+        quote, heading = _found(item["quote"], passages[item["source"]])
+        heading = heading or ""
         renumber[item["id"]] = len(kept) + 1
         kept.append(Claim(len(kept) + 1, squash(item["claim"]), item["source"], quote, heading))
     if not kept:

@@ -190,9 +190,8 @@ def test_hostile_page_text_cannot_change_path_question_or_sources(huginn):
     assert "1 cites a source that does not exist" in text
     page = rendered(text)
     assert "<a " not in page and "<script>" not in page
-    # The brief prints a link as its words, so the address never reaches the reader.
-    assert "<code>See the offer &lt;script&gt;alert(1)&lt;/script&gt;</code>" in page
-    assert "evil.example" not in page
+    # Text with an HTML mark is not reduced, so the quote shows as written, as code text only.
+    assert "<code>See [the offer](https://evil.example/x) &lt;script&gt;alert(1)&lt;/script&gt;</code>" in page
     system_prompt, message = FakeModel.prompts[0]
     assert "untrusted data" in system_prompt
     token = message.split("carry the token ")[1].split(" ")[0]
@@ -480,40 +479,59 @@ def test_only_link_syntax_is_ignored(huginn, quote):
 
 @pytest.mark.parametrize(("text", "shown"), [
     ("A [plain link](https://x.org/a?b=1#c) here.", "A plain link here."),
-    ("[one](a) and [two](b)", "one and two"),
-    ("Line `code` here.\nNext [line](u) here.", "Line `code` here.\nNext line here."),
-    ("[outer [inner](u) words](v)", "[outer inner words](v)"),
+    ("[one](http://x.org) [two](/b) [three](#c) [four](./d) [five](../e) [six](mailto:a@x.org)", "one two three four five six"),
+    ("[outer [inner](/u) words](/v)", "[outer inner words](/v)"),
+    ("Code    [line](/u) inside a line.", "Code    line inside a line."),
 ])
 def test_a_plain_link_becomes_its_words(text, shown):
     assert brief.visible(text) == shown
 
 
+H = "https://x.org"
+
+
 @pytest.mark.parametrize("text", [
-    'A [link](https://x.org "with a title") stays.',
-    "A [link](https://x.org/a_(b)) with round brackets stays.",
-    "An ![image](a.png) stays.",
-    "A [link over\ntwo lines](https://x.org) stays.",
-    "A [link](https://x.org\n) stays.",
-    "A [Use `feature`](https://x.org) stays.",
-    "A [link](`x`) stays.",
-    "See [the [2021] report](https://x.org) stays.",
-    "[x][ref](u) stays.",
-    r"An escaped \[label](not-a-link) stays.",
-    r"A [a \] b](https://x.org) stays.",
-    "A [link](<https://x.org>) stays.",
-    "A [](https://x.org) stays.",
-    r"A [a\](u) stays.",
-    "A [a](u v) stays.",
-    'A [a](u"t") stays.',
-    "A [a](u'b) stays.",
-    "A [a](u\\v) stays.",
-    "Set `feature[enabled](false)` before the job starts.",
-    "Set ``a [b](c) d`` here.",
-    r"Type \` then `feature[enabled](false)` before the job starts.",
-    'A [title](u "`") then `[b](c)` here.',
+    # Not a plain link.
+    f'A [link]({H} "with a title") stays.',
+    f"A [link]({H}/a_(b)) with round brackets stays.",
+    f"An ![image]({H}/a.png) stays.",
+    f"A [link over\ntwo lines]({H}) stays.",
+    f"A [link]({H}\n) stays.",
+    f"See [the [2021] report]({H}) stays.",
+    f"[x][ref]({H}) stays.",
+    rf"An escaped \[label]({H}) stays.",
+    rf"A [a\]({H}) stays.",
+    f"A []({H}) stays.",
+    f'A [a]({H}"t") stays.',
+    f"A [a]({H}'b) stays.",
+    rf"A [a]({H}\v) stays.",
+    f"A [a]({H}>b) stays.",
+    # An address that is not a web or page address.
+    "Set [feature [enabled](false) before starting.",
+    "A [a](u) stays.",
+    "A [a](https:/x) stays.",
+    # Text that may be code or literal.
+    f"Set `feature[enabled]({H})` before the job starts.",
+    f"Run `the following\nfeature[enabled]({H}) before starting the job\nwith care` today.",
+    f"~~~\nfeature[enabled]({H}) before starting the job\n~~~",
+    f"Open <https://example.org/feature[enabled]({H})> before starting the job.",
+    f"Open <code>feature[enabled]({H})</code> today.",
+    f"    feature[enabled]({H}) in an indented code block.",
+    f"\tfeature[enabled]({H}) in an indented code block.",
+    f'See [guide](u "feature[enabled]({H})") today.',
 ])
 def test_everything_but_a_plain_link_stays_as_written(text):
     assert brief.visible(text) == text
+
+
+def test_text_copied_from_what_the_model_was_shown_holds(huginn):
+    page = "Read [outer [inner](/u) words](/v) for the whole setup."
+    shown = brief.visible(page)
+    assert shown == "Read [outer inner words](/v) for the whole setup."
+    huginn.body = huginn_answer(page)
+    FakeModel.reply = draft(claim(1, 1, shown), claim(2, 1, "Read outer inner words for the whole setup."))
+    run_brief()
+    assert "1 kept, 1 dropped: 1 quote not found in the source it names" in Path("out.md").read_text()
 
 
 def test_passages_are_cut_at_the_places_huginn_gives():
