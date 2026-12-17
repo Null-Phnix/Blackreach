@@ -772,3 +772,58 @@ def test_a_sentence_under_two_headings_names_neither(huginn):
     FakeModel.reply = draft(claim(1, 1, "The crew landed safely on the Moon."))
     run_brief()
     assert "Under the heading" not in Path("out.md").read_text()
+
+
+# ---------------------------------------------------------------- review of revision 2
+
+
+def test_an_escaped_backtick_does_not_open_a_code_span(huginn):
+    # The escaped backtick is plain text, so the real code span keeps its brackets.
+    page = r"Type \` then `feature[enabled](false)` before the job starts."
+    assert brief.visible(page) == page
+    huginn.body = huginn_answer(page)
+    FakeModel.reply = draft(
+        claim(1, 1, "then `feature[enabled](false)` before the job"),
+        claim(2, 1, "then `featureenabled` before the job"),
+    )
+    run_brief()
+    assert "1 kept, 1 dropped: 1 quote not found in the source it names" in Path("out.md").read_text()
+
+
+def test_a_code_span_inside_link_words_is_kept_and_the_address_goes(huginn):
+    page = "Read [Use `feature`](https://example.org/guide) for the whole setup."
+    assert brief.visible(page) == "Read Use `feature` for the whole setup."
+    huginn.body = huginn_answer(page)
+    FakeModel.reply = draft(claim(1, 1, "Read Use `feature` for the whole setup."))
+    run_brief()
+    text = Path("out.md").read_text()
+    assert "1 kept, 0 dropped" in text and "example.org/guide" not in text
+
+
+@pytest.mark.parametrize("page", [
+    "`" * 50_000 + " no closing run",
+    "".join("`" * (n % 60 + 1) + " x " for n in range(20_000)),
+    "[" * 50_000 + "](",
+    "![" * 25_000,
+    "[a](" * 25_000,
+    "".join("[a](" + "y" * 50 + ' "t' for _ in range(5_000)),
+])
+def test_hostile_runs_of_marks_are_read_in_linear_time(page):
+    import time
+
+    started = time.monotonic()
+    shown = brief.visible(page)
+    assert time.monotonic() - started < 2.0
+    assert shown == page  # None of these is a link, so nothing changes.
+
+
+def test_a_bracket_inside_a_code_span_does_not_end_link_words():
+    assert brief.visible("See [the `]` mark](https://x.org/m) here.") == "See the `]` mark here."
+    assert brief.visible(r"Not \[a link](https://x.org) here.") == r"Not \[a link](https://x.org) here."
+
+
+
+def test_escapes_are_plain_text_in_link_words_and_before_an_image():
+    # An escaped "]" does not end the words, and an escaped "!" is not an image mark.
+    assert brief.visible(r"[a \] b](https://x.org) c") == r"a \] b c"
+    assert brief.visible(r"Wow \![a](https://x.org) c") == r"Wow \!a c"

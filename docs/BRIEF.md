@@ -43,10 +43,14 @@ it sent. Otherwise the source is one passage with no heading.
 
 Markdown links and images are shown to the model as their visible words:
 `[half-life](https://...)` becomes `half-life`, and `![alt](image.png)`
-becomes `alt`. Text in a code span, and a bracket with a backslash before it,
-stays as written, since Markdown shows it that way. A link is only reduced
-within one line, and the text is cut at each `[...]` gap mark before any
-reduction, so no reduction can join text that was apart on the page. The model must answer in JSON: each claim names one source
+becomes `alt`. Text in a code span, and a mark with a backslash before it,
+stays as written, since Markdown shows it that way: no bracket in a code span
+can open or close a link. A link is only reduced when its words and address
+close on the same line, and its address and title hold no square brackets.
+The text is cut at each `[...]` gap mark before any reduction, so no
+reduction can join text that was apart on the page. The reduction reads the
+text once, matching brackets with a stack, so a page full of backticks or
+brackets cannot slow it down. The model must answer in JSON: each claim names one source
 number and copies one exact quote. With Ollama the reply is held to a JSON
 schema, so the model cannot send broken JSON.
 

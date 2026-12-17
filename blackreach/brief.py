@@ -8,6 +8,7 @@ in what a page said.
 
 from __future__ import annotations
 
+import bisect
 import html
 import http.client
 import json
@@ -47,16 +48,13 @@ _MISSED_QUOTE_CHARS = 120
 OLLAMA_CONTEXT_LIMIT = 4096
 # Three characters a token over-counts web text, so the estimate errs toward leaving text out.
 _CHARS_PER_TOKEN = 3
-# A code span shows its text as written, so no link inside it is reduced.
-_CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1", re.DOTALL)
-# An inline link or image on one line: [words](address) or ![words](address "title"). The
-# words may hold one level of brackets, and the address one level of round brackets, as
-# Wikipedia addresses do. A backslash before the bracket makes it plain text. Nothing here
-# matches a line break, so a link can never reach across Huginn's gap mark.
-_LINK = re.compile(
-    r"(?<!\\)!?\[((?:[^\[\]\\\n]|\\.|\[(?:[^\[\]\\\n]|\\.)*\])*)\]"
-    r"\((?:[^()\s\\]|\\.|\([^()\s]*\))*(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'))?[ \t]*\)"
-)
+# A link's words and address must each close within this many characters on one line.
+_LINK_WORDS_CHARS = 1000
+_LINK_ADDRESS_CHARS = 2000
+# The "(address "title")" after a link's words, on one line. The address may hold one level
+# of round brackets, as Wikipedia addresses do. Neither part may hold a square bracket, so
+# two addresses never overlap and each character is matched at most once.
+_ADDRESS = re.compile(r"\((?:[^()\[\]\s\\]|\\[^\n\[\]]|\([^()\[\]\s]*\))*(?:[ \t]+(?:\"[^\"\n\[\]]*\"|'[^'\n\[\]]*'))?[ \t]*\)")
 # Huginn's gap mark, with whatever space surrounds it. Text on its two sides was apart on the page.
 _GAP_SPLIT = re.compile(r"\s*\[\.\.\.\]\s*")
 
@@ -383,13 +381,96 @@ REPLY_SCHEMA = {
 def visible(text: str) -> str:
     """Markdown links and images reduced to the words a reader sees. Nothing else changes.
 
-    Code spans and escaped brackets stay as written, since Markdown shows them that way.
+    A character after a backslash is plain text, and a code span is kept exactly
+    as written: no bracket in one can open or close a link. Only an inline link or
+    image whose words and address close on the same line is reduced.
     """
-    pieces, at = [], 0
-    for span in _CODE_SPAN.finditer(text):
-        pieces += [_LINK.sub(lambda m: visible(m[1]), text[at : span.start()]), span[0]]
-        at = span.end()
-    return "".join(pieces) + _LINK.sub(lambda m: visible(m[1]), text[at:])
+    return _Scan(text).visible(0, len(text))
+
+
+def _run_length(text: str, at: int, end: int) -> int:
+    """How many backticks start at *at*, not counting past *end*."""
+    size = 0
+    while at + size < end and text[at + size] == "`":
+        size += 1
+    return size
+
+
+class _Scan:
+    """The scanner behind visible(). Each mark is looked up, never searched for, so time grows with the text."""
+
+    def __init__(self, text: str):
+        self.text = text
+        # Where each run of backticks starts, by its length. A code span closes at the
+        # next run of the same length, found by bisect rather than by scanning ahead.
+        self.runs: dict[int, list[int]] = {}
+        for run in re.finditer(r"`+", text):
+            self.runs.setdefault(len(run[0]), []).append(run.start())
+        self.closing = self._match_brackets()
+
+    def code_span_end(self, at: int, size: int, end: int) -> int | None:
+        """Where a code span opened by *size* backticks at *at* ends, or None when it never closes by *end*."""
+        starts = self.runs.get(size, [])
+        later = bisect.bisect_right(starts, at)
+        if later < len(starts) and starts[later] + size <= end:
+            return starts[later] + size
+        return None
+
+    def _match_brackets(self) -> dict[int, int]:
+        """The "]" that closes each "[" on the same line, in one pass with a stack.
+
+        A bracket after a backslash, or inside a code span, is plain text.
+        """
+        text, closing, open_at, at = self.text, {}, [], 0
+        while at < len(text):
+            char = text[at]
+            if char == "\\":
+                at += 2
+                continue
+            if char == "`":
+                size = _run_length(text, at, len(text))
+                stop = self.code_span_end(at, size, len(text)) or at + size
+                if "\n" in text[at:stop]:
+                    open_at.clear()
+                at = stop
+                continue
+            if char == "\n":
+                open_at.clear()
+            elif char == "[":
+                open_at.append(at)
+            elif char == "]" and open_at:
+                closing[open_at.pop()] = at
+            at += 1
+        return closing
+
+    def visible(self, at: int, end: int) -> str:
+        text, out = self.text, []
+        while at < end:
+            char = text[at]
+            if char == "\\" and at + 1 < end:
+                out.append(text[at : at + 2])
+                at += 2
+            elif char == "[" or (char == "!" and text.startswith("[", at + 1)):
+                opening = at + (char == "!")
+                link = self.link(opening, end)
+                if link is None:
+                    out.append(text[at : opening + 1])
+                    at = opening + 1
+                else:
+                    words_end, at = link
+                    out.append(self.visible(opening + 1, words_end))
+            else:
+                out.append(char)
+                at += 1
+        return "".join(out)
+
+    def link(self, at: int, end: int) -> tuple[int, int] | None:
+        """(words end, link end) for an inline link whose "[" is at *at*, or None when there is none."""
+        words_end = self.closing.get(at)
+        if words_end is None or words_end >= end or words_end - at > _LINK_WORDS_CHARS:
+            return None
+        address = _ADDRESS.match(self.text, words_end + 1, min(end, words_end + 1 + _LINK_ADDRESS_CHARS))
+        return (words_end, address.end()) if address else None
 
 
 def _excerpts(text: str) -> list[str]:
