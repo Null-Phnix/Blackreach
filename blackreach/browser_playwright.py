@@ -788,7 +788,8 @@ class Hand:
             logger.debug("Could not leave the blocked page; closing it", exc_info=True)
             with suppress(PlaywrightError):
                 self.page.close()
-        raise PrivateNetworkError(landed)
+        # Name the private page the read passed through, when the log has one.
+        raise PrivateNetworkError(reached or landed)
 
     def _peer_address(self, response: Optional[Response]) -> Optional[str]:
         """The IP that served the current document, when it names the site.

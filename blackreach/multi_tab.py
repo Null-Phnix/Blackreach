@@ -386,7 +386,8 @@ class SyncTabManager:
             page.goto("about:blank", wait_until="commit")
         except Exception:
             self.close_tab(tab_id)
-        raise PrivateNetworkError(landed)
+        # Name the private page the tab passed through, when the log has one.
+        raise PrivateNetworkError(reached or landed)
 
     def get_status(self) -> Dict:
         """Get overall tab pool status (thread-safe)."""
