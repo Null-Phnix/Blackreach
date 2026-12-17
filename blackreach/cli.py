@@ -643,6 +643,58 @@ def _show_results(result: dict):
         console.print(Text(description['hint'], style="dim"))
 
 
+@cli.command(name="brief")
+@click.argument("question")
+@click.option("--output", "-o", type=click.Path(path_type=Path, dir_okay=False),
+              help="File to write. Default: brief-<date>-<question>.md (or .pdf) in this folder.")
+@click.option("--pdf", is_flag=True, help="Save a PDF in place of Markdown.")
+@click.option("--force", is_flag=True, help="Replace the output file if it exists.")
+@click.option("--sources", type=click.IntRange(1, 10), default=5, show_default=True,
+              help="How many readable pages Huginn should find.")
+@click.option("--url", "urls", multiple=True, help="Read only this page. Repeat for up to 20 pages; nothing is searched.")
+@click.option("--provider", "-p", type=click.Choice(sorted(AVAILABLE_MODELS)), help="Model provider. Default: configured.")
+@click.option("--model", "-m", help="Model ID. Default: the provider's configured model.")
+def brief_command(question, output, pdf, force, sources, urls, provider, model):
+    """Research QUESTION, check every quote, and save a cited brief.
+
+    Huginn finds and reads the pages. The model drafts claims, each with one
+    numbered source and an exact quote. A claim whose quote is not in that
+    source's text is dropped. Exits 1 and writes nothing when no claim survives.
+    """
+    import dataclasses
+
+    from blackreach import api, brief
+    from blackreach.llm import LLM
+
+    if len(urls) > 20:
+        raise click.BadParameter("Give at most 20 pages.", param_hint="--url")
+    started = time.monotonic()
+    path = output or brief.default_path(question, ".pdf" if pdf else ".md", datetime.now())
+    try:
+        brief.refuse_existing(path, overwrite=force)
+        config = config_manager.load()
+        provider = provider or config.default_provider
+        model = model or getattr(config, provider).default_model
+        if provider != "ollama" and not config_manager.has_api_key(provider):
+            raise brief.BriefError(f"No API key configured for {provider}. Use blackreach config or its environment variable.")
+        try:
+            api_key = api._huginn_api_key()
+        except RuntimeError as exc:
+            raise brief.BriefError(str(exc)) from None
+        evidence = brief.fetch_evidence(question, base_url=api.HUGINN_URL, api_key=api_key,
+                                        max_sources=sources, urls=list(urls) or None)
+        # Copying quotes wants the least invention the provider allows.
+        llm = LLM(dataclasses.replace(_make_llm_config(provider, model, config), temperature=0.0))
+        result = brief.make_brief(question, evidence, llm, f"{provider} {model}")
+        page = brief.render_html(result) if pdf else brief.render_markdown(result)
+        data = brief.print_pdf(page) if pdf else page.encode("utf-8")
+        brief.save(path, data, overwrite=force)
+    except (brief.BriefError, BlackreachError) as exc:
+        raise click.ClickException(str(exc)) from None
+    click.echo(f"Saved {path}: {len(result.claims)} of {result.proposed} claims kept, "
+               f"{len(result.evidence.sources)} sources, {time.monotonic() - started:.0f} s.")
+
+
 @cli.command(name="resumable")
 @click.option("--memory-db", type=click.Path(path_type=Path, dir_okay=False), envvar="BLACKREACH_MEMORY_DB",
               help="SQLite file used by the original run.")
