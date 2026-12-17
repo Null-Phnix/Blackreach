@@ -442,7 +442,7 @@ def test_absent_skipped_list_means_none_were_skipped(huginn):
 
 # ---------------------------------------------------------------- links, headings, fitting, second try, judgment
 
-LINKED = "Carbon-14 has a [half-life](https://example.org/wiki/Half-life_(physics) \"Half-life\") of 5,730 years (i.e., half of it)."
+LINKED = "Carbon-14 has a [half-life](https://example.org/wiki/Half-life) of 5,730 years (i.e., half of it)."
 
 
 def sectioned(*parts):
@@ -478,8 +478,42 @@ def test_only_link_syntax_is_ignored(huginn, quote):
     assert "1 quote not found in the source it names" in Path("out.md").read_text()
 
 
-def test_an_image_inside_a_link_becomes_its_words():
-    assert brief.visible("See [![the bridge at night](a.png)](https://x.org/p) today") == "See the bridge at night today"
+@pytest.mark.parametrize(("text", "shown"), [
+    ("A [plain link](https://x.org/a?b=1#c) here.", "A plain link here."),
+    ("[one](a) and [two](b)", "one and two"),
+    ("Line `code` here.\nNext [line](u) here.", "Line `code` here.\nNext line here."),
+    ("[outer [inner](u) words](v)", "[outer inner words](v)"),
+])
+def test_a_plain_link_becomes_its_words(text, shown):
+    assert brief.visible(text) == shown
+
+
+@pytest.mark.parametrize("text", [
+    'A [link](https://x.org "with a title") stays.',
+    "A [link](https://x.org/a_(b)) with round brackets stays.",
+    "An ![image](a.png) stays.",
+    "A [link over\ntwo lines](https://x.org) stays.",
+    "A [link](https://x.org\n) stays.",
+    "A [Use `feature`](https://x.org) stays.",
+    "A [link](`x`) stays.",
+    "See [the [2021] report](https://x.org) stays.",
+    "[x][ref](u) stays.",
+    r"An escaped \[label](not-a-link) stays.",
+    r"A [a \] b](https://x.org) stays.",
+    "A [link](<https://x.org>) stays.",
+    "A [](https://x.org) stays.",
+    r"A [a\](u) stays.",
+    "A [a](u v) stays.",
+    'A [a](u"t") stays.',
+    "A [a](u'b) stays.",
+    "A [a](u\\v) stays.",
+    "Set `feature[enabled](false)` before the job starts.",
+    "Set ``a [b](c) d`` here.",
+    r"Type \` then `feature[enabled](false)` before the job starts.",
+    'A [title](u "`") then `[b](c)` here.',
+])
+def test_everything_but_a_plain_link_stays_as_written(text):
+    assert brief.visible(text) == text
 
 
 def test_passages_are_cut_at_the_places_huginn_gives():
@@ -676,19 +710,6 @@ def test_other_text_where_the_gap_mark_belongs_gives_one_passage():
 # ---------------------------------------------------------------- review of revision 1
 
 
-@pytest.mark.parametrize("text", [
-    "Set `feature[enabled](false)` before the job starts.",
-    "Set ``a [b](c) d`` here.",
-    r"An escaped \[label](not-a-link) stays.",
-])
-def test_code_spans_and_escaped_brackets_are_not_links(text):
-    assert brief.visible(text) == text
-
-
-def test_brackets_inside_link_words_are_kept_and_the_address_goes():
-    assert brief.visible("See [the [2021] report](https://x.org/r_(a)) now.") == "See the [2021] report now."
-
-
 def test_a_code_span_quote_must_keep_its_text(huginn):
     huginn.body = huginn_answer("Set `feature[enabled](false)` before the job starts.")
     FakeModel.reply = draft(
@@ -777,10 +798,8 @@ def test_a_sentence_under_two_headings_names_neither(huginn):
 # ---------------------------------------------------------------- review of revision 2
 
 
-def test_an_escaped_backtick_does_not_open_a_code_span(huginn):
-    # The escaped backtick is plain text, so the real code span keeps its brackets.
+def test_a_link_on_a_line_with_a_backtick_stays_and_its_quote_must_match(huginn):
     page = r"Type \` then `feature[enabled](false)` before the job starts."
-    assert brief.visible(page) == page
     huginn.body = huginn_answer(page)
     FakeModel.reply = draft(
         claim(1, 1, "then `feature[enabled](false)` before the job"),
@@ -790,22 +809,14 @@ def test_an_escaped_backtick_does_not_open_a_code_span(huginn):
     assert "1 kept, 1 dropped: 1 quote not found in the source it names" in Path("out.md").read_text()
 
 
-def test_a_code_span_inside_link_words_is_kept_and_the_address_goes(huginn):
-    page = "Read [Use `feature`](https://example.org/guide) for the whole setup."
-    assert brief.visible(page) == "Read Use `feature` for the whole setup."
-    huginn.body = huginn_answer(page)
-    FakeModel.reply = draft(claim(1, 1, "Read Use `feature` for the whole setup."))
-    run_brief()
-    text = Path("out.md").read_text()
-    assert "1 kept, 0 dropped" in text and "example.org/guide" not in text
-
-
 @pytest.mark.parametrize("page", [
     "`" * 50_000 + " no closing run",
     "".join("`" * (n % 60 + 1) + " x " for n in range(20_000)),
     "[" * 50_000 + "](",
     "![" * 25_000,
     "[a](" * 25_000,
+    ("[" + "a" * 999) * 100,
+    ("[a](" + "b" * 1_999) * 50,
     "".join("[a](" + "y" * 50 + ' "t' for _ in range(5_000)),
 ])
 def test_hostile_runs_of_marks_are_read_in_linear_time(page):
@@ -817,13 +828,12 @@ def test_hostile_runs_of_marks_are_read_in_linear_time(page):
     assert shown == page  # None of these is a link, so nothing changes.
 
 
-def test_a_bracket_inside_a_code_span_does_not_end_link_words():
-    assert brief.visible("See [the `]` mark](https://x.org/m) here.") == "See the `]` mark here."
-    assert brief.visible(r"Not \[a link](https://x.org) here.") == r"Not \[a link](https://x.org) here."
-
-
-
-def test_escapes_are_plain_text_in_link_words_and_before_an_image():
-    # An escaped "]" does not end the words, and an escaped "!" is not an image mark.
-    assert brief.visible(r"[a \] b](https://x.org) c") == r"a \] b c"
-    assert brief.visible(r"Wow \![a](https://x.org) c") == r"Wow \!a c"
+def test_a_link_with_marks_stays_and_a_quote_of_its_words_is_dropped(huginn):
+    page = 'Read [the guide](https://example.org/guide "Guide") for the whole setup.'
+    huginn.body = huginn_answer(page)
+    FakeModel.reply = draft(
+        claim(1, 1, 'Read [the guide](https://example.org/guide "Guide") for the whole setup.'),
+        claim(2, 1, "Read the guide for the whole setup."),
+    )
+    run_brief()
+    assert "1 kept, 1 dropped: 1 quote not found in the source it names" in Path("out.md").read_text()
