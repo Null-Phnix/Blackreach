@@ -84,6 +84,29 @@ def test_a_refused_document_still_shown_is_refused_at_every_check(ip):
     assert _check(log, page, state) is None
 
 
+@pytest.mark.parametrize("judge_peer", [True, False])
+def test_a_refused_document_stays_refused_when_its_lookup_changes(monkeypatch, judge_peer):
+    # Behind a proxy only the lookup is judged. A name that resolved
+    # privately and then publicly is still the same refused document.
+    answers = {"one.example": "10.0.0.5"}
+
+    def lookup(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answers.get(host, PUBLIC_IP), 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    log, page, cdp, state = _watched(judge_peer=judge_peer)
+    cdp.load("https://one.example/")
+    assert _check(log, page, state).current
+    answers["one.example"] = PUBLIC_IP
+    for _ in range(2):
+        landing = _check(log, page, state)
+        assert landing.url == "https://one.example/" and landing.current
+    cdp.load("https://two.example/")
+    assert _check(log, page, state) is None
+    cdp.load("https://one.example/")
+    assert _check(log, page, state) is None
+
+
 @pytest.mark.parametrize("fields", [
     {"remoteIPAddress": None},
     {"remoteIPAddress": 2130706433},

@@ -1460,6 +1460,51 @@ class TestStepMethod:
         mock_hand.get_html.assert_called_once()
         assert mock_hand.refuse_private_landing.call_count == 2
 
+    @pytest.mark.parametrize("capability", ["missing", None, "true", 1, False])
+    def test_step_does_not_read_through_a_hand_that_does_not_prove_the_document(self, tmp_path, capability):
+        """Only a hand that says True can be read through."""
+
+        class UnprovenHand:
+            def __init__(self):
+                self.reads = 0
+
+            def refuse_private_landing(self):
+                return "https://example.com/"
+
+            def get_html(self, **kwargs):
+                self.reads += 1
+                return "<p>SECRET</p>"
+
+            get_url = refuse_private_landing
+
+        hand = UnprovenHand()
+        if capability != "missing":
+            hand.proves_read_document = capability
+        agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "test.db"))
+        agent._current_goal = "test"
+        agent.hand = hand
+
+        with patch.object(agent, "check_browser_health", return_value=True):
+            with patch.object(agent.llm, "generate") as generate:
+                result = agent._step("test goal", 1, quiet=True)
+
+        assert result["fatal"] is True and "forge task 996" in result["error"]
+        assert hand.reads == 0
+        generate.assert_not_called()
+
+    def test_a_mock_hand_that_sets_the_capability_keeps_it(self, tmp_path):
+        agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "test.db"))
+        agent._current_goal = "test"
+        mock_hand = MagicMock()
+        mock_hand.proves_read_document = None
+        agent.hand = mock_hand
+
+        with patch.object(agent, "check_browser_health", return_value=True):
+            result = agent._step("test goal", 1, quiet=True)
+
+        assert result["fatal"] is True
+        mock_hand.get_html.assert_not_called()
+
     def test_step_restarts_browser_on_health_check_failure(self, tmp_path):
         """_step attempts to restart browser when health check fails."""
         config = AgentConfig(memory_db=tmp_path / "test.db")

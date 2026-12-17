@@ -1263,7 +1263,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             return refused
         # A page can go private and back while it is read. A backend that
         # cannot tie a read to the document it checked is not read at all.
-        if getattr(self.hand, "proves_read_document", True) is False:
+        if getattr(self.hand, "proves_read_document", False) is not True:
             log("  [The browser cannot prove which page a read came from]")
             return {"done": False, "fatal": True, "recoverable": False,
                     "error": "This browser backend cannot tie a page read to the page it checked, "

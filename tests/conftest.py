@@ -924,3 +924,30 @@ def local_search_page(mock_server):
         f'<p>{body}</p>{links}</main></body></html>'
     ))
     return mock_server.url_for("/catalog")
+
+
+@pytest.fixture(autouse=True)
+def mock_hands_stand_in_for_playwright(monkeypatch):
+    """A mock hand given to an agent stands in for the Playwright Hand.
+
+    The agent reads only through a hand whose proves_read_document is True.
+    A mock that does not set it is marked True here. A mock that sets it, and
+    any hand that is not a mock, keep their own value.
+    """
+    from unittest.mock import NonCallableMock
+
+    from blackreach.agent import Agent
+
+    def get(agent):
+        return agent.__dict__.get("hand")
+
+    def set_hand(agent, hand):
+        if (
+            isinstance(hand, NonCallableMock)
+            and "proves_read_document" not in vars(hand)
+            and "proves_read_document" not in hand._mock_children
+        ):
+            hand.proves_read_document = True
+        agent.__dict__["hand"] = hand
+
+    monkeypatch.setattr(Agent, "hand", property(get, set_hand), raising=False)

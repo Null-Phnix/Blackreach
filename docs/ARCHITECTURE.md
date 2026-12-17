@@ -47,7 +47,7 @@ Set `BLACKREACH_BROWSER_BACKEND` before starting the process.
 | --- | --- |
 | `starsearch` | Use the separately installed Python client and daemon. A missing client or failed session is an error. |
 | `playwright` | Use the standalone Python driver and a locally installed browser. |
-| `auto` | Choose StarSearch when the client and socket are present, otherwise use Playwright. |
+| `auto` | Choose StarSearch when the client and socket are present, otherwise use Playwright. Agent runs stop on StarSearch until forge task 996, so set `playwright` for agent runs. |
 
 The adapters share configuration and exception types. A StarSearch hand
 owns its session and client connection. Closing the hand leaves the daemon
@@ -59,8 +59,10 @@ without the Python client.
 ### Pages on a private network
 
 A redirect, a click or a script can take a page to a private address the
-agent did not ask for. Both adapters check the page before and after it is
-read, and a refused page is blanked and its content dropped.
+agent did not ask for. The agent reads only through an adapter that can tie
+a read to the page it checked, which today is Playwright. It checks the page
+before and after each read, and a refused page is blanked and its content
+dropped. A refused page stays refused until another document replaces it.
 
 | Adapter | What is judged |
 | --- | --- |

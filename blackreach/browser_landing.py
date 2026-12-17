@@ -70,6 +70,9 @@ class LandingLog:
         # None when a service worker made the response.
         self._served: Dict[str, Optional[str]] = {}
         self._overflowed = False
+        # The shown document after a refusal of it. It stays refused until
+        # another document replaces it, even if a later lookup would pass.
+        self._refused: Optional[_Document] = None
 
     def watch(self, page: Any, requested_url: Callable[[], str], judge_peer: bool) -> None:
         """Start recording ``page``. ``judge_peer`` is False behind a proxy,
@@ -139,10 +142,12 @@ class LandingLog:
         # could not be left is refused again until another document replaces it.
         if current not in documents:
             documents.append(current)
-        refused = [d for d in documents if self._refuses(d)]
+        refused = [d for d in documents if d == self._refused or self._refuses(d)]
+        shown_refused = current in refused
+        self._refused = current if shown_refused else None
         if not refused:
             return None
-        return Landing(refused[0].url, current=any(d == current for d in refused))
+        return Landing(refused[0].url, current=shown_refused)
 
     def _current(self, page: Any, requested_url: str) -> Optional[_Document]:
         if self._session is None:
