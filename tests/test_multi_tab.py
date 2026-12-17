@@ -1409,6 +1409,35 @@ class TestSyncTabManagerConnectionMode:
         page.content.return_value = "<p>blank</p>"
         assert manager.read_tab(tab.tab_id)["url"] == "about:blank"
 
+    def test_reload_of_the_same_address_with_no_response_is_unverifiable(self, monkeypatch):
+        manager, tab, page, load = self._direct_tab(monkeypatch)
+        self._commit_then_time_out(
+            page,
+            lambda: load("https://rebind.example/", ip="93.184.216.34"),
+            lambda: load("https://rebind.example/"),
+        )
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        assert "private network" in manager.tabs[tab.tab_id].error
+        assert page.url == "about:blank"
+
+    def test_read_tab_refuses_a_private_server_replaced_by_a_public_one_during_the_read(self, monkeypatch):
+        # Both names resolve publicly. Only the servers tell the documents apart.
+        manager, tab, page, load = self._direct_tab(monkeypatch)
+        page.goto.side_effect = lambda url, **kwargs: load(url, ip="93.184.216.34")
+        assert manager.navigate_in_tab(tab.tab_id, "https://one.example/") is True
+
+        def read():
+            load("https://two.example/", ip="127.0.0.1")
+            load("https://one.example/", ip="93.184.216.34")
+            return "<p>SECRET</p>"
+
+        page.content.side_effect = read
+        page.goto.side_effect = None
+        with pytest.raises(PrivateNetworkError):
+            manager.read_tab(tab.tab_id)
+        page.goto.assert_called_with("about:blank", wait_until="commit")
+
     def test_document_that_commits_after_the_load_gave_up_is_judged_by_read_tab(self, monkeypatch):
         from playwright.sync_api import Error as PlaywrightError
 

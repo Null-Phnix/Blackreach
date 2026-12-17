@@ -3444,10 +3444,15 @@ class TestGotoPrivateLandingRound4:
         hand.retry_config = RetryConfig(max_attempts=1, base_delay=0)
         hand._landings.committed("https://8.8.8.8/start")
 
+        attempts = []
+
         def goto(url, **kwargs):
+            # goto tries three times, and the page moves to a new hash each time.
+            attempts.append(url)
+            moved = f"https://8.8.8.8/start#section{len(attempts)}"
             hand._landings._request_pending = True
-            hand._landings.committed("https://8.8.8.8/start#section")
-            hand._page.url = "https://8.8.8.8/start#section"
+            hand._landings.committed(moved)
+            hand._page.url = moved
             raise PlaywrightError("Timeout 30000ms exceeded")
 
         hand._page.goto.side_effect = goto
@@ -3499,6 +3504,34 @@ class TestGotoPrivateLandingRound4:
         hand._page.goto.side_effect = goto
         with pytest.raises(PrivateNetworkError):
             hand.goto("https://rebind.example/")
+
+    def test_read_refuses_a_private_server_replaced_by_a_public_one_during_the_read(self, monkeypatch):
+        # Both names resolve publicly. Only the servers tell the documents apart.
+        self._public_dns(monkeypatch)
+        hand = self._hand("https://one.example/")
+        hand._requested_url = "https://one.example/"
+        hand._watch_landings()
+        handlers = {call.args[0]: call.args[1] for call in hand._page.on.call_args_list}
+
+        def load(url, ip):
+            request = MagicMock()
+            request.is_navigation_request.return_value = True
+            request.frame.parent_frame = None
+            handlers["request"](request)
+            response = MagicMock(url=url, request=request, from_service_worker=False)
+            response.server_addr.return_value = {"ipAddress": ip, "port": 443}
+            handlers["response"](response)
+            hand._page.url = url
+            handlers["framenavigated"](MagicMock(parent_frame=None, url=url))
+
+        load("https://one.example/", "93.184.216.34")
+        hand.read_mark()
+        load("https://two.example/", "127.0.0.1")
+        load("https://one.example/", "93.184.216.34")
+
+        with pytest.raises(PrivateNetworkError):
+            hand.refuse_private_landing()
+        hand._page.goto.assert_called_with("about:blank", wait_until="commit", timeout=3000)
 
     def test_restart_does_not_log_the_saved_address(self, monkeypatch, caplog):
         self._public_dns(monkeypatch)

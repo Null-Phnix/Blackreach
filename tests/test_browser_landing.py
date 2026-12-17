@@ -101,12 +101,47 @@ def test_later_document_with_no_response_does_not_reuse_the_earlier_one():
     assert log.current_peer() == UNVERIFIABLE_PEER
 
 
-def test_goto_response_counts_only_for_the_same_address():
+def test_goto_response_never_stands_in_for_a_document_with_none():
     log = LandingLog()
     _load(log, "https://8.8.8.8/page", None)
-    assert log.current_peer(_response("https://8.8.8.8/elsewhere")) == UNVERIFIABLE_PEER
-    _load(log, "https://8.8.8.8/page", None)
+    assert log.current_peer(_response("https://8.8.8.8/page")) == UNVERIFIABLE_PEER
+    # With no new document since the last check, goto's own response decides.
     assert log.current_peer(_response("https://8.8.8.8/page", ip="10.0.0.1")) == "10.0.0.1"
+
+
+def test_reload_of_the_same_address_with_no_response_does_not_inherit_one():
+    log = LandingLog()
+    _load(log, "https://8.8.8.8/page")
+    _load(log, "https://8.8.8.8/page", None)
+    assert log.current_peer() == UNVERIFIABLE_PEER
+
+
+def test_private_document_replaced_by_a_public_one_before_the_check_is_refused():
+    log = LandingLog()
+    _load(log, "https://8.8.8.8/first", _response("https://8.8.8.8/first", ip="127.0.0.1"))
+    _load(log, "https://8.8.8.8/second")
+    assert log.current_peer() == "127.0.0.1"
+    assert log.current_peer() is None
+
+
+def test_hash_change_keeps_the_evidence_of_a_load_still_coming():
+    log = LandingLog()
+    _load(log, "https://8.8.8.8/old")
+    log.current_peer()
+    log._request_pending = True
+    log._pending_response = _response("https://8.8.8.8/new", ip="127.0.0.1")
+    log.committed("https://8.8.8.8/old#section")
+    assert log.current_peer() is None
+    log.committed("https://8.8.8.8/new")
+    assert log.current_peer() == "127.0.0.1"
+
+
+def test_too_many_documents_between_checks_fail_closed():
+    log = LandingLog()
+    for number in range(70):
+        _load(log, f"https://8.8.8.8/page{number}")
+    assert log.current_peer() == UNVERIFIABLE_PEER
+    assert log.current_peer() is None
 
 
 @pytest.mark.parametrize("change", ["https://8.8.8.8/page#later", "https://8.8.8.8/other-path"])

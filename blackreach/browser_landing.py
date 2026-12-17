@@ -7,7 +7,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from playwright.sync_api import Error as PlaywrightError
 
-from blackreach.ssrf import is_private_landing
+from blackreach.ssrf import is_private_landing, peer_is_refused
 
 # Not an IP, so is_private_landing refuses the page.
 UNVERIFIABLE_PEER = "unverifiable"
@@ -56,6 +56,17 @@ def _is_web_url(url: str) -> bool:
     return url.lower().startswith(("http:", "https:"))
 
 
+def _document_peer(url: str, response: Any) -> Optional[str]:
+    if response is not None:
+        return response_peer(response)
+    return UNVERIFIABLE_PEER if _is_web_url(url) else None
+
+
+# Documents a page can commit between two checks before the log stops
+# keeping each one and fails closed.
+_MAX_UNJUDGED = 64
+
+
 class LandingLog:
     """Main-frame addresses a page reached since the last check.
 
@@ -79,7 +90,9 @@ class LandingLog:
         self._last_origin: Optional[str] = None
         # New main documents committed, and how many of them a check judged.
         self.navigations = 0
-        self.judged = 0
+        # Documents committed since the last check, each with its own response.
+        self._unjudged: List[Tuple[str, Any]] = []
+        self._overflowed = False
         self.document_url = ""
         # The response that delivered the current document, or None if unknown.
         self.document_response: Any = None
@@ -107,40 +120,51 @@ class LandingLog:
     def committed(self, url: str) -> None:
         """Note a main-frame commit of ``url`` and match it to its response.
 
-        A new document asks the network for itself, so a commit that follows
-        no navigation request is a hash or pushState change in the same
-        document. A commit after a request that matches no response is a new
-        document from an unknown server. A hash change while a request is
-        still pending is also the same document, since it keeps the address.
+        A commit that matches the pending main-document response is a new
+        document from that response. A new document asks the network for
+        itself, so a commit that follows no navigation request is a hash or
+        pushState change in the same document. After a request, a commit
+        that changes only the fragment is a hash change on the old document,
+        and it leaves the pending request and response for the load still
+        coming. Any other commit after a request, a reload of the same
+        address included, is a new document from an unknown server.
         """
-        pending, self._pending_response = self._pending_response, None
-        requested, self._request_pending = self._request_pending, False
+        pending = self._pending_response
         matched = pending is not None and _without_fragment(pending.url) == _without_fragment(url)
-        same_place = _without_fragment(url) == _without_fragment(self.document_url)
-        if matched or (requested and not same_place):
+        hash_only = url != self.document_url and _without_fragment(url) == _without_fragment(self.document_url)
+        if matched or (self._request_pending and not hash_only):
+            self._pending_response, self._request_pending = None, False
             self.navigations += 1
             self.document_response = pending if matched else None
+            if len(self._unjudged) < _MAX_UNJUDGED:
+                self._unjudged.append((url, self.document_response))
+            else:
+                # Too many documents between two checks to keep: fail closed.
+                self._overflowed = True
         self.document_url = url
 
     def current_peer(self, response: Any = None) -> Optional[str]:
-        """The IP that served the current document, if a check should judge it.
+        """The peer a check should judge, or None when there is none.
 
-        A document is judged once, by the first check after it commits. Its
-        own logged response decides. ``response`` is goto's response, used
-        when the log has nothing to judge or has no response for the same
-        address. An http or https document with no response at all is
-        unverifiable, so it fails closed. None means there is no peer to judge.
+        Every document that committed since the last check is judged by its
+        own logged response, so a private document that a later public one
+        replaced during a read is still refused. The first refused peer is
+        returned, otherwise the newest document's. An http or https document
+        with no response of its own is unverifiable, so it fails closed.
+        ``response`` is goto's response, used only when no document
+        committed since the last check.
         """
-        if self.navigations <= self.judged:
+        documents, self._unjudged = self._unjudged, []
+        overflowed, self._overflowed = self._overflowed, False
+        if overflowed:
+            return UNVERIFIABLE_PEER
+        if not documents:
             return response_peer(response)
-        self.judged = self.navigations
-        logged = self.document_response
-        if logged is None and response is not None:
-            if _without_fragment(response.url) == _without_fragment(self.document_url):
-                logged = response
-        if logged is not None:
-            return response_peer(logged)
-        return UNVERIFIABLE_PEER if _is_web_url(self.document_url) else None
+        peers = [_document_peer(url, logged) for url, logged in documents]
+        for peer in peers:
+            if peer is not None and peer_is_refused(peer):
+                return peer
+        return peers[-1]
 
     def add(self, url: str, requested_url: str) -> None:
         origin = _origin(url)
