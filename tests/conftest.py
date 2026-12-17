@@ -924,3 +924,37 @@ def local_search_page(mock_server):
         f'<p>{body}</p>{links}</main></body></html>'
     ))
     return mock_server.url_for("/catalog")
+
+
+@pytest.fixture(autouse=True)
+def mock_hands_stand_in_for_playwright(monkeypatch):
+    """A plain mock hand given to an agent stands in for the Playwright Hand.
+
+    The agent reads only through a hand whose proves_read_document is True.
+    A mock with no spec that does not set it is marked True here. A mock
+    built from a class spec takes the class's own value, so a mock of the
+    StarSearch Hand stays unreadable. A mock that sets the attribute, and any
+    hand that is not a mock, keep their own value.
+    """
+    from unittest.mock import NonCallableMock
+
+    from blackreach.agent import Agent
+
+    def get(agent):
+        return agent.__dict__.get("hand")
+
+    def set_hand(agent, hand):
+        if (
+            isinstance(hand, NonCallableMock)
+            and "proves_read_document" not in vars(hand)
+            and "proves_read_document" not in hand._mock_children
+        ):
+            # A value the test set is kept. Otherwise a spec mock takes its
+            # class's value, and a plain mock stands in for Playwright.
+            if hand._spec_class is not None:
+                hand.proves_read_document = getattr(hand._spec_class, "proves_read_document", False)
+            else:
+                hand.proves_read_document = True
+        agent.__dict__["hand"] = hand
+
+    monkeypatch.setattr(Agent, "hand", property(get, set_hand), raising=False)

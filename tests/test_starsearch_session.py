@@ -1,5 +1,6 @@
 """StarSearch lifecycle and interaction outcomes without an installed daemon."""
 
+import socket
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -28,6 +29,10 @@ def test_text_only_pages_require_no_link_threshold_or_artificial_delay(hand, mon
 
     hand._session.evaluate.side_effect = evaluate
     hand._session.get_content.return_value = SimpleNamespace(html=f"<p>{text}</p>", text=text)
+    # The landing check looks up the final host. Give it a public address.
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+    ])
     monkeypatch.setattr(backend.time, "sleep", lambda _: pytest.fail("readable page was delayed"))
     result = hand.goto("https://example.test/start", handle_popups=False)
     assert result["requested_url"] == "https://example.test/start"

@@ -86,11 +86,14 @@ class ParallelFetcher:
         browser_context,
         max_parallel: int = 3,
         rate_limiter: Optional[RateLimiter] = None,
-        timeout_manager: Optional[TimeoutManager] = None
+        timeout_manager: Optional[TimeoutManager] = None,
+        *,
+        direct_connection: bool,
     ):
         self.tab_manager = SyncTabManager(
             browser_context,
-            TabPoolConfig(max_tabs=max_parallel, reuse_tabs=True)
+            TabPoolConfig(max_tabs=max_parallel, reuse_tabs=True),
+            direct_connection=direct_connection,
         )
         self.rate_limiter = rate_limiter or get_rate_limiter()
         self.timeout_manager = timeout_manager or get_timeout_manager()
@@ -207,12 +210,13 @@ class ParallelFetcher:
 
             if success:
                 # Get page content
-                html = tab.page.content()
+                page = self.tab_manager.read_tab(tab.tab_id)
+                html = page["html"]
                 task.result = {
                     "url": task.url,
                     "html": html,
-                    "title": tab.page.title(),
-                    "final_url": tab.page.url
+                    "title": page["title"],
+                    "final_url": page["url"],
                 }
                 task.status = ParallelTaskStatus.COMPLETED
 
@@ -249,11 +253,14 @@ class ParallelDownloader:
         browser_context,
         download_dir: str,
         max_parallel: int = 3,
-        rate_limiter: Optional[RateLimiter] = None
+        rate_limiter: Optional[RateLimiter] = None,
+        *,
+        direct_connection: bool,
     ):
         self.tab_manager = SyncTabManager(
             browser_context,
-            TabPoolConfig(max_tabs=max_parallel, reuse_tabs=True)
+            TabPoolConfig(max_tabs=max_parallel, reuse_tabs=True),
+            direct_connection=direct_connection,
         )
         self.download_dir = download_dir
         self.rate_limiter = rate_limiter or get_rate_limiter()
@@ -419,11 +426,14 @@ class ParallelSearcher:
         self,
         browser_context,
         max_parallel: int = 2,
-        rate_limiter: Optional[RateLimiter] = None
+        rate_limiter: Optional[RateLimiter] = None,
+        *,
+        direct_connection: bool,
     ):
         self.tab_manager = SyncTabManager(
             browser_context,
-            TabPoolConfig(max_tabs=max_parallel, reuse_tabs=True)
+            TabPoolConfig(max_tabs=max_parallel, reuse_tabs=True),
+            direct_connection=direct_connection,
         )
         self.rate_limiter = rate_limiter or get_rate_limiter()
         self.max_parallel = max_parallel
@@ -459,7 +469,7 @@ class ParallelSearcher:
                 self.tab_manager.navigate_in_tab(tab.tab_id, search_url)
 
                 # Extract search results (basic extraction)
-                html = tab.page.content()
+                html = self.tab_manager.read_tab(tab.tab_id)["html"]
                 results = self._extract_search_results(html, source)
 
                 self.tab_manager.release_tab(tab.tab_id)
@@ -529,11 +539,16 @@ class ParallelOperationManager:
         self,
         browser_context,
         download_dir: str = "./downloads",
-        max_tabs: int = 5
+        max_tabs: int = 5,
+        *,
+        direct_connection: bool,
     ):
+        """``direct_connection`` says whether the context uses no proxy, and has
+        no default. See SyncTabManager."""
         self.browser_context = browser_context
         self.download_dir = download_dir
         self.max_tabs = max_tabs
+        self.direct_connection = direct_connection
         self.rate_limiter = get_rate_limiter()
         self.timeout_manager = get_timeout_manager()
 
@@ -550,7 +565,8 @@ class ParallelOperationManager:
                 self.browser_context,
                 max_parallel=self.max_tabs,
                 rate_limiter=self.rate_limiter,
-                timeout_manager=self.timeout_manager
+                timeout_manager=self.timeout_manager,
+                direct_connection=self.direct_connection,
             )
         return self._fetcher
 
@@ -562,7 +578,8 @@ class ParallelOperationManager:
                 self.browser_context,
                 self.download_dir,
                 max_parallel=min(3, self.max_tabs),  # Limit concurrent downloads
-                rate_limiter=self.rate_limiter
+                rate_limiter=self.rate_limiter,
+                direct_connection=self.direct_connection,
             )
         return self._downloader
 
@@ -573,7 +590,8 @@ class ParallelOperationManager:
             self._searcher = ParallelSearcher(
                 self.browser_context,
                 max_parallel=min(2, self.max_tabs),  # Limit concurrent searches
-                rate_limiter=self.rate_limiter
+                rate_limiter=self.rate_limiter,
+                direct_connection=self.direct_connection,
             )
         return self._searcher
 
@@ -606,15 +624,23 @@ _parallel_manager: Optional[ParallelOperationManager] = None
 def get_parallel_manager(
     browser_context=None,
     download_dir: str = "./downloads",
-    max_tabs: int = 5
+    max_tabs: int = 5,
+    *,
+    direct_connection: Optional[bool] = None,
 ) -> Optional[ParallelOperationManager]:
-    """Get the global parallel operation manager."""
+    """Get the global parallel operation manager.
+
+    Creating it needs ``direct_connection``. See SyncTabManager.
+    """
     global _parallel_manager
     if _parallel_manager is None and browser_context is not None:
+        if direct_connection is None:
+            raise TypeError("get_parallel_manager() needs direct_connection to create the manager")
         _parallel_manager = ParallelOperationManager(
             browser_context,
             download_dir,
-            max_tabs
+            max_tabs,
+            direct_connection=direct_connection,
         )
     return _parallel_manager
 

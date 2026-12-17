@@ -15,6 +15,9 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, Optional
 
+from blackreach.browser_landing import LandingLog
+from blackreach.exceptions import PrivateNetworkError
+
 
 class TabStatus(Enum):
     """Status of a browser tab."""
@@ -33,10 +36,15 @@ class TabInfo:
     page: Any  # Playwright Page object
     status: TabStatus = TabStatus.IDLE
     current_url: str = ""
+    # The address the caller asked for. Private pages are refused unless it
+    # was private itself.
+    requested_url: str = ""
     task: str = ""
     created_at: datetime = field(default_factory=datetime.now)
     last_activity: datetime = field(default_factory=datetime.now)
     error: Optional[str] = None
+    # Main-frame addresses the tab reached since its last check.
+    landings: LandingLog = field(default_factory=LandingLog, repr=False, compare=False)
 
 
 @dataclass
@@ -182,9 +190,23 @@ class TabManager:
 class SyncTabManager:
     """Synchronous wrapper for TabManager for non-async code (thread-safe)."""
 
-    def __init__(self, browser_context, config: Optional[TabPoolConfig] = None):
+    def __init__(
+        self,
+        browser_context,
+        config: Optional[TabPoolConfig] = None,
+        *,
+        direct_connection: bool,
+    ):
+        """``direct_connection`` says whether the context uses no proxy.
+
+        It has no default, so a caller that forgets it fails at once instead
+        of getting a weaker check. When it is True, the IP that served each
+        page is the site's own and is judged. Behind a proxy that IP is the
+        proxy's, so pass False and only the DNS check runs.
+        """
         self.context = browser_context
         self.config = config or TabPoolConfig()
+        self.direct_connection = direct_connection
         self.tabs: Dict[str, TabInfo] = {}
         self._tab_counter = 0
         self._lock = threading.Lock()
@@ -223,6 +245,7 @@ class SyncTabManager:
             status=TabStatus.ACTIVE,
             task=task
         )
+        tab.landings.watch(page, lambda: tab.requested_url, judge_peer=self.direct_connection)
 
         self.tabs[tab_id] = tab
         return tab
@@ -296,10 +319,18 @@ class SyncTabManager:
                 return False
             tab = self.tabs[tab_id]
             tab.status = TabStatus.LOADING
+            tab.requested_url = url
             page = tab.page  # Capture stable reference under lock
 
         try:
-            page.goto(url)
+            try:
+                page.goto(url)
+            except Exception:
+                # A failed load can follow a committed document, which is
+                # judged by the server Chromium reported for it.
+                self._leave_if_private(tab_id, page, url)
+                raise
+            self._leave_if_private(tab_id, page, url)
             with self._lock:
                 if tab_id in self.tabs:
                     tab.current_url = url
@@ -312,6 +343,43 @@ class SyncTabManager:
                     tab.status = TabStatus.ERROR
                     tab.error = str(e)
             return False
+
+    def read_tab(self, tab_id: str) -> Dict[str, str]:
+        """A tab's html, title and url, refused if the tab shows a private page.
+
+        The page is checked before and after the read, since a script can move
+        it at any time. The check after the read also judges every address the
+        tab reached during it, so a page that went private and came back is
+        refused, and what was read is dropped.
+        """
+        with self._lock:
+            tab = self.tabs[tab_id]
+            page, requested = tab.page, tab.requested_url
+        self._leave_if_private(tab_id, page, requested)
+        result = {"html": page.content(), "title": page.title(), "url": page.url}
+        self._leave_if_private(tab_id, page, requested)
+        return result
+
+    def _leave_if_private(self, tab_id: str, page: Any, requested_url: str) -> None:
+        """Blank a tab that shows a private page the caller did not ask for, then raise.
+
+        Every document the tab showed since the last check is judged, by its
+        server too on a direct connection, including one that committed after
+        a failed load. Callers read tabs even after a failed navigation, so a
+        tab that cannot be blanked is closed and removed from the pool.
+        """
+        with self._lock:
+            tab = self.tabs.get(tab_id)
+        landings = tab.landings if tab is not None else LandingLog()
+        landing = landings.check(page, requested_url)
+        if landing is None:
+            return
+        if landing.current:
+            try:
+                page.goto("about:blank", wait_until="commit")
+            except Exception:
+                self.close_tab(tab_id)
+        raise PrivateNetworkError(landing.url)
 
     def get_status(self) -> Dict:
         """Get overall tab pool status (thread-safe)."""

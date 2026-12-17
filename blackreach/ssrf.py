@@ -125,6 +125,88 @@ def _decoded_connect_host(hostname: str) -> str:
     return decoded
 
 
+def _is_local_name(normalized: str) -> bool:
+    """True for names that open this machine without a DNS record."""
+    return normalized in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or normalized.endswith(".localhost")
+
+
+def _names_private_host(url: str) -> bool:
+    """True when the URL itself spells a private host. No DNS lookup is made.
+
+    A failed or rebound lookup must not make a public name count as private,
+    so only the spelling is judged.
+    """
+    try:
+        hostname = _decoded_connect_host(urllib.parse.urlparse(url).hostname or "")
+    except ValueError:
+        return False
+    normalized = hostname.lower().rstrip(".")
+    if not normalized:
+        return False
+    if _is_local_name(normalized):
+        return True
+    literal = _literal_address(normalized)
+    return literal is not None and _ip_is_blocked(literal)
+
+
+# Pages that name no network host. Any other scheme is refused.
+_NON_NETWORK_SCHEMES = ("about", "data", "blob", "chrome-error")
+
+
+def is_private_landing(landed_url: str, requested_url: str, peer_address: str | None = None) -> bool:
+    """True when the browser shows a private-network page the caller did not ask for.
+
+    Chromium follows redirects and clicks before Python sees the address, so
+    each browser path asks this before and after it reads the page. A caller
+    that navigated to a private address itself, such as a loopback test page,
+    may stay on private pages from there.
+
+    Pages with a non-network scheme, such as ``about:blank``, are allowed. A
+    missing or schemeless address is refused: a failed read of the location
+    is not evidence that the page is safe.
+
+    ``peer_address`` is the IP the browser reports for the response, when it
+    has one. It is judged as well as the host, because the browser's lookup
+    can answer differently from the guard's lookup.
+    """
+    if not isinstance(landed_url, str) or not landed_url.strip():
+        return True
+    try:
+        parsed = urllib.parse.urlparse(landed_url.strip())
+        parsed.port  # Raises for a malformed authority.
+    except ValueError:
+        return True
+    scheme = parsed.scheme.lower()
+    if scheme in _NON_NETWORK_SCHEMES:
+        return False
+    # "localhost:8080/admin" parses with the scheme "localhost".
+    if scheme not in ("http", "https"):
+        return True
+    # Judged before the exemption, so a private requested URL cannot pass it.
+    if not parsed.hostname:
+        return True
+    if isinstance(requested_url, str) and _names_private_host(requested_url):
+        return False
+    if peer_address and peer_is_refused(peer_address):
+        return True
+    try:
+        _is_ssrf_safe(landed_url)
+    except ValueError:
+        return True
+    return False
+
+
+def peer_is_refused(peer_address: str) -> bool:
+    """True when the IP a browser reports for a response is private or not an IP.
+
+    It needs no lookup, so it gives the same answer every time it is asked.
+    """
+    try:
+        return _ip_is_blocked(ipaddress.ip_address(peer_address.strip("[]")))
+    except ValueError:
+        return True
+
+
 def _is_ssrf_safe(url: str) -> bool:
     """
     Validate URL is safe from SSRF attacks by checking against private IP ranges.
@@ -166,7 +248,7 @@ def _is_ssrf_safe(url: str) -> bool:
         # it (RFC 6761). Chromium still connects, and a DNS miss used to be
         # treated as safe, so ``http://foo.localhost:9222/`` read this machine.
         normalized = hostname.lower().rstrip(".")
-        if normalized in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or normalized.endswith(".localhost"):
+        if _is_local_name(normalized):
             raise ValueError("SSRF blocked: localhost access not allowed")
 
         literal = _literal_address(hostname)

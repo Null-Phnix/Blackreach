@@ -11,6 +11,7 @@ from blackreach.ssrf import (
     _GuardedRedirectHandler,
     _is_ssrf_safe,
     assert_download_url_safe,
+    is_private_landing,
     urlopen_guarded,
 )
 
@@ -460,3 +461,94 @@ class TestRedirects:
             request, None, 302, "Found", {}, "https://example.com/file.png"
         )
         assert redirected.full_url == "https://example.com/file.png"
+
+
+class TestPrivateLanding:
+    """The browser has already loaded the page. Only its address is judged."""
+
+    @pytest.mark.parametrize("landed", [
+        "http://127.0.0.1:8080/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost/",
+        "http://2130706433/",
+    ])
+    def test_private_page_reached_from_a_public_address_is_refused(self, landed):
+        assert is_private_landing(landed, "https://8.8.8.8/start") is True
+
+    def test_public_page_is_not_refused(self):
+        assert is_private_landing("https://8.8.8.8/next", "https://1.1.1.1/start") is False
+
+    @pytest.mark.parametrize("landed", ["about:blank", "chrome-error://chromewebdata/", "data:text/html,x"])
+    def test_page_without_a_network_host_is_not_refused(self, landed):
+        assert is_private_landing(landed, "https://8.8.8.8/start") is False
+
+    @pytest.mark.parametrize("requested", ["http://127.0.0.1:9000/", "http://localhost:3000/", "http://0x7f.1/"])
+    def test_caller_that_chose_a_private_address_may_stay_on_private_pages(self, requested):
+        assert is_private_landing("http://127.0.0.1:9001/next", requested) is False
+
+    def test_unresolvable_requested_name_does_not_count_as_private(self, monkeypatch):
+        def no_record(*args, **kwargs):
+            raise socket.gaierror("no record")
+
+        monkeypatch.setattr(socket, "getaddrinfo", no_record)
+        assert is_private_landing("http://169.254.169.254/", "https://rebind.example/") is True
+
+    def test_landing_name_that_resolves_private_is_refused(self, monkeypatch):
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0)),
+        ])
+        assert is_private_landing("https://intranet.example/", "https://8.8.8.8/") is True
+
+
+class TestPrivateLandingFailsClosed:
+    @pytest.mark.parametrize("landed", ["", "   ", None, 7, "127.0.0.1/admin"])
+    def test_unknown_or_schemeless_location_is_refused(self, landed):
+        assert is_private_landing(landed, "https://8.8.8.8/start") is True
+
+    @pytest.mark.parametrize("requested", [None, 7, "not a url"])
+    def test_unusable_requested_address_gives_no_exemption(self, requested):
+        assert is_private_landing("http://127.0.0.1/", requested) is True
+
+    def test_browser_peer_on_a_private_network_is_refused_when_dns_says_public(self, monkeypatch):
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ])
+        assert is_private_landing("https://rebind.example/", "https://rebind.example/") is False
+        assert is_private_landing(
+            "https://rebind.example/", "https://rebind.example/", "127.0.0.1"
+        ) is True
+        assert is_private_landing("https://rebind.example/", "https://rebind.example/", "[::1]") is True
+        assert is_private_landing("https://rebind.example/", "https://rebind.example/", "garbage") is True
+        assert is_private_landing(
+            "https://rebind.example/", "https://rebind.example/", "93.184.216.34"
+        ) is False
+
+    def test_message_names_only_the_host(self):
+        from blackreach.exceptions import PrivateNetworkError
+
+        message = str(PrivateNetworkError("http://user:pw@127.0.0.1:8080/a/SECRET?token=TOKEN#FRAG"))
+        assert "http://127.0.0.1:8080" in message
+        for part in ("user", "pw", "SECRET", "TOKEN", "FRAG"):
+            assert part not in message
+
+    @pytest.mark.parametrize("landed", [
+        "localhost:8080/admin",
+        "127.0.0.1:8080/admin",
+        "http://[::1/admin",
+        "http://8.8.8.8:notaport/",
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+    ])
+    def test_ambiguous_or_malformed_location_is_refused(self, landed):
+        assert is_private_landing(landed, "https://8.8.8.8/start") is True
+
+    @pytest.mark.parametrize("landed", [
+        "https:///missing-host",
+        "http://",
+        "http:///",
+        "https://:8080/",
+        "http://user@/",
+    ])
+    @pytest.mark.parametrize("requested", ["http://127.0.0.1/", "https://8.8.8.8/start"])
+    def test_location_with_no_host_is_refused_even_for_a_private_request(self, landed, requested):
+        assert is_private_landing(landed, requested) is True

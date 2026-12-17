@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Union
 from urllib.parse import urljoin, urlparse
@@ -23,9 +24,10 @@ from blackreach.exceptions import (
     DownloadError,
     ElementNotFoundError,
     InvalidActionArgsError,
+    PrivateNetworkError,
     UnknownActionError,
 )
-from blackreach.ssrf import _is_ssrf_safe, urlopen_guarded
+from blackreach.ssrf import _is_ssrf_safe, is_private_landing, urlopen_guarded
 
 try:
     from starsearch import StarSearch
@@ -84,6 +86,9 @@ class Hand:
     """
 
     backend_name = "starsearch"
+    # The daemon reports no document id, so a read cannot be tied to the page
+    # that was checked (forge task 996). The agent refuses to read through it.
+    proves_read_document = False
 
     def __init__(
         self,
@@ -114,6 +119,9 @@ class Hand:
         self._wake_count = 0
         self._consecutive_errors = 0
         self._download_callback: Optional[Callable] = None
+        # The last address goto() was asked for. A private one is the caller's
+        # choice; any other private page reached from it is refused.
+        self._requested_url = ""
 
     # ── lifecycle ──
 
@@ -149,6 +157,7 @@ class Hand:
 
     def restart(self) -> bool:
         current_url = None
+        requested = self._requested_url
         if self.is_awake:
             try:
                 current_url = self.get_url()
@@ -160,11 +169,19 @@ class Hand:
             logger.warning("Failed to close during restart: %s", e)
         try:
             self.wake()
+            # A click or script may have reached the saved page, so it is judged
+            # against what the caller asked for, and goto must not turn it into
+            # the caller's own choice.
             if current_url and current_url != "about:blank":
-                try:
-                    self.goto(current_url, wait_for_content=False)
-                except Exception:
-                    pass
+                if is_private_landing(current_url, requested):
+                    logger.warning("Not reopening a private-network page after restart")
+                else:
+                    try:
+                        self.goto(current_url, wait_for_content=False)
+                    except Exception:
+                        pass
+                    finally:
+                        self._requested_url = requested
             return True
         except Exception as e:
             logger.error("Failed to wake during restart: %s", e)
@@ -260,12 +277,73 @@ class Hand:
         from blackreach.adaptive_browser import _require_web_url
         _require_web_url(url)
         self._ensure_session()
-        self._session.navigate(url, timeout=GOTO_TIMEOUT_MS // 1000)
-        if wait_for_content:
-            self._wait_for_dynamic_content()
-        if handle_popups:
-            self._try_dismiss_popups()
-        return {"action": "goto", "url": self.get_url(), "requested_url": url}
+        self._requested_url = url
+        try:
+            self._session.navigate(url, timeout=GOTO_TIMEOUT_MS // 1000)
+        except StarSearchError:
+            # A failed wait can follow a committed navigation.
+            self.refuse_private_landing()
+            raise
+        self.refuse_private_landing()
+        # A script can move the page during the waits, so check before each
+        # further step and on every way out. A refusal has already left the
+        # page or released the session, so it is not checked again.
+        try:
+            if wait_for_content:
+                self._wait_for_dynamic_content()
+                self.refuse_private_landing()
+            if handle_popups:
+                self._try_dismiss_popups()
+        except PrivateNetworkError:
+            raise
+        except BaseException:
+            self.refuse_private_landing()
+            raise
+        location = self.refuse_private_landing()
+        return {"action": "goto", "url": location, "requested_url": url}
+
+    def refuse_private_landing(self) -> str:
+        """Return the checked location, or leave a private page and raise.
+
+        An address that cannot be read counts as private. A session that cannot
+        leave the page is released, so no later read can see it.
+
+        This judges the location only. The daemon reports no server address
+        and no document id, so a page that goes private and back between two
+        checks is not seen here. What refuses private addresses in StarSearch
+        is the daemon's egress gateway, which checks every resolved address
+        before it connects (StarSearch change 946). Tying a read to a daemon
+        document id is a separate change, forge task 996.
+        """
+        landed = self._location()
+        if not is_private_landing(landed, self._requested_url):
+            return landed
+        if self._session is None:
+            raise PrivateNetworkError(landed)
+        try:
+            self._session.go_back()
+        except StarSearchError:
+            logger.debug("Could not go back from the blocked page", exc_info=True)
+        try:
+            if is_private_landing(self._location(), self._requested_url):
+                self._session.navigate("about:blank", timeout=5)
+        except StarSearchError:
+            logger.debug("Could not leave the blocked page; releasing the session", exc_info=True)
+            with suppress(StarSearchError, OSError):
+                self.sleep()
+        raise PrivateNetworkError(landed)
+
+    def _location(self) -> str:
+        """The current address, or "" when it cannot be read.
+
+        It never wakes a session: a released one has no page to read.
+        """
+        if self._session is None:
+            return ""
+        try:
+            return self.get_url()
+        except StarSearchError:
+            return ""
 
     def get_title(self, retries: int = 3) -> str:
         self._ensure_session()

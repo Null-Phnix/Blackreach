@@ -25,13 +25,14 @@ import hashlib
 import logging
 import random
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from blackreach.artifact_files import DownloadRoot
 from blackreach.browser_config import ProxyConfig, ProxyRotator
 from blackreach.browser_config import ProxyType as ProxyType
+from blackreach.browser_landing import LandingLog
 from blackreach.cloudflare_bypass import CloudflareBypasser
 from blackreach.detection import SiteDetector, SiteType, get_site_characteristics
 from blackreach.download_transport import fetch_download, sanitize_filename, save_browser_download
@@ -40,7 +41,9 @@ from blackreach.exceptions import (
     DownloadError,
     ElementNotFoundError,
     InvalidActionArgsError,
+    PrivateNetworkError,
     UnknownActionError,
+    url_origin,
 )
 from blackreach.resilience import (
     PopupHandler,
@@ -49,7 +52,12 @@ from blackreach.resilience import (
     WaitConditions,
     retry_with_backoff,
 )
-from blackreach.ssrf import _is_ssrf_safe, assert_download_url_safe, urlopen_guarded
+from blackreach.ssrf import (
+    _is_ssrf_safe,
+    assert_download_url_safe,
+    is_private_landing,
+    urlopen_guarded,
+)
 from blackreach.stealth import Stealth, StealthConfig
 
 logger = logging.getLogger(__name__)
@@ -97,6 +105,9 @@ class Hand:
     - Automatic popup/cookie handling
     - Retry logic with exponential backoff
     """
+
+    # Every document a read passed through is judged by its loader id.
+    proves_read_document = True
 
     def __init__(
         self,
@@ -160,6 +171,10 @@ class Hand:
 
         # State tracking
         self._mouse_pos = (0, 0)
+        # The last address goto() was asked for. A private one is the caller's
+        # choice; any other private page reached from it is refused.
+        self._requested_url = ""
+        self._landings = LandingLog()
         self._current_proxy: Optional[ProxyConfig] = None  # Currently active proxy
 
         # Download tracking
@@ -229,6 +244,7 @@ class Hand:
         Returns True if restart successful.
         """
         current_url = None
+        requested = self._requested_url
 
         if self.is_awake:
             try:
@@ -244,12 +260,22 @@ class Hand:
         try:
             self.wake()
 
-            # Navigate back to saved URL if we had one
+            # Navigate back to saved URL if we had one. A click or script may
+            # have reached it, so it is judged against what the caller asked
+            # for, and goto must not turn it into the caller's own choice.
             if current_url and current_url != "about:blank":
-                try:
-                    self.goto(current_url, wait_for_content=False)
-                except Exception as e:
-                    logger.warning("Failed to navigate to %s after restart: %s", current_url, e)
+                if is_private_landing(current_url, requested):
+                    logger.warning("Not reopening a private-network page after restart")
+                else:
+                    try:
+                        self.goto(current_url, wait_for_content=False)
+                    except Exception as e:
+                        # The saved URL and the error text can carry tokens.
+                        logger.warning(
+                            "Failed to reopen %s after restart: %s", url_origin(current_url), type(e).__name__
+                        )
+                    finally:
+                        self._requested_url = requested
 
             return True
         except Exception as e:
@@ -297,6 +323,7 @@ class Hand:
                 self._page = self._context.new_page()
                 if contexts:
                     self._cdp_resources.callback(self._page.close)
+            self._watch_landings()
 
             self._page.on("download", self._handle_download)
             # In CDP mode we skip stealth scripts — Chrome is your real browser
@@ -392,6 +419,7 @@ class Hand:
 
         self._context = self._browser.new_context(**context_options)
         self._page = self._context.new_page()
+        self._watch_landings()
 
         self._page.on("download", self._handle_download)
         self._setup_resource_blocking()
@@ -596,12 +624,26 @@ class Hand:
         """
         from blackreach.adaptive_browser import _require_web_url
         _require_web_url(url)
+        self._requested_url = url
         return self._goto_with_retry(
             url, handle_popups=handle_popups, wait_for_content=wait_for_content
         )
 
     @retry_with_backoff()
     def _goto_with_retry(self, url: str, handle_popups: bool = True, wait_for_content: bool = True) -> dict:
+        """Load ``url`` once. A failure can follow a committed navigation, so
+        the landing is checked before the error reaches the retry."""
+        try:
+            return self._load(url, handle_popups=handle_popups, wait_for_content=wait_for_content)
+        except PrivateNetworkError:
+            raise
+        except Exception:
+            # goto raised, so its response is lost. A document it committed is
+            # judged by the response the page reported.
+            self.refuse_private_landing()
+            raise
+
+    def _load(self, url: str, handle_popups: bool = True, wait_for_content: bool = True) -> dict:
         """Navigate to an already-validated http(s) URL.
 
         Uses adaptive timeouts based on site characteristics - static sites like
@@ -620,6 +662,8 @@ class Hand:
 
         # Navigate and wait for initial DOM
         response = self.page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
+        # Chromium has followed any redirect. Check before the page is read.
+        self.refuse_private_landing()
 
         # Track HTTP status for error detection
         http_status = response.status if response else None
@@ -650,6 +694,7 @@ class Hand:
                 self._human_delay(0.3, 0.6)
                 if handle_popups:
                     self._popups.handle_all()
+                self.refuse_private_landing()
                 return {
                     "action": "goto",
                     "url": url,
@@ -687,6 +732,8 @@ class Hand:
             self._popups.handle_all()
             self._human_delay(0.1, 0.2)
 
+        # A script can move the page after the first load.
+        self.refuse_private_landing()
         return {
             "action": "goto",
             "url": url,
@@ -695,6 +742,35 @@ class Hand:
             "http_status": http_status,
             "site_type": site_chars.site_type.value
         }
+
+    def refuse_private_landing(self) -> None:
+        """Leave a private-network page the caller did not ask for, then raise.
+
+        Every main-frame document the page showed since the last check is
+        judged by its address and, on a direct connection, by the server that
+        sent it, including one that committed after a goto failed. A page that
+        went private and came back during a read still raises, and the caller
+        discards what it read. A refused page that is still shown is blanked,
+        and closed if that fails, so no later read can see it.
+        """
+        landing = self._landings.check(self.page, self._requested_url)
+        if landing is None:
+            return
+        if landing.current:
+            try:
+                self.page.goto("about:blank", wait_until="commit", timeout=3000)
+            except PlaywrightError:
+                logger.debug("Could not leave the blocked page; closing it", exc_info=True)
+                with suppress(PlaywrightError):
+                    self.page.close()
+        raise PrivateNetworkError(landing.url)
+
+    def _watch_landings(self) -> None:
+        # Behind a proxy the server address is the proxy's, and a borrowed
+        # browser over CDP can have a proxy this process does not know about.
+        self._landings = LandingLog()
+        direct = self._current_proxy is None and not self.use_cdp
+        self._landings.watch(self._page, lambda: self._requested_url, judge_peer=direct)
 
     def _quick_content_ready_check(self, min_links: int = MIN_LINKS_FOR_READY, min_text: int = MIN_TEXT_LENGTH_FOR_READY) -> bool:
         """

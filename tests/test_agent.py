@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 import pytest
 
 from blackreach.agent import Agent, AgentCallbacks, AgentConfig, download_quota
-from blackreach.exceptions import BrowserError, LLMError, SessionNotFoundError
+from blackreach.exceptions import BrowserError, LLMError, PrivateNetworkError, SessionNotFoundError
 
 
 @pytest.mark.parametrize(
@@ -1408,6 +1408,105 @@ class TestStepMethod:
 
         # URL should be tracked
         assert "https://example.com/test" in agent._recent_urls
+
+    def test_step_leaves_a_private_page_before_reading_it(self, tmp_path):
+        """A click that landed on a private network ends the step unread."""
+        agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "test.db"))
+        agent._current_goal = "test"
+        mock_hand = MagicMock()
+        mock_hand.refuse_private_landing.side_effect = PrivateNetworkError("http://127.0.0.1:8080/")
+        agent.hand = mock_hand
+
+        with patch.object(agent, "check_browser_health", return_value=True):
+            result = agent._step("test goal", 1, quiet=True)
+
+        assert result["done"] is False
+        assert result["recoverable"] is True
+        assert "private network" in result["error"]
+        mock_hand.get_html.assert_not_called()
+        mock_hand.get_title.assert_not_called()
+        assert agent._recent_urls == []
+
+    def test_step_discards_a_page_that_moved_while_it_was_read(self, tmp_path):
+        """The check after the read refuses what the read returned."""
+        agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "test.db"))
+        agent._current_goal = "test"
+        mock_hand = MagicMock()
+        mock_hand.get_url.return_value = "https://example.com/"
+        passed_through = []
+
+        def read(**kwargs):
+            # The page goes private and back while it is read.
+            passed_through.append("http://127.0.0.1:8080/x?token=SECRET")
+            return "<html>LOOPBACK-SECRET</html>"
+
+        def check():
+            # Like the landing log: a check refuses the documents shown
+            # since the last check, so only a check after the read refuses.
+            if passed_through:
+                raise PrivateNetworkError(passed_through.pop())
+
+        mock_hand.get_html.side_effect = read
+        mock_hand.refuse_private_landing.side_effect = check
+        agent.hand = mock_hand
+
+        with patch.object(agent, "check_browser_health", return_value=True):
+            with patch.object(agent.llm, "generate") as generate:
+                result = agent._step("test goal", 1, quiet=True)
+
+        assert result["recoverable"] is True and "private network" in result["error"]
+        assert "SECRET" not in result["error"]
+        generate.assert_not_called()
+        mock_hand.get_html.assert_called_once()
+        assert mock_hand.refuse_private_landing.call_count == 2
+
+    @pytest.mark.parametrize("capability", ["missing", None, "true", 1, False])
+    def test_step_does_not_read_through_a_hand_that_does_not_prove_the_document(self, tmp_path, capability):
+        """Only a hand that says True can be read through."""
+
+        class UnprovenHand:
+            def __init__(self):
+                self.reads = 0
+
+            def refuse_private_landing(self):
+                return "https://example.com/"
+
+            def get_html(self, **kwargs):
+                self.reads += 1
+                return "<p>SECRET</p>"
+
+            get_url = refuse_private_landing
+
+        hand = UnprovenHand()
+        if capability != "missing":
+            hand.proves_read_document = capability
+        agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "test.db"))
+        agent._current_goal = "test"
+        agent.hand = hand
+
+        with patch.object(agent, "check_browser_health", return_value=True):
+            with patch.object(agent.llm, "generate") as generate:
+                result = agent._step("test goal", 1, quiet=True)
+
+        assert result["fatal"] is True and "forge task 996" in result["error"]
+        assert hand.reads == 0
+        generate.assert_not_called()
+
+    @pytest.mark.parametrize("spec", [None, "playwright"])
+    def test_a_mock_hand_that_sets_the_capability_keeps_it(self, tmp_path, spec):
+        from blackreach.browser_playwright import Hand as PlaywrightHand
+
+        agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "test.db"))
+        agent._current_goal = "test"
+        mock_hand = MagicMock(spec=PlaywrightHand) if spec else MagicMock()
+        mock_hand.proves_read_document = None
+        agent.hand = mock_hand
+
+        with patch.object(agent, "check_browser_health", return_value=True):
+            result = agent._step("test goal", 1, quiet=True)
+
+        assert result["fatal"] is True
+        mock_hand.get_html.assert_not_called()
 
     def test_step_restarts_browser_on_health_check_failure(self, tmp_path):
         """_step attempts to restart browser when health check fails."""

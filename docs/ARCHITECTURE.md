@@ -6,6 +6,17 @@ worker share the same agent. **Blackreach Browser** is a separate native Rust
 application with its own repository, build and release cycle. You can develop,
 test and package the agent without building the desktop application.
 
+> **Browser limits for agent runs.** Until forge task 996 is done:
+> - The agent does not run on StarSearch. That includes `auto` when the
+>   StarSearch client and socket are installed. Set
+>   `BLACKREACH_BROWSER_BACKEND=playwright` for agent runs.
+> - On a direct connection, Firefox and WebKit refuse every web page,
+>   because they report no server address. Use Chromium.
+> - So do not merge or deploy change 942 before task 996 unless the backend
+>   is set to `playwright`.
+>
+> See [Pages on a private network](#pages-on-a-private-network).
+
 ## Which project owns a change?
 
 | Change | Owner |
@@ -47,7 +58,7 @@ Set `BLACKREACH_BROWSER_BACKEND` before starting the process.
 | --- | --- |
 | `starsearch` | Use the separately installed Python client and daemon. A missing client or failed session is an error. |
 | `playwright` | Use the standalone Python driver and a locally installed browser. |
-| `auto` | Choose StarSearch when the client and socket are present, otherwise use Playwright. |
+| `auto` | Choose StarSearch when the client and socket are present, otherwise use Playwright. Agent runs stop on StarSearch until forge task 996, so set `playwright` for agent runs. |
 
 The adapters share configuration and exception types. A StarSearch hand
 owns its session and client connection. Closing the hand leaves the daemon
@@ -55,6 +66,24 @@ running. A Playwright hand owns its driver and must release it even after a
 failed launch. When connected to an existing browser, it closes only
 tabs or contexts it created. The direct search helper uses a short-lived socket and can run
 without the Python client.
+
+### Pages on a private network
+
+A redirect, a click or a script can take a page to a private address the
+agent did not ask for. The agent reads only through an adapter that can tie
+a read to the page it checked, which today is Playwright. It checks the page
+before and after each read, and a refused page is blanked and its content
+dropped. A refused page stays refused until another document replaces it.
+
+| Adapter | What is judged |
+| --- | --- |
+| Playwright with Chromium | Every main-frame document since the last check, by its address and, on a direct connection, by the IP Chromium reports for the server that sent it. Documents and servers are joined by Chromium's loader id over a CDP session. |
+| Playwright with Firefox or WebKit | These browsers have no CDP, so no server address. On a direct connection every web page is refused. Use Chromium, or a proxy, where only the address is judged. |
+| StarSearch | The location after each navigation. The daemon's egress gateway refuses private addresses before it connects (StarSearch change 946). The daemon reports no document id, so a read cannot be tied to the page that was checked: the agent stops with an error instead of reading through StarSearch. Forge task 996 adds the document id. |
+
+Behind a proxy the server address is the proxy's, so only the address is
+judged. A page the caller asked for on a private address, such as a local
+test page, is allowed, and so are pages it leads to.
 
 See [setup and live browser checks](START_HERE.md) to verify a particular
 installation. Two launchers can point to different checkouts even when their
