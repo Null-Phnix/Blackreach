@@ -2,7 +2,6 @@
 
 import json
 import re
-import stat
 from pathlib import Path
 
 import click
@@ -29,7 +28,7 @@ _PLAN_FIELDS = {
 _ISSUES = {
     "invalid_result": "Expected one unambiguous Blackreach result with valid outcome fields.",
     "unreadable_result": "Use a regular JSON file up to 4 MiB, without links or duplicate keys.",
-    "invalid_directory": "Choose an existing download directory with no linked components.",
+    "invalid_directory": "Choose an existing download directory that is not itself a link.",
     "invalid_limit": "BLACKREACH_MAX_DOWNLOAD_BYTES must be a positive integer.",
     "invalid_requirements": "The saved file requirements are invalid or contradictory.",
     "no_downloads": "The result lists no downloaded files.",
@@ -67,11 +66,15 @@ def _report() -> dict:
 
 
 def _directory(path: Path) -> DownloadRoot:
-    path = Path(path).absolute()
-    for parent in reversed(path.parents):
-        if not stat.S_ISDIR(parent.lstat().st_mode):
-            raise ValueError("Linked parent directory")
-    return DownloadRoot.capture(path)
+    """Open the chosen directory itself without following a link.
+
+    Links above it are part of the path the user chose, such as a home folder
+    on another disk, and are followed. The path is kept as chosen, so a link
+    retargeted during the check changes the directory identity and fails it.
+    The directory and each file in it are opened without following links, so
+    a download cannot plant one. A link loop raises OSError.
+    """
+    return DownloadRoot.capture(Path(path))
 
 
 def _unique_keys(pairs):

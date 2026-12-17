@@ -74,6 +74,31 @@ def test_unsafe_recorded_name_cannot_escape_download_directory(tmp_path):
     assert not item.path and not item.filename
 
 
+def _under_linked_parent(tmp_path):
+    """Files saved in disk/downloads, chosen by the user as home/downloads."""
+    real = tmp_path / "disk" / "downloads"
+    real.mkdir(parents=True)
+    (tmp_path / "home").symlink_to(tmp_path / "disk", target_is_directory=True)
+    api, path = prepared(real)
+    api.config.download_dir = tmp_path / "home" / "downloads"
+    return api, path
+
+
+def test_download_folder_under_a_linked_parent_is_verified(tmp_path):
+    api, _ = _under_linked_parent(tmp_path)
+    [item] = api.download("a report")
+    assert item.success and item.verified and item.task_success
+
+
+def test_link_a_download_planted_in_the_folder_is_not_verified(tmp_path):
+    api, path = _under_linked_parent(tmp_path)
+    moved = tmp_path / "elsewhere.pdf"
+    path.rename(moved)
+    path.symlink_to(moved)
+    [item] = api.download("a report")
+    assert not item.success and not item.verified and not item.task_success
+
+
 @pytest.mark.parametrize("count", [0, -1, True, 1.5])
 def test_invalid_count_never_starts_a_run(tmp_path, count):
     api, _ = prepared(tmp_path)

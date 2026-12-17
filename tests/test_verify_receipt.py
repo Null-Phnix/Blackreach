@@ -200,15 +200,87 @@ def test_only_unlinked_regular_files_pass(files, tmp_path, kind):
     assert other.read_bytes() == PDF and path.exists()
 
 
-def test_linked_directory_and_ancestor_are_rejected(files, tmp_path):
+def test_linked_download_directory_is_rejected(files, tmp_path):
     alias = tmp_path / "alias"
     alias.symlink_to(files, target_is_directory=True)
+    report = verify_receipt(receipt(), alias)
+    assert report["issues"] == ["invalid_directory"]
+    assert (files / NAME).read_bytes() == PDF
+
+
+def test_linked_ancestor_of_the_chosen_directory_is_followed(files, tmp_path):
+    """A link in the path the user chose, such as /home on another disk, is theirs."""
     ancestor = tmp_path / "alternate"
     ancestor.symlink_to(tmp_path, target_is_directory=True)
-    for directory in (alias, ancestor / "files"):
-        report = verify_receipt(receipt(), directory)
-        assert report["issues"] == ["invalid_directory"]
-    assert (files / NAME).read_bytes() == PDF
+    report = verify_receipt(receipt(), ancestor / "files")
+    assert report["integrity"] == "verified" and report["issues"] == []
+
+
+def test_link_planted_inside_a_directory_under_a_linked_ancestor_is_rejected(files, tmp_path):
+    ancestor = tmp_path / "alternate"
+    ancestor.symlink_to(tmp_path, target_is_directory=True)
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(PDF)
+    (files / "planted.pdf").symlink_to(outside)
+    report = verify_receipt(
+        receipt(downloads=[NAME, "planted.pdf"], download_hashes={NAME: DIGEST, "planted.pdf": DIGEST}),
+        ancestor / "files",
+    )
+    assert [item["verdict"] for item in report["files"]] == ["verified", "unsafe_path"]
+    assert report["integrity"] == "failed"
+
+
+def test_ancestor_retargeted_during_validation_cannot_be_credited(files, tmp_path, monkeypatch):
+    ancestor = tmp_path / "alternate"
+    ancestor.symlink_to(tmp_path, target_is_directory=True)
+    other = tmp_path / "other" / "files"
+    other.mkdir(parents=True)
+    (other / NAME).write_bytes(PDF)
+    original = receipts.verify_open_download
+
+    def retarget(artifact, digest, requirement):
+        original(artifact, digest, requirement)
+        ancestor.unlink()
+        ancestor.symlink_to(tmp_path / "other", target_is_directory=True)
+
+    monkeypatch.setattr(receipts, "verify_open_download", retarget)
+    report = verify_receipt(receipt(), ancestor / "files")
+    assert report["files"][0]["verdict"] == "changed_during_check"
+    assert report["distinct_verified"] == 0
+
+
+def test_ancestor_link_loop_is_an_invalid_directory(tmp_path):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    report = verify_receipt(receipt(), loop / "files")
+    assert report["issues"] == ["invalid_directory"]
+
+
+def test_result_file_under_a_linked_ancestor_is_read(tmp_path, files):
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    (saved / "result.json").write_text(json.dumps(receipt()))
+    ancestor = tmp_path / "alternate"
+    ancestor.symlink_to(tmp_path, target_is_directory=True)
+    result = CliRunner().invoke(
+        verify_command, [str(ancestor / "saved" / "result.json"), "--download-dir", str(files), "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["integrity"] == "verified"
+
+
+@pytest.mark.parametrize("kind", ["linked directory", "link loop", "ancestor loop"])
+def test_result_file_in_a_linked_or_looping_directory_is_unreadable(tmp_path, files, kind):
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    (saved / "result.json").write_text(json.dumps(receipt()))
+    alias = tmp_path / "alias"
+    alias.symlink_to(saved if kind == "linked directory" else alias, target_is_directory=True)
+    # The ancestor loop sits above the receipt's folder, so it is resolved.
+    path = alias / "saved" / "result.json" if kind == "ancestor loop" else alias / "result.json"
+    result = CliRunner().invoke(verify_command, [str(path), "--download-dir", str(files), "--json"])
+    assert result.exit_code == 1
+    assert json.loads(result.output)["issues"] == ["unreadable_result"]
 
 
 def test_replacement_during_validation_cannot_be_credited(files, monkeypatch):
