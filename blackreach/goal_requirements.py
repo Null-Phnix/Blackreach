@@ -43,17 +43,37 @@ _STATISTIC = re.compile(r"\b(?:most downloaded|downloaded|download counts?)\b")
 _CLAUSE = re.compile(r"[.!?;](?:\s+|$)|\b(?:but|instead)\b")
 _WORDS = {
     word: i
-    for i, word in enumerate("zero one two three four five six seven eight nine ten".split())
+    for i, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+        "fourteen fifteen sixteen seventeen eighteen nineteen".split()
+    )
 }
+_WORDS.update(
+    (word, 10 * i)
+    for i, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)
+)
+_SCALES = {"dozen": 12, "hundred": 100, "thousand": 1000}
+_NUMBER_WORD = "|".join([*_WORDS, *_SCALES])
+# "twenty-five", "a dozen", "one hundred and twenty". The run is read whole,
+# so "twenty twenty-four" is one unclear number, not twenty.
+_WORD_RUN = (
+    r"(?:an?\s+(?=(?:dozen|hundred|thousand)\b))?(?:" + _NUMBER_WORD + r")"
+    r"(?:(?:\s+and\s+|\s+|-)(?:" + _NUMBER_WORD + r")\b)*"
+)
 _CITATION_REQUEST = re.compile(
     r"\b(?:with|include|including|give|provide|cite|list)\s+"
     r"(?:(?:your|the|at least|a|an)\s+)?(?:(\d{1,6}|" + "|".join(_WORDS) + r")\s+)?"
     r"(?:distinct\s+)?(?:sources?|citations?|references?)\b"
 )
-_NUMBER = re.compile(r"\b(?:\d{1,3}(?:,\d{3})+|\d+|" + "|".join(_WORDS) + r")\b")
+_NUMBER = re.compile(r"\b(?:\d{1,3}(?:,\d{3})+|\d+|" + _WORD_RUN + r")\b")
 _AFTER_VERB = re.compile(r"\b(?:download|fetch|save|get|grab|need|want)\s+$")
 _BEFORE_NOUN = re.compile(r"\s+(" + _FILE_NOUN + r")\b")
-_RANGE = re.compile(r"\s*(?:[-–—]|to\b)\s*\d")
+_RANGE = re.compile(r"\s*(?:[-–—]|to\b)\s*(?:\d|(?:" + _NUMBER_WORD + r")\b)")
+_RANGE_END = re.compile(r"(?:\d|\b(?:" + _NUMBER_WORD + r"))\s*(?:[-–—]|to)\s*$")
+# Quantities with no exact count. None of them can stop a run on its own.
+_VAGUE = re.compile(
+    r"\b(?:\d|(?:few|several|multiple|many|some|couple|handful|dozens|hundreds|thousands)\b)"
+)
 
 
 @dataclass(frozen=True)
@@ -88,8 +108,49 @@ def _requested_files(text: str, answer: bool) -> bool:
     return bool(_FILE_REQUEST.search(text))
 
 
+def _word_number(phrase: str) -> Optional[int]:
+    """Value of a run such as "twenty-five" or "a dozen", or None when it is not one number."""
+    words = re.split(r"[\s-]+", phrase)
+    total = current = 0
+    if words[0] in ("a", "an"):
+        words, current = words[1:], 1
+    for index, word in enumerate(words):
+        if word == "and":
+            if index == 0 or words[index - 1] != "hundred":
+                return None
+        elif word in _WORDS:
+            small, value = current % 100, _WORDS[word]
+            # Only "twenty" may take a unit after it: "twenty-five".
+            if small and not (small % 10 == 0 and small >= 20 and 0 < value < 10):
+                return None
+            current += value
+        elif word == "dozen":
+            if not 0 < current < 100 or index != len(words) - 1:
+                return None
+            current *= 12
+        elif word == "hundred":
+            if not 0 < current < 10:
+                return None
+            current *= 100
+        else:
+            if not 0 < current < 1000:
+                return None
+            total, current = total + current * 1000, 0
+    return total + current
+
+
+def _number(token: str) -> Optional[int]:
+    if not token[0].isdigit():
+        return _word_number(token)
+    digits = token.replace(",", "")
+    if len(digits) > 18:
+        raise ValueError("Requested file count is too large")
+    return int(digits)
+
+
 def _count(text: str) -> Optional[int]:
     """Keep counts tied to an obtain verb or file noun. Skip IDs and ranges."""
+    unclear = False
     for clause in _CLAUSE.split(text):
         for match in _NUMBER.finditer(clause):
             token = match.group()
@@ -97,26 +158,29 @@ def _count(text: str) -> Optional[int]:
             before, after = clause[max(0, start - 64) : start], clause[end : end + 48]
             if re.search(r"\d[.,]$", before) or re.match(r"[.,]\d", after):
                 continue
-            if _RANGE.match(after) or re.search(r"\d\s*(?:[-–—]|to)\s*$", before):
+            if _RANGE.match(after) or _RANGE_END.search(before):
+                unclear = True
                 continue
             verb = _AFTER_VERB.search(before)
             noun = _BEFORE_NOUN.match(after)
             if not (verb or noun):
+                # Any loose digit makes the count unclear below. A loose
+                # number word does too, except "one", which is often a pronoun.
+                unclear = unclear or (token[0].isalpha() and token != "one")
                 continue
-            if token in _WORDS:
-                return _WORDS[token]
-            digits = token.replace(",", "")
-            if len(digits) > 18:
-                raise ValueError("Requested file count is too large")
-            count = int(digits)
+            count = _number(token)
             # A year before a singular title labels the document. Preserve
             # explicit plural counts, including "the top 1,000 PDFs".
-            if 1000 <= count <= 2099 and "," not in token:
-                if not noun or not noun.group(1).endswith("s"):
-                    continue
+            if count is None or (
+                1000 <= count <= 2099
+                and "," not in token
+                and (not noun or not noun.group(1).endswith("s"))
+            ):
+                unclear = True
+                continue
             return count
     # An identifier, range or vague quantity cannot authorize an automatic stop.
-    if re.search(r"\b(?:\d|few\b|several\b|multiple\b|many\b|some\b)", text):
+    if unclear or _VAGUE.search(text):
         return None
     return 1
 

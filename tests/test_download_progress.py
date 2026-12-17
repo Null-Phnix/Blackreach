@@ -268,7 +268,10 @@ def test_zero_files_cannot_satisfy_a_positive_request(make_agent, goal):
     assert not result["success"] and result["resumable"]
 
 
-@pytest.mark.parametrize("goal", ["Download three PDFs", "Download 1,000 files"])
+@pytest.mark.parametrize(
+    "goal",
+    ["Download three PDFs", "Download 1,000 files", "Download a dozen papers", "Download twenty files"],
+)
 def test_both_completion_paths_respect_the_planned_count(make_agent, goal):
     agent = make_agent(SAVE, WAIT, DONE)
     result = agent.run(goal, start_url=PAGE, quiet=True)
@@ -276,7 +279,10 @@ def test_both_completion_paths_respect_the_planned_count(make_agent, goal):
     assert result["downloads"] == ["report.pdf"]
 
 
-@pytest.mark.parametrize("goal", ["Download the 2024 paper", "Download 2401.12345"])
+@pytest.mark.parametrize(
+    "goal",
+    ["Download the 2024 paper", "Download 2401.12345", "Download the two thousand twenty-four paper"],
+)
 def test_identifier_requires_a_file_and_explicit_completion(make_agent, goal):
     agent = make_agent(SAVE, WAIT, DONE)
     result = agent.run(goal, start_url=PAGE, quiet=True)
