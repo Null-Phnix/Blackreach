@@ -300,3 +300,85 @@ def test_a_private_page_found_during_a_read_still_ends_the_run(tmp_path):
 
     assert result["success"] is False
     assert result["steps_taken"] == 1
+
+
+# ── a page that takes over during a read may still be loading ──
+
+
+class LoadingSession(FakeSession):
+    """A page whose address cannot be read for its first few location reads."""
+
+    def __init__(self, unreadable_reads):
+        super().__init__()
+        self.unreadable_reads = unreadable_reads
+        self.loading = False
+
+    def evaluate_in_document(self, script, expected_document_id=None):
+        if self.loading and "location" in script and expected_document_id is None:
+            self.reads.append(("evaluate", None))
+            if self.unreadable_reads is None or self.unreadable_reads > 0:
+                if self.unreadable_reads is not None:
+                    self.unreadable_reads -= 1
+                raise DocumentUnknownError("the page has no document yet")
+            self.loading = False
+        return super().evaluate_in_document(script, expected_document_id)
+
+
+def _moved_while_loading(tmp_path, unreadable_reads, lands_on):
+    session = LoadingSession(unreadable_reads)
+    hand = _hand(tmp_path, session=session)
+    hand.refuse_private_landing()
+    session.move_to = lands_on
+    session.loading = True
+    session.reads.clear()
+    return hand, session
+
+
+def test_a_page_that_loads_late_and_is_public_is_judged_then_read(tmp_path):
+    hand, session = _moved_while_loading(tmp_path, 2, ("https://8.8.4.4/slow", "doc-slow"))
+    pauses = []
+    with patch.object(browser_starsearch.time, "sleep", pauses.append):
+        with pytest.raises(PageMovedDuringReadError):
+            hand.get_html()
+    assert pauses == [0.25, 0.5]
+    assert hand._checked_document == "doc-slow"
+    session.reads.clear()
+    assert hand.get_html() == "<p>https://8.8.4.4/slow</p>"
+    assert session.reads == [("get_content", "doc-slow")]
+
+
+def test_a_page_that_loads_late_and_is_private_is_refused(tmp_path):
+    hand, session = _moved_while_loading(tmp_path, 2, ("http://127.0.0.1:9000/admin", "doc-private"))
+    with patch.object(browser_starsearch.time, "sleep"):
+        with pytest.raises(PrivateNetworkError):
+            hand.get_html()
+    assert hand._checked_document is None
+
+
+def test_a_page_that_never_loads_is_dropped_and_not_read(tmp_path):
+    hand, session = _moved_while_loading(tmp_path, None, ("https://8.8.4.4/stuck", "doc-stuck"))
+    pauses = []
+    with patch.object(browser_starsearch.time, "sleep", pauses.append):
+        with pytest.raises(PageMovedDuringReadError) as dropped:
+            hand.get_html()
+    assert not isinstance(dropped.value, PrivateNetworkError)
+    assert "not readable" in str(dropped.value)
+    assert sum(pauses) <= browser_starsearch.MOVED_PAGE_WAIT_S
+    assert len(pauses) == len(browser_starsearch.MOVED_PAGE_PAUSES)
+    assert hand._checked_document is None
+    # Only the guarded read that was dropped, then location reads: no content.
+    assert session.reads[0] == ("get_content", "doc-1")
+    assert all(read == ("evaluate", None) for read in session.reads[1:])
+
+
+def test_the_wait_stops_at_its_time_limit(tmp_path):
+    hand, session = _moved_while_loading(tmp_path, None, ("https://8.8.4.4/stuck", "doc-stuck"))
+    clock = iter(range(0, 100, 3))  # each reading of the clock is 3 s later
+    pauses = []
+    with patch.object(browser_starsearch.time, "monotonic", lambda: next(clock)), patch.object(
+        browser_starsearch.time, "sleep", pauses.append
+    ):
+        with pytest.raises(PageMovedDuringReadError):
+            hand.get_html()
+    assert pauses == [0.25]
+    assert hand._checked_document is None

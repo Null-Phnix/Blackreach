@@ -111,6 +111,12 @@ _READINESS = r"""
 _sanitize_filename = sanitize_filename
 
 
+# How long a dropped read waits for the new page's address, and the pauses
+# between reads of it. The pauses add up to the limit.
+MOVED_PAGE_WAIT_S = 5.0
+MOVED_PAGE_PAUSES = (0.25, 0.5, 1.0, 1.25, 2.0)
+
+
 class Hand:
     """
     Drive the selected StarSearch session using the agent's browser interface.
@@ -374,7 +380,11 @@ class Hand:
         the reads that follow.
         """
         self._checked_document = None
-        landed, document = self._located_document()
+        return self._judge_landing(*self._located_document())
+
+    def _judge_landing(self, landed: str, document: Optional[str]) -> str:
+        """Keep a safe page's document, or leave a private page and raise."""
+        self._checked_document = None
         if not is_private_landing(landed, self._requested_url):
             self._checked_document = document
             return landed
@@ -429,9 +439,26 @@ class Hand:
         return self._checked_document
 
     def _dropped_read(self, exc: BaseException):
-        """Judge the page again and raise: the read came from another document."""
+        """Judge the page again and raise: the read came from another document.
+
+        The page that took over may still be loading, with no address to read
+        yet. It is read again a few times, for at most MOVED_PAGE_WAIT_S, and
+        judged once its address is known. A page whose address stays unknown
+        is not judged private: the step is dropped, nothing is read from it,
+        and the next read judges the page again.
+        """
         logger.debug("Dropped a read from another document", exc_info=True)
-        self.refuse_private_landing()
+        self._checked_document = None
+        landed, document = self._located_document()
+        deadline = time.monotonic() + MOVED_PAGE_WAIT_S
+        for pause in MOVED_PAGE_PAUSES:
+            if landed or time.monotonic() + pause > deadline:
+                break
+            time.sleep(pause)
+            landed, document = self._located_document()
+        if not landed:
+            return PageMovedDuringReadError("the page moved and its new address is not readable yet")
+        self._judge_landing(landed, document)
         return PageMovedDuringReadError(str(exc) or type(exc).__name__)
 
     def _evaluate(self, script: str) -> Any:
