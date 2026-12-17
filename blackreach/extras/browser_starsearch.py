@@ -24,6 +24,7 @@ from blackreach.exceptions import (
     DownloadError,
     ElementNotFoundError,
     InvalidActionArgsError,
+    PageMovedDuringReadError,
     PrivateNetworkError,
     UnknownActionError,
 )
@@ -54,6 +55,36 @@ except ModuleNotFoundError as exc:
 
     class StarSearchTimeoutError(StarSearchError):
         pass
+
+try:
+    # StarSearch change 958 (task 999): a read can name the document it expects.
+    from starsearch.exceptions import (
+        StarSearchDocumentChanged,
+        StarSearchDocumentIdUnsupported,
+        StarSearchDocumentMismatch,
+        StarSearchDocumentUnknown,
+    )
+except ImportError:
+    _CLIENT_HAS_DOCUMENT_IDS = False
+    _DOCUMENT_ERRORS: tuple = ()
+else:
+    _CLIENT_HAS_DOCUMENT_IDS = True
+    _DOCUMENT_ERRORS = (
+        StarSearchDocumentChanged,
+        StarSearchDocumentIdUnsupported,
+        StarSearchDocumentMismatch,
+        StarSearchDocumentUnknown,
+    )
+
+# The daemon lists this under `features` in `status` when a read can name the
+# document it expects.
+DOCUMENT_ID_FEATURE = "document_id"
+DOCUMENT_ID_REQUIREMENT = (
+    "The agent reads through StarSearch only when the daemon and the Python "
+    "client tie each read to the page that was checked. That needs StarSearch "
+    "0.2.0 built with change 958 (task 999), whose status lists the "
+    "document_id feature."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -86,9 +117,7 @@ class Hand:
     """
 
     backend_name = "starsearch"
-    # The daemon reports no document id, so a read cannot be tied to the page
-    # that was checked (forge task 996). The agent refuses to read through it.
-    proves_read_document = False
+    read_document_requirement = DOCUMENT_ID_REQUIREMENT
 
     def __init__(
         self,
@@ -122,6 +151,34 @@ class Hand:
         # The last address goto() was asked for. A private one is the caller's
         # choice; any other private page reached from it is refused.
         self._requested_url = ""
+        # The document the last check found safe, and whether this session's
+        # daemon and client can tie a read to it (asked once per session).
+        self._checked_document: Optional[str] = None
+        self._document_ids: Optional[bool] = None
+
+    @property
+    def proves_read_document(self) -> bool:
+        """True when every read names the document that was checked.
+
+        The daemon's status is asked once for each session. An old daemon, an
+        old client or a status that cannot be read all give False, and the
+        agent then does not read through this hand.
+        """
+        if self._session is None:
+            return False
+        if self._document_ids is None:
+            self._document_ids = self._daemon_has_document_ids()
+        return self._document_ids
+
+    def _daemon_has_document_ids(self) -> bool:
+        if not _CLIENT_HAS_DOCUMENT_IDS or self._browser is None:
+            return False
+        try:
+            features = self._browser.status().get("features")
+        except (StarSearchError, OSError, AttributeError):
+            logger.warning("Could not read the StarSearch daemon status", exc_info=True)
+            return False
+        return isinstance(features, list) and DOCUMENT_ID_FEATURE in features
 
     # ── lifecycle ──
 
@@ -231,6 +288,7 @@ class Hand:
             return
         session, client = self._session, self._browser
         self._session = self._browser = self._current_proxy = None
+        self._checked_document = self._document_ids = None
         try:
             if session is not None:
                 session.close()
@@ -308,15 +366,17 @@ class Hand:
         An address that cannot be read counts as private. A session that cannot
         leave the page is released, so no later read can see it.
 
-        This judges the location only. The daemon reports no server address
-        and no document id, so a page that goes private and back between two
-        checks is not seen here. What refuses private addresses in StarSearch
-        is the daemon's egress gateway, which checks every resolved address
-        before it connects (StarSearch change 946). Tying a read to a daemon
-        document id is a separate change, forge task 996.
+        This judges the location only; the daemon reports no server address.
+        What refuses private addresses in StarSearch is the daemon's egress
+        gateway, which checks every resolved address before it connects
+        (StarSearch change 946). With document ids (change 958) the address
+        and its document are read together, and a safe document is kept for
+        the reads that follow.
         """
-        landed = self._location()
+        self._checked_document = None
+        landed, document = self._located_document()
         if not is_private_landing(landed, self._requested_url):
+            self._checked_document = document
             return landed
         if self._session is None:
             raise PrivateNetworkError(landed)
@@ -334,22 +394,72 @@ class Hand:
         raise PrivateNetworkError(landed)
 
     def _location(self) -> str:
-        """The current address, or "" when it cannot be read.
+        return self._located_document()[0]
 
-        It never wakes a session: a released one has no page to read.
+    def _located_document(self) -> tuple[str, Optional[str]]:
+        """The current address and the document it came from, in one read.
+
+        The address is "" when it cannot be read, and the document is None
+        when the daemon cannot name it. It never wakes a session: a released
+        one has no page to read.
         """
         if self._session is None:
-            return ""
+            return "", None
         try:
-            return self.get_url()
+            if not self.proves_read_document:
+                return self._session.evaluate("window.location.href") or "", None
+            read = self._session.evaluate_in_document("window.location.href")
         except StarSearchError:
-            return ""
+            return "", None
+        location = read.value if isinstance(read.value, str) else ""
+        document = read.document_id if isinstance(read.document_id, str) and read.document_id else None
+        return location, document
+
+    def _expected_document(self) -> Optional[str]:
+        """The document a read must come from, or None on a backend that cannot say.
+
+        With document ids and no checked document, the page is judged first.
+        """
+        if not self.proves_read_document:
+            return None
+        if self._checked_document is None:
+            self.refuse_private_landing()
+        if self._checked_document is None:
+            raise PageMovedDuringReadError("the daemon cannot name the page's document")
+        return self._checked_document
+
+    def _dropped_read(self, exc: BaseException):
+        """Judge the page again and raise: the read came from another document."""
+        logger.debug("Dropped a read from another document", exc_info=True)
+        self.refuse_private_landing()
+        return PageMovedDuringReadError(str(exc) or type(exc).__name__)
+
+    def _evaluate(self, script: str) -> Any:
+        """Evaluate in the checked document, or as before on a backend without ids."""
+        expected = self._expected_document()
+        if expected is None:
+            return self._session.evaluate(script)
+        try:
+            return self._session.evaluate_in_document(script, expected_document_id=expected).value
+        except _DOCUMENT_ERRORS as exc:
+            raise self._dropped_read(exc) from exc
+
+    def _content(self):
+        expected = self._expected_document()
+        if expected is None:
+            return self._session.get_content()
+        try:
+            return self._session.get_content(expected_document_id=expected)
+        except _DOCUMENT_ERRORS as exc:
+            raise self._dropped_read(exc) from exc
 
     def get_title(self, retries: int = 3) -> str:
         self._ensure_session()
         for attempt in range(retries):
             try:
-                return self._session.evaluate("document.title") or ""
+                return self._evaluate("document.title") or ""
+            except PageMovedDuringReadError:
+                raise
             except StarSearchError:
                 if attempt < retries - 1:
                     time.sleep(1)
@@ -445,7 +555,7 @@ class Hand:
         attempts = max(1, retries)
         for attempt in range(attempts):
             try:
-                content = self._session.get_content()
+                content = self._content()
             except StarSearchTimeoutError:
                 if attempt + 1 >= attempts:
                     raise
@@ -461,7 +571,7 @@ class Hand:
 
     def get_url(self) -> str:
         self._ensure_session()
-        return self._session.evaluate("window.location.href") or ""
+        return self._evaluate("window.location.href") or ""
 
     def wait_for_navigation(self, timeout: float = 10000) -> None:
         self._ensure_session()
@@ -790,7 +900,7 @@ class _PageShim:
         # function plus a JSON argument, which Playwright would call for us.
         if arg is not None:
             expression = f"({expression.strip()})({json.dumps(arg)})"
-        return self.hand._session.evaluate(expression)
+        return self.hand._evaluate(expression)
 
     def press(self, key):
         self.hand.press(key)

@@ -43,6 +43,7 @@ from blackreach.exceptions import (
     LLMError,
     NavigationError,
     NetworkError,
+    PageMovedDuringReadError,
     PrivateNetworkError,
     SessionNotFoundError,
 )
@@ -1189,7 +1190,13 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                     break
                 self._current_step = step
                 self._emit("on_step", step, self.config.max_steps, "step", "")
-                step_result = self._step(goal, step, quiet=quiet)
+                try:
+                    step_result = self._step(goal, step, quiet=quiet)
+                except PageMovedDuringReadError as exc:
+                    # The hand dropped a read from another document and judged
+                    # the page again. The next step reads what it shows now.
+                    # A private page found then still ends the run, as before.
+                    step_result = {"done": False, "error": str(exc), "recoverable": True}
                 step_error = step_result.get("error")
                 if step_error:
                     error = redact_log_text(str(step_error))
@@ -1265,9 +1272,11 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         # cannot tie a read to the document it checked is not read at all.
         if getattr(self.hand, "proves_read_document", False) is not True:
             log("  [The browser cannot prove which page a read came from]")
+            requirement = getattr(self.hand, "read_document_requirement", None)
             return {"done": False, "fatal": True, "recoverable": False,
                     "error": "This browser backend cannot tie a page read to the page it checked, "
-                             "so the agent does not read through it. StarSearch needs document ids (forge task 996)."}
+                             "so the agent does not read through it."
+                             + (f" {requirement}" if isinstance(requirement, str) else "")}
 
         # Track current URL for stuck detection
         current_url = self.hand.get_url()

@@ -1488,7 +1488,7 @@ class TestStepMethod:
             with patch.object(agent.llm, "generate") as generate:
                 result = agent._step("test goal", 1, quiet=True)
 
-        assert result["fatal"] is True and "forge task 996" in result["error"]
+        assert result["fatal"] is True and "cannot tie a page read" in result["error"]
         assert hand.reads == 0
         generate.assert_not_called()
 

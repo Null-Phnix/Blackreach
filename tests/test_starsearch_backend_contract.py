@@ -370,7 +370,7 @@ def test_agent_does_not_read_through_a_backend_that_cannot_prove_the_document(tm
         with patch.object(agent.llm, "generate") as generate:
             result = agent._step("test goal", 1, quiet=True)
 
-    assert result["fatal"] is True and "forge task 996" in result["error"]
+    assert result["fatal"] is True and "change 958" in result["error"]
     assert session.reads == 0
     generate.assert_not_called()
 
@@ -394,5 +394,6 @@ def test_a_mock_of_the_starsearch_hand_is_not_read_through(tmp_path):
 def test_each_adapter_says_whether_it_can_prove_the_document_read():
     from blackreach.browser_playwright import Hand as PlaywrightHand
 
-    assert Hand.proves_read_document is False
+    # A StarSearch hand with no session has nothing to prove.
+    assert Hand().proves_read_document is False
     assert PlaywrightHand.proves_read_document is True

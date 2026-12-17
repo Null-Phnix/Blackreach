@@ -952,7 +952,9 @@ def mock_hands_stand_in_for_playwright(monkeypatch):
             # A value the test set is kept. Otherwise a spec mock takes its
             # class's value, and a plain mock stands in for Playwright.
             if hand._spec_class is not None:
-                hand.proves_read_document = getattr(hand._spec_class, "proves_read_document", False)
+                # A property (StarSearch asks its daemon) gives False on a mock.
+                value = getattr(hand._spec_class, "proves_read_document", False)
+                hand.proves_read_document = value if isinstance(value, bool) else False
             else:
                 hand.proves_read_document = True
         agent.__dict__["hand"] = hand

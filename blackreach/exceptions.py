@@ -132,6 +132,17 @@ def url_origin(url: object) -> str:
     return f"{parsed.scheme}://{host}" + (f":{port}" if port else "")
 
 
+class PageMovedDuringReadError(BrowserError):
+    """The page left the document that was checked before a read finished.
+
+    The read is dropped. The page has been judged again, so the next step can
+    read the document it shows now.
+    """
+
+    def __init__(self, reason: str = "the page changed during the read"):
+        super().__init__(f"Read dropped: {reason}", recoverable=True)
+
+
 class DownloadError(BrowserError):
     """Failed to download a file."""
 
