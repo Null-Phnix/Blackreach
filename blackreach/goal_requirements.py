@@ -20,10 +20,30 @@ _FILE_NOUN = (
     r"(?:files?|pdfs?|epubs?|mobis?|images?|photos?|pictures?|wallpapers?|papers?|"
     r"books?|ebooks?|documents?|chapters?|volumes?|copies|items?)"
 )
+_WORDS = {
+    word: i
+    for i, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+        "fourteen fifteen sixteen seventeen eighteen nineteen".split()
+    )
+}
+_WORDS.update(
+    (word, 10 * i)
+    for i, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)
+)
+_SCALES = {"dozen": 12, "hundred": 100, "thousand": 1000}
+_NUMBER_WORD = "|".join([*_WORDS, *_SCALES])
+# "twenty-five", "a dozen", "one hundred and twenty". The run is read whole,
+# so "twenty twenty-four" is one unclear number, not twenty.
+_SCALE = r"(?:an?\s+(?:dozen|hundred|thousand)\b)"
+_WORD_RUN = (
+    r"(?:half\s+(?=" + _SCALE + r"))?(?:an?\s+(?=(?:dozen|hundred|thousand)\b))?"
+    r"(?:" + _NUMBER_WORD + r")(?:(?:\s+and\s+|\s+|-)(?:" + _NUMBER_WORD + r")\b)*"
+)
 # "Get the PDF" asks for a file. "Get the author of the PDF" asks about one.
 _OBTAIN = re.compile(
     r"\b(?:download|fetch|save|grab)\b"
-    r"|\bget\s+(?:me\s+)?(?:(?!of\b|about\b|for\b|from\b|in\b)(?:\d{1,3}(?:,\d{3})+|\w+)\s+){0,4}"
+    r"|\bget\s+(?:me\s+)?(?:(?!of\b|about\b|for\b|from\b|in\b)(?:\d{1,3}(?:,\d{3})+|" + _WORD_RUN + r"|\w+)\s+){0,4}"
     + _FILE_NOUN
     + r"\b"
 )
@@ -41,25 +61,6 @@ _METRIC_REQUEST = re.compile(
 )
 _STATISTIC = re.compile(r"\b(?:most downloaded|downloaded|download counts?)\b")
 _CLAUSE = re.compile(r"[.!?;](?:\s+|$)|\b(?:but|instead)\b")
-_WORDS = {
-    word: i
-    for i, word in enumerate(
-        "zero one two three four five six seven eight nine ten eleven twelve thirteen "
-        "fourteen fifteen sixteen seventeen eighteen nineteen".split()
-    )
-}
-_WORDS.update(
-    (word, 10 * i)
-    for i, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)
-)
-_SCALES = {"dozen": 12, "hundred": 100, "thousand": 1000}
-_NUMBER_WORD = "|".join([*_WORDS, *_SCALES])
-# "twenty-five", "a dozen", "one hundred and twenty". The run is read whole,
-# so "twenty twenty-four" is one unclear number, not twenty.
-_WORD_RUN = (
-    r"(?:an?\s+(?=(?:dozen|hundred|thousand)\b))?(?:" + _NUMBER_WORD + r")"
-    r"(?:(?:\s+and\s+|\s+|-)(?:" + _NUMBER_WORD + r")\b)*"
-)
 _CITATION_REQUEST = re.compile(
     r"\b(?:with|include|including|give|provide|cite|list)\s+"
     r"(?:(?:your|the|at least|a|an)\s+)?(?:(\d{1,6}|" + "|".join(_WORDS) + r")\s+)?"
@@ -68,7 +69,9 @@ _CITATION_REQUEST = re.compile(
 _NUMBER = re.compile(r"\b(?:\d{1,3}(?:,\d{3})+|\d+|" + _WORD_RUN + r")\b")
 _AFTER_VERB = re.compile(r"\b(?:download|fetch|save|get|grab|need|want)\s+$")
 _BEFORE_NOUN = re.compile(r"\s+(" + _FILE_NOUN + r")\b")
-_RANGE = re.compile(r"\s*(?:[-–—]|to\b)\s*(?:\d|(?:" + _NUMBER_WORD + r")\b)")
+_RANGE = re.compile(r"\s*(?:[-–—]|to\b)\s*(?:\d|" + _SCALE + r"|(?:" + _NUMBER_WORD + r")\b)")
+# "a dozen and a half" is not a dozen.
+_FRACTION = re.compile(r"\s+and\s+an?\s+half\b")
 _RANGE_END = re.compile(r"(?:\d|\b(?:" + _NUMBER_WORD + r"))\s*(?:[-–—]|to)\s*$")
 # Quantities with no exact count. None of them can stop a run on its own.
 _VAGUE = re.compile(
@@ -111,12 +114,15 @@ def _requested_files(text: str, answer: bool) -> bool:
 def _word_number(phrase: str) -> Optional[int]:
     """Value of a run such as "twenty-five" or "a dozen", or None when it is not one number."""
     words = re.split(r"[\s-]+", phrase)
+    if words[0] == "half":
+        # Only "half a dozen", "half a hundred" and "half a thousand".
+        return _SCALES[words[2]] // 2 if len(words) == 3 else None
     total = current = 0
     if words[0] in ("a", "an"):
         words, current = words[1:], 1
     for index, word in enumerate(words):
         if word == "and":
-            if index == 0 or words[index - 1] != "hundred":
+            if index == 0 or words[index - 1] not in ("hundred", "thousand"):
                 return None
         elif word in _WORDS:
             small, value = current % 100, _WORDS[word]
@@ -133,9 +139,10 @@ def _word_number(phrase: str) -> Optional[int]:
                 return None
             current *= 100
         else:
-            if not 0 < current < 1000:
+            # One "thousand" per number: "one thousand-two thousand" is a range.
+            if total or not 0 < current < 1000:
                 return None
-            total, current = total + current * 1000, 0
+            total, current = current * 1000, 0
     return total + current
 
 
@@ -158,7 +165,7 @@ def _count(text: str) -> Optional[int]:
             before, after = clause[max(0, start - 64) : start], clause[end : end + 48]
             if re.search(r"\d[.,]$", before) or re.match(r"[.,]\d", after):
                 continue
-            if _RANGE.match(after) or _RANGE_END.search(before):
+            if _RANGE.match(after) or _RANGE_END.search(before) or _FRACTION.match(after):
                 unclear = True
                 continue
             verb = _AFTER_VERB.search(before)

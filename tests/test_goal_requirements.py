@@ -69,6 +69,15 @@ from blackreach.goal_engine import GoalEngine, GoalType
         ("Download a couple of papers", None),
         ("Download dozens of papers", None),
         ("Download the one PDF", 1),
+        ("Get twenty-five files", 25),
+        ("Get the top one hundred and twenty papers", 120),
+        ("Download ten to a dozen files", None),
+        ("Download 10 to a dozen files", None),
+        ("Download half a dozen papers", 6),
+        ("Download a dozen and a half papers", None),
+        ("Download two thousand and fifty files", 2050),
+        ("Download one hundred thousand files", 100000),
+        ("Download one thousand-two thousand files", None),
     ],
 )
 def test_shared_file_requirement(goal, quota):
