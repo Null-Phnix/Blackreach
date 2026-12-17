@@ -41,13 +41,14 @@ _WORD_RUN = (
     r"(?:" + _NUMBER_WORD + r")(?:(?:\s+and\s+|\s+|-)(?:" + _NUMBER_WORD + r")\b)*"
 )
 # "Get the PDF" asks for a file. "Get the author of the PDF" asks about one.
-# Each modifier is captured in a lookahead and then consumed whole, so a
-# failed match cannot split a long number run into new groups of four.
-# Python 3.10 has no atomic groups, so this is the portable form.
+# Each modifier and the space after it are captured in a lookahead and then
+# consumed whole, so a failed match cannot split a long number run into new
+# groups of four. The space is inside the lookahead so "sixteen" is not cut
+# to "six". Python 3.10 has no atomic groups, so this is the portable form.
 _OBTAIN = re.compile(
     r"\b(?:download|fetch|save|grab)\b"
     r"|\bget\s+(?:me\s+)?(?:(?!of\b|about\b|for\b|from\b|in\b)"
-    r"(?=(?P<modifier>\d{1,3}(?:,\d{3})+|" + _WORD_RUN + r"|\w+))(?P=modifier)\s+){0,4}"
+    r"(?=(?P<modifier>(?:\d{1,3}(?:,\d{3})+|" + _WORD_RUN + r"|\w+)\s+))(?P=modifier)){0,4}"
     + _FILE_NOUN
     + r"\b"
 )

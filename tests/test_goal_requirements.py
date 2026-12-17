@@ -6,6 +6,7 @@ import pytest
 
 from blackreach.agent import download_quota, goal_needs_download
 from blackreach.goal_engine import GoalEngine, GoalType
+from blackreach.goal_requirements import _WORDS
 
 
 @pytest.mark.parametrize(
@@ -114,3 +115,22 @@ def test_long_number_run_in_a_get_request_is_read_in_linear_time():
     started = time.monotonic()
     assert download_quota(goal) == 0
     assert time.monotonic() - started < 2
+
+
+_UNITS = "one two three four five six seven eight nine".split()
+_TENS = [word for word, value in _WORDS.items() if value >= 20]
+_GET_COUNTS = [(word, value) for word, value in _WORDS.items() if value >= 2] + [
+    (f"{ten}-{unit}", _WORDS[ten] + _WORDS[unit]) for ten in _TENS for unit in _UNITS
+]
+
+
+@pytest.mark.parametrize(("phrase", "quota"), _GET_COUNTS)
+def test_get_request_reads_every_teen_and_ten(phrase, quota):
+    # A word that starts with a shorter one, such as "sixteen", must be read whole.
+    goal = f"Get {phrase} files"
+    assert download_quota(goal) == quota
+    assert GoalEngine().decompose(goal).target_downloads == quota
+
+
+def test_get_modifier_that_starts_with_a_number_word_still_asks_for_files():
+    assert goal_needs_download("Get sixth edition files")
