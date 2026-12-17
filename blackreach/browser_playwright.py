@@ -11,6 +11,7 @@ from playwright.sync_api import (
     Download,
     Page,
     Playwright,
+    Response,
     Route,
     sync_playwright,
 )
@@ -25,7 +26,7 @@ import hashlib
 import logging
 import random
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
@@ -612,6 +613,17 @@ class Hand:
 
     @retry_with_backoff()
     def _goto_with_retry(self, url: str, handle_popups: bool = True, wait_for_content: bool = True) -> dict:
+        """Load ``url`` once. A failure can follow a committed navigation, so
+        the landing is checked before the error reaches the retry."""
+        try:
+            return self._load(url, handle_popups=handle_popups, wait_for_content=wait_for_content)
+        except PrivateNetworkError:
+            raise
+        except Exception:
+            self.refuse_private_landing()
+            raise
+
+    def _load(self, url: str, handle_popups: bool = True, wait_for_content: bool = True) -> dict:
         """Navigate to an already-validated http(s) URL.
 
         Uses adaptive timeouts based on site characteristics - static sites like
@@ -631,7 +643,7 @@ class Hand:
         # Navigate and wait for initial DOM
         response = self.page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
         # Chromium has followed any redirect. Check before the page is read.
-        self.refuse_private_landing()
+        self.refuse_private_landing(response)
 
         # Track HTTP status for error detection
         http_status = response.status if response else None
@@ -711,22 +723,39 @@ class Hand:
             "site_type": site_chars.site_type.value
         }
 
-    def refuse_private_landing(self) -> None:
+    def refuse_private_landing(self, response: Optional[Response] = None) -> None:
         """Leave a private-network page the caller did not ask for, then raise.
 
         Back returns to the page that linked here when there is one. Otherwise
-        the tab is sent to about:blank, so no later read can see the page.
+        the tab is sent to about:blank. A tab that cannot be left is closed,
+        so no later read can see the page.
         """
         landed = self.page.url
-        if not is_private_landing(landed, self._requested_url):
+        if not is_private_landing(landed, self._requested_url, self._peer_address(response)):
             return
         try:
             self.page.go_back(wait_until="commit", timeout=3000)
         except PlaywrightError:
             logger.debug("Could not go back from the blocked page", exc_info=True)
-        if is_private_landing(self.page.url, self._requested_url):
-            self.page.goto("about:blank", wait_until="commit", timeout=3000)
+        try:
+            if is_private_landing(self.page.url, self._requested_url):
+                self.page.goto("about:blank", wait_until="commit", timeout=3000)
+        except PlaywrightError:
+            logger.debug("Could not leave the blocked page; closing it", exc_info=True)
+            with suppress(PlaywrightError):
+                self.page.close()
         raise PrivateNetworkError(landed)
+
+    def _peer_address(self, response: Optional[Response]) -> Optional[str]:
+        """The IP that served ``response``, when it names the site.
+
+        Behind a proxy it is the proxy's IP, and a borrowed browser over CDP
+        can have a proxy this process does not know about.
+        """
+        if response is None or self._current_proxy is not None or self.use_cdp:
+            return None
+        address = response.server_addr()
+        return address.get("ipAddress") if isinstance(address, dict) else None
 
     def _quick_content_ready_check(self, min_links: int = MIN_LINKS_FOR_READY, min_text: int = MIN_TEXT_LENGTH_FOR_READY) -> bool:
         """

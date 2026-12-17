@@ -498,3 +498,35 @@ class TestPrivateLanding:
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0)),
         ])
         assert is_private_landing("https://intranet.example/", "https://8.8.8.8/") is True
+
+
+class TestPrivateLandingFailsClosed:
+    @pytest.mark.parametrize("landed", ["", "   ", None, 7, "127.0.0.1/admin"])
+    def test_unknown_or_schemeless_location_is_refused(self, landed):
+        assert is_private_landing(landed, "https://8.8.8.8/start") is True
+
+    @pytest.mark.parametrize("requested", [None, 7, "not a url"])
+    def test_unusable_requested_address_gives_no_exemption(self, requested):
+        assert is_private_landing("http://127.0.0.1/", requested) is True
+
+    def test_browser_peer_on_a_private_network_is_refused_when_dns_says_public(self, monkeypatch):
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ])
+        assert is_private_landing("https://rebind.example/", "https://rebind.example/") is False
+        assert is_private_landing(
+            "https://rebind.example/", "https://rebind.example/", "127.0.0.1"
+        ) is True
+        assert is_private_landing("https://rebind.example/", "https://rebind.example/", "[::1]") is True
+        assert is_private_landing("https://rebind.example/", "https://rebind.example/", "garbage") is True
+        assert is_private_landing(
+            "https://rebind.example/", "https://rebind.example/", "93.184.216.34"
+        ) is False
+
+    def test_message_names_only_the_host(self):
+        from blackreach.exceptions import PrivateNetworkError
+
+        message = str(PrivateNetworkError("http://user:pw@127.0.0.1:8080/a/SECRET?token=TOKEN#FRAG"))
+        assert "http://127.0.0.1:8080" in message
+        for part in ("user", "pw", "SECRET", "TOKEN", "FRAG"):
+            assert part not in message

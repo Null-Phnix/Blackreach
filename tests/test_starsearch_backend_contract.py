@@ -172,3 +172,64 @@ def test_goto_keeps_a_private_address_the_caller_chose(tmp_path):
     result = hand.goto("http://127.0.0.1:9000/", wait_for_content=False, handle_popups=False)
 
     assert result["url"] == "http://127.0.0.1:9000/"
+
+
+
+class _MovingSession(_RedirectSession):
+    """Lands publicly, then a script moves it while the backend waits."""
+
+    def __init__(self, later, fail_navigate=False, stuck=False):
+        super().__init__("https://8.8.8.8/start")
+        self.later, self.fail_navigate, self.stuck = later, fail_navigate, stuck
+        self.closed = False
+
+    def navigate(self, url, timeout=None):
+        if url == "about:blank" and self.stuck:
+            raise browser_starsearch.StarSearchError("session lost")
+        super().navigate(url, timeout)
+        if url != "about:blank" and self.fail_navigate:
+            self.location = self.later
+            raise browser_starsearch.StarSearchError("timed out waiting for load")
+
+    def evaluate(self, script):
+        if script != "window.location.href":
+            self.location = self.later
+            return {"ready": True}
+        return self.location
+
+    def close(self):
+        self.closed = True
+
+
+def test_goto_refuses_a_page_that_moves_during_the_wait(tmp_path):
+    from blackreach.exceptions import PrivateNetworkError
+
+    hand = Hand(download_dir=tmp_path)
+    hand._session = _MovingSession("http://127.0.0.1:9000/")
+
+    with pytest.raises(PrivateNetworkError):
+        hand.goto("https://8.8.8.8/start")
+    assert hand._session.navigated[-1] == "about:blank"
+
+
+def test_goto_refuses_a_private_landing_when_navigate_fails(tmp_path):
+    from blackreach.exceptions import PrivateNetworkError
+
+    hand = Hand(download_dir=tmp_path)
+    hand._session = _MovingSession("http://169.254.169.254/", fail_navigate=True)
+
+    with pytest.raises(PrivateNetworkError):
+        hand.goto("https://8.8.8.8/start")
+    assert hand._session.navigated[-1] == "about:blank"
+
+
+def test_session_that_cannot_leave_a_private_page_is_released(tmp_path):
+    from blackreach.exceptions import PrivateNetworkError
+
+    hand = Hand(download_dir=tmp_path)
+    session = _MovingSession("http://169.254.169.254/", fail_navigate=True, stuck=True)
+    hand._session = session
+
+    with pytest.raises(PrivateNetworkError):
+        hand.goto("https://8.8.8.8/start")
+    assert hand._session is None and session.closed

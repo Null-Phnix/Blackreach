@@ -13,6 +13,9 @@ import time
 from datetime import datetime
 from unittest.mock import Mock
 
+import pytest
+
+from blackreach.exceptions import PrivateNetworkError
 from blackreach.multi_tab import (
     SyncTabManager,
     TabInfo,
@@ -555,6 +558,7 @@ class TestSyncTabManagerNavigate:
         """navigate_in_tab returns True on success."""
         mock_context = Mock()
         mock_page = Mock()
+        mock_page.url = "https://93.184.216.34/"
         mock_context.new_page.return_value = mock_page
 
         manager = SyncTabManager(mock_context)
@@ -568,6 +572,7 @@ class TestSyncTabManagerNavigate:
         """navigate_in_tab calls page.goto()."""
         mock_context = Mock()
         mock_page = Mock()
+        mock_page.url = "https://93.184.216.34/"
         mock_context.new_page.return_value = mock_page
 
         manager = SyncTabManager(mock_context)
@@ -580,6 +585,7 @@ class TestSyncTabManagerNavigate:
         """navigate_in_tab updates current_url."""
         mock_context = Mock()
         mock_page = Mock()
+        mock_page.url = "https://93.184.216.34/"
         mock_context.new_page.return_value = mock_page
 
         manager = SyncTabManager(mock_context)
@@ -592,6 +598,7 @@ class TestSyncTabManagerNavigate:
         """navigate_in_tab updates status to ACTIVE on success."""
         mock_context = Mock()
         mock_page = Mock()
+        mock_page.url = "https://93.184.216.34/"
         mock_context.new_page.return_value = mock_page
 
         manager = SyncTabManager(mock_context)
@@ -604,6 +611,7 @@ class TestSyncTabManagerNavigate:
         """navigate_in_tab returns False and sets error on failure."""
         mock_context = Mock()
         mock_page = Mock()
+        mock_page.url = "https://93.184.216.34/"
         mock_page.goto.side_effect = Exception("Network error")
         mock_context.new_page.return_value = mock_page
 
@@ -1054,7 +1062,7 @@ class TestSyncTabManagerThreadSafety:
         import threading
 
         mock_context = Mock()
-        mock_context.new_page.side_effect = lambda: Mock()
+        mock_context.new_page.side_effect = lambda: Mock(url="https://93.184.216.34/")
 
         manager = SyncTabManager(mock_context)
 
@@ -1138,3 +1146,62 @@ class TestSyncTabManagerPrivateLanding:
         tab = manager.create_tab()
 
         assert manager.navigate_in_tab(tab.tab_id, "http://127.0.0.1:9000/") is True
+
+
+
+class TestSyncTabManagerPrivateLandingRaces:
+    def _manager(self, page):
+        context = Mock()
+        context.new_page.return_value = page
+        manager = SyncTabManager(context)
+        return manager, manager.create_tab()
+
+    def test_failed_load_after_a_private_commit_blanks_the_tab(self):
+        page = Mock()
+        page.url = "https://8.8.8.8/start"
+
+        def goto(url, **kwargs):
+            page.url = url if url == "about:blank" else "http://127.0.0.1:8080/"
+            if url != "about:blank":
+                raise TimeoutError("load timed out")
+
+        page.goto.side_effect = goto
+        manager, tab = self._manager(page)
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://8.8.8.8/start") is False
+        assert page.url == "about:blank"
+        assert "private network" in manager.tabs[tab.tab_id].error
+
+    def test_tab_that_cannot_be_blanked_is_closed(self):
+        page = Mock()
+        page.url = "http://127.0.0.1:8080/"
+        page.goto.side_effect = [None, RuntimeError("crashed")]
+        manager, tab = self._manager(page)
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://8.8.8.8/start") is False
+        page.close.assert_called_once()
+
+    def test_read_refuses_a_tab_a_script_moved_after_navigation(self):
+        page = Mock()
+        page.url = "https://8.8.8.8/start"
+        manager, tab = self._manager(page)
+        assert manager.navigate_in_tab(tab.tab_id, "https://8.8.8.8/start") is True
+
+        page.url = "http://169.254.169.254/latest/"
+        with pytest.raises(PrivateNetworkError):
+            manager.read_tab(tab.tab_id)
+        page.content.assert_not_called()
+
+    def test_read_refuses_a_tab_that_moved_during_the_read(self):
+        page = Mock()
+        page.url = "https://8.8.8.8/start"
+        manager, tab = self._manager(page)
+        manager.navigate_in_tab(tab.tab_id, "https://8.8.8.8/start")
+
+        def move():
+            page.url = "http://127.0.0.1:8080/"
+            return "<html>secret</html>"
+
+        page.content.side_effect = move
+        with pytest.raises(PrivateNetworkError):
+            manager.read_tab(tab.tab_id)

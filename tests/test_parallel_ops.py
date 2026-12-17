@@ -710,6 +710,11 @@ class TestParallelFetcherFetchSingle:
         fetcher.tab_manager = MagicMock()
         fetcher.tab_manager.get_tab.return_value = mock_tab
         fetcher.tab_manager.navigate_in_tab.return_value = True
+        fetcher.tab_manager.read_tab.return_value = {
+            "html": mock_page.content.return_value,
+            "title": mock_page.title.return_value,
+            "url": mock_page.url,
+        }
         fetcher.rate_limiter = MagicMock()
         fetcher.rate_limiter.can_request.return_value = (True, 0)
         fetcher.timeout_manager = MagicMock()
@@ -825,6 +830,11 @@ class TestParallelFetcherFetchSingle:
         fetcher.tab_manager = MagicMock()
         fetcher.tab_manager.get_tab.return_value = mock_tab
         fetcher.tab_manager.navigate_in_tab.return_value = True
+        fetcher.tab_manager.read_tab.return_value = {
+            "html": mock_page.content.return_value,
+            "title": mock_page.title.return_value,
+            "url": mock_page.url,
+        }
         fetcher.rate_limiter = MagicMock()
         fetcher.rate_limiter.can_request.return_value = (True, 0)
         fetcher.timeout_manager = MagicMock()

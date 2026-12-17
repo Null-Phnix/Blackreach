@@ -10,6 +10,7 @@ Provides multi-tab browser management:
 
 import asyncio
 import threading
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -17,6 +18,23 @@ from typing import Any, Dict, Optional
 
 from blackreach.exceptions import PrivateNetworkError
 from blackreach.ssrf import is_private_landing
+
+
+def _leave_if_private(page: Any, requested_url: str) -> None:
+    """Blank a tab that shows a private page the caller did not ask for, then raise.
+
+    Callers read tabs even after a failed navigation, so a tab that cannot be
+    blanked is closed.
+    """
+    landed = page.url
+    if not is_private_landing(landed, requested_url):
+        return
+    try:
+        page.goto("about:blank", wait_until="commit")
+    except Exception:
+        with suppress(Exception):
+            page.close()
+    raise PrivateNetworkError(landed)
 
 
 class TabStatus(Enum):
@@ -36,6 +54,9 @@ class TabInfo:
     page: Any  # Playwright Page object
     status: TabStatus = TabStatus.IDLE
     current_url: str = ""
+    # The address the caller asked for. Private pages are refused unless it
+    # was private itself.
+    requested_url: str = ""
     task: str = ""
     created_at: datetime = field(default_factory=datetime.now)
     last_activity: datetime = field(default_factory=datetime.now)
@@ -299,15 +320,15 @@ class SyncTabManager:
                 return False
             tab = self.tabs[tab_id]
             tab.status = TabStatus.LOADING
+            tab.requested_url = url
             page = tab.page  # Capture stable reference under lock
 
         try:
-            page.goto(url)
-            landed = page.url
-            if is_private_landing(landed, url):
-                # Callers read the tab even after a failed navigation.
-                page.goto("about:blank", wait_until="commit")
-                raise PrivateNetworkError(landed)
+            try:
+                page.goto(url)
+            finally:
+                # A failed load can follow a committed navigation.
+                _leave_if_private(page, url)
             with self._lock:
                 if tab_id in self.tabs:
                     tab.current_url = url
@@ -320,6 +341,20 @@ class SyncTabManager:
                     tab.status = TabStatus.ERROR
                     tab.error = str(e)
             return False
+
+    def read_tab(self, tab_id: str) -> Dict[str, str]:
+        """A tab's html, title and url, refused if the tab shows a private page.
+
+        The page is checked before and after the read, since a script can move
+        it at any time.
+        """
+        with self._lock:
+            tab = self.tabs[tab_id]
+            page, requested = tab.page, tab.requested_url
+        _leave_if_private(page, requested)
+        result = {"html": page.content(), "title": page.title(), "url": page.url}
+        _leave_if_private(page, requested)
+        return result
 
     def get_status(self) -> Dict:
         """Get overall tab pool status (thread-safe)."""

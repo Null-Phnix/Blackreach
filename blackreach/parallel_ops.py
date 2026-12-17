@@ -207,12 +207,13 @@ class ParallelFetcher:
 
             if success:
                 # Get page content
-                html = tab.page.content()
+                page = self.tab_manager.read_tab(tab.tab_id)
+                html = page["html"]
                 task.result = {
                     "url": task.url,
                     "html": html,
-                    "title": tab.page.title(),
-                    "final_url": tab.page.url
+                    "title": page["title"],
+                    "final_url": page["url"],
                 }
                 task.status = ParallelTaskStatus.COMPLETED
 
@@ -459,7 +460,7 @@ class ParallelSearcher:
                 self.tab_manager.navigate_in_tab(tab.tab_id, search_url)
 
                 # Extract search results (basic extraction)
-                html = tab.page.content()
+                html = self.tab_manager.read_tab(tab.tab_id)["html"]
                 results = self._extract_search_results(html, source)
 
                 self.tab_manager.release_tab(tab.tab_id)

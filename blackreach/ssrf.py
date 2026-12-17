@@ -149,21 +149,35 @@ def _names_private_host(url: str) -> bool:
     return literal is not None and _ip_is_blocked(literal)
 
 
-def is_private_landing(landed_url: str, requested_url: str) -> bool:
+def is_private_landing(landed_url: str, requested_url: str, peer_address: str | None = None) -> bool:
     """True when the browser shows a private-network page the caller did not ask for.
 
     Chromium follows redirects and clicks before Python sees the address, so
-    each browser path asks this before it reads the page. A caller that
-    navigated to a private address itself, such as a loopback test page, may
-    stay on private pages from there. Pages that are not http(s), such as
-    ``about:blank``, name no network host.
+    each browser path asks this before and after it reads the page. A caller
+    that navigated to a private address itself, such as a loopback test page,
+    may stay on private pages from there.
+
+    Pages with a non-network scheme, such as ``about:blank``, are allowed. A
+    missing or schemeless address is refused: a failed read of the location
+    is not evidence that the page is safe.
+
+    ``peer_address`` is the IP the browser reports for the response, when it
+    has one. It is judged as well as the host, because the browser's lookup
+    can answer differently from the guard's lookup.
     """
-    if not isinstance(landed_url, str) or not isinstance(requested_url, str):
+    if not isinstance(landed_url, str) or not landed_url.strip():
+        return True
+    scheme = (urllib.parse.urlparse(landed_url.strip()).scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return not scheme
+    if isinstance(requested_url, str) and _names_private_host(requested_url):
         return False
-    if (urllib.parse.urlparse(landed_url).scheme or "").lower() not in ("http", "https"):
-        return False
-    if _names_private_host(requested_url):
-        return False
+    if peer_address:
+        try:
+            if _ip_is_blocked(ipaddress.ip_address(peer_address.strip("[]"))):
+                return True
+        except ValueError:
+            return True
     try:
         _is_ssrf_safe(landed_url)
     except ValueError:

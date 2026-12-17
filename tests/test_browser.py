@@ -2138,6 +2138,7 @@ class TestHandExecuteCommands:
         """execute routes goto command."""
         hand = Hand()
         hand._page = MagicMock()
+        hand._page.url = "https://93.184.216.34/"
         hand._popups = MagicMock()
         hand._detector = MagicMock()
         hand._detector.detect_challenge.return_value = MagicMock(detected=False)
@@ -3059,6 +3060,7 @@ class TestGotoAdaptiveTimeouts:
         """goto includes site_type in response dict."""
         hand = Hand()
         hand._page = MagicMock()
+        hand._page.url = "https://93.184.216.34/"
         hand._popups = MagicMock()
         hand._popups.handle_all.return_value = {}
 
@@ -3078,6 +3080,7 @@ class TestGotoAdaptiveTimeouts:
         """Unknown sites return 'unknown' site_type."""
         hand = Hand()
         hand._page = MagicMock()
+        hand._page.url = "https://93.184.216.34/"
         hand._popups = MagicMock()
         hand._popups.handle_all.return_value = {}
         hand._detector = MagicMock()
@@ -3129,3 +3132,70 @@ class TestGotoPrivateLanding:
 
         assert hand._page.url == "https://8.8.8.8/start"
         hand._page.goto.assert_not_called()
+
+
+class TestGotoPrivateLandingOnFailure:
+    """A failed or racing navigation must not leave a private page readable."""
+
+    def _hand(self):
+        hand = Hand(retry_config=RetryConfig(max_attempts=3, base_delay=0))
+        hand._page = MagicMock()
+        hand._popups = MagicMock()
+        hand._page.url = "https://8.8.8.8/start"
+        return hand
+
+    def test_timeout_after_a_committed_private_landing_is_refused_once(self):
+        hand = self._hand()
+
+        def commit_then_time_out(url, **kwargs):
+            if url == "about:blank":
+                hand._page.url = url
+                return None
+            hand._page.url = "http://169.254.169.254/latest/"
+            raise PlaywrightError("Timeout 30000ms exceeded")
+
+        hand._page.goto.side_effect = commit_then_time_out
+        with pytest.raises(PrivateNetworkError):
+            hand.goto("https://8.8.8.8/start")
+
+        requested = [call.args[0] for call in hand._page.goto.call_args_list]
+        assert requested == ["https://8.8.8.8/start", "about:blank"]
+
+    def test_page_that_cannot_be_left_is_closed_and_still_refused(self):
+        hand = self._hand()
+        hand._page.url = "http://127.0.0.1:8080/admin"
+        hand._page.go_back.side_effect = PlaywrightError("no history")
+        hand._page.goto.side_effect = PlaywrightError("target crashed")
+
+        with pytest.raises(PrivateNetworkError):
+            hand.refuse_private_landing()
+        hand._page.close.assert_called_once()
+
+    def test_response_peer_on_loopback_is_refused_even_when_dns_says_public(self, monkeypatch):
+        import socket
+
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ])
+        hand = self._hand()
+        hand._page.url = "https://rebind.example/"
+        response = MagicMock()
+        response.server_addr.return_value = {"ipAddress": "127.0.0.1", "port": 80}
+        hand._page.goto.return_value = response
+
+        with pytest.raises(PrivateNetworkError):
+            hand.goto("https://rebind.example/")
+
+    def test_proxy_peer_is_not_judged_as_the_site(self, monkeypatch):
+        import socket
+
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ])
+        hand = self._hand()
+        hand._page.url = "https://site.example/"
+        hand._current_proxy = MagicMock()
+        response = MagicMock()
+        response.server_addr.return_value = {"ipAddress": "127.0.0.1", "port": 3128}
+
+        hand.refuse_private_landing(response)

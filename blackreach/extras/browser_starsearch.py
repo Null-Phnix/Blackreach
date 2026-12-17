@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Union
 from urllib.parse import urljoin, urlparse
@@ -265,26 +266,48 @@ class Hand:
         _require_web_url(url)
         self._ensure_session()
         self._requested_url = url
-        self._session.navigate(url, timeout=GOTO_TIMEOUT_MS // 1000)
+        try:
+            self._session.navigate(url, timeout=GOTO_TIMEOUT_MS // 1000)
+        except StarSearchError:
+            # A failed wait can follow a committed navigation.
+            self.refuse_private_landing()
+            raise
         self.refuse_private_landing()
         if wait_for_content:
             self._wait_for_dynamic_content()
         if handle_popups:
             self._try_dismiss_popups()
+        # A script can move the page during the waits above.
+        self.refuse_private_landing()
         return {"action": "goto", "url": self.get_url(), "requested_url": url}
 
     def refuse_private_landing(self) -> None:
-        """Leave a private-network page the caller did not ask for, then raise."""
-        landed = self.get_url()
+        """Leave a private-network page the caller did not ask for, then raise.
+
+        An address that cannot be read counts as private. A session that cannot
+        leave the page is released, so no later read can see it.
+        """
+        landed = self._location()
         if not is_private_landing(landed, self._requested_url):
             return
         try:
             self._session.go_back()
         except StarSearchError:
             logger.debug("Could not go back from the blocked page", exc_info=True)
-        if is_private_landing(self.get_url(), self._requested_url):
-            self._session.navigate("about:blank", timeout=5)
+        try:
+            if is_private_landing(self._location(), self._requested_url):
+                self._session.navigate("about:blank", timeout=5)
+        except StarSearchError:
+            logger.debug("Could not leave the blocked page; releasing the session", exc_info=True)
+            with suppress(StarSearchError, OSError):
+                self.sleep()
         raise PrivateNetworkError(landed)
+
+    def _location(self) -> str:
+        try:
+            return self.get_url()
+        except StarSearchError:
+            return ""
 
     def get_title(self, retries: int = 3) -> str:
         self._ensure_session()

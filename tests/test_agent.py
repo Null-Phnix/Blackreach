@@ -1427,6 +1427,27 @@ class TestStepMethod:
         mock_hand.get_title.assert_not_called()
         assert agent._recent_urls == []
 
+    def test_step_discards_a_page_that_moved_while_it_was_read(self, tmp_path):
+        """The check after the read refuses what the read returned."""
+        agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "test.db"))
+        agent._current_goal = "test"
+        mock_hand = MagicMock()
+        mock_hand.get_url.return_value = "https://example.com/"
+        mock_hand.get_html.return_value = "<html>LOOPBACK-SECRET</html>"
+        mock_hand.refuse_private_landing.side_effect = [
+            None,
+            PrivateNetworkError("http://127.0.0.1:8080/x?token=SECRET"),
+        ]
+        agent.hand = mock_hand
+
+        with patch.object(agent, "check_browser_health", return_value=True):
+            with patch.object(agent.llm, "generate") as generate:
+                result = agent._step("test goal", 1, quiet=True)
+
+        assert result["recoverable"] is True and "private network" in result["error"]
+        assert "SECRET" not in result["error"]
+        generate.assert_not_called()
+
     def test_step_restarts_browser_on_health_check_failure(self, tmp_path):
         """_step attempts to restart browser when health check fails."""
         config = AgentConfig(memory_db=tmp_path / "test.db")

@@ -6,6 +6,7 @@ Specific exception types allow for granular error handling.
 """
 
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 # =============================================================================
 # Base Exception
@@ -113,7 +114,21 @@ class PrivateNetworkError(NavigationError):
     """
 
     def __init__(self, url: str):
-        super().__init__(url, reason="SSRF blocked: page is on a private network")
+        # Name only the host. A redirect target can carry tokens in its path,
+        # query or user info.
+        super().__init__(_origin(url), reason="SSRF blocked: page is on a private network")
+
+
+def _origin(url: object) -> str:
+    try:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        port = parsed.port if parsed else None
+    except ValueError:
+        parsed = None
+    if not parsed or not parsed.scheme or not parsed.hostname:
+        return "an unknown address"
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    return f"{parsed.scheme}://{host}" + (f":{port}" if port else "")
 
 
 class DownloadError(BrowserError):

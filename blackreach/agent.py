@@ -1224,6 +1224,15 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         return self._finish_run(goal, status, stop_reason, error, final_result_text,
                                 resumable=resumable, sources=sources)
 
+    def _refuse_private_page(self, log) -> Optional[Dict[str, Any]]:
+        """A step result when the browser shows a private page, else None."""
+        try:
+            self.hand.refuse_private_landing()
+        except PrivateNetworkError as exc:
+            log(f"  [{exc}]")
+            return {"done": False, "error": str(exc), "recoverable": True}
+        return None
+
     def _step(self, goal: str, step_num: int, quiet: bool = False) -> Dict[str, Any]:
         """Execute one ReAct iteration with a SINGLE LLM call."""
 
@@ -1249,11 +1258,9 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         # A click, a script or back can land on a private network without
         # goto. Leave that page before anything on it is read.
-        try:
-            self.hand.refuse_private_landing()
-        except PrivateNetworkError as exc:
-            log(f"  [{exc}]")
-            return {"done": False, "error": str(exc), "recoverable": True}
+        refused = self._refuse_private_page(log)
+        if refused:
+            return refused
 
         # Track current URL for stuck detection
         current_url = self.hand.get_url()
@@ -1272,6 +1279,10 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         html = self.hand.get_html(ensure_content=True)
         url = self.hand.get_url()
         title = self.hand.get_title()
+        # The page can move while it is read. Discard what was read if it did.
+        refused = self._refuse_private_page(log)
+        if refused:
+            return refused
 
         content_hash = compute_content_hash(html)
         download_count = len(self.session_memory.downloaded_files)
