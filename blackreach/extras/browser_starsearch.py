@@ -154,6 +154,7 @@ class Hand:
 
     def restart(self) -> bool:
         current_url = None
+        requested = self._requested_url
         if self.is_awake:
             try:
                 current_url = self.get_url()
@@ -165,11 +166,19 @@ class Hand:
             logger.warning("Failed to close during restart: %s", e)
         try:
             self.wake()
+            # A click or script may have reached the saved page, so it is judged
+            # against what the caller asked for, and goto must not turn it into
+            # the caller's own choice.
             if current_url and current_url != "about:blank":
-                try:
-                    self.goto(current_url, wait_for_content=False)
-                except Exception:
-                    pass
+                if is_private_landing(current_url, requested):
+                    logger.warning("Not reopening a private-network page after restart")
+                else:
+                    try:
+                        self.goto(current_url, wait_for_content=False)
+                    except Exception:
+                        pass
+                    finally:
+                        self._requested_url = requested
             return True
         except Exception as e:
             logger.error("Failed to wake during restart: %s", e)
@@ -274,15 +283,20 @@ class Hand:
             raise
         self.refuse_private_landing()
         # A script can move the page during the waits, so check before each
-        # further step and on every way out.
+        # further step and on every way out. A refusal has already left the
+        # page or released the session, so it is not checked again.
         try:
             if wait_for_content:
                 self._wait_for_dynamic_content()
                 self.refuse_private_landing()
             if handle_popups:
                 self._try_dismiss_popups()
-        finally:
-            location = self.refuse_private_landing()
+        except PrivateNetworkError:
+            raise
+        except BaseException:
+            self.refuse_private_landing()
+            raise
+        location = self.refuse_private_landing()
         return {"action": "goto", "url": location, "requested_url": url}
 
     def refuse_private_landing(self) -> str:
@@ -294,6 +308,8 @@ class Hand:
         landed = self._location()
         if not is_private_landing(landed, self._requested_url):
             return landed
+        if self._session is None:
+            raise PrivateNetworkError(landed)
         try:
             self._session.go_back()
         except StarSearchError:
@@ -308,6 +324,12 @@ class Hand:
         raise PrivateNetworkError(landed)
 
     def _location(self) -> str:
+        """The current address, or "" when it cannot be read.
+
+        It never wakes a session: a released one has no page to read.
+        """
+        if self._session is None:
+            return ""
         try:
             return self.get_url()
         except StarSearchError:

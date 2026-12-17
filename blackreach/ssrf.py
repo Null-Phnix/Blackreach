@@ -182,6 +182,9 @@ def is_private_landing(landed_url: str, requested_url: str, peer_address: str | 
     # "localhost:8080/admin" parses with the scheme "localhost".
     if scheme not in ("http", "https"):
         return True
+    # Judged before the exemption, so a private requested URL cannot pass it.
+    if not parsed.hostname:
+        return True
     if isinstance(requested_url, str) and _names_private_host(requested_url):
         return False
     if peer_address:

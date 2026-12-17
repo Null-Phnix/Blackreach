@@ -33,6 +33,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from blackreach.artifact_files import DownloadRoot
 from blackreach.browser_config import ProxyConfig, ProxyRotator
 from blackreach.browser_config import ProxyType as ProxyType
+from blackreach.browser_landing import LandingLog, response_peer
 from blackreach.cloudflare_bypass import CloudflareBypasser
 from blackreach.detection import SiteDetector, SiteType, get_site_characteristics
 from blackreach.download_transport import fetch_download, sanitize_filename, save_browser_download
@@ -170,6 +171,7 @@ class Hand:
         # The last address goto() was asked for. A private one is the caller's
         # choice; any other private page reached from it is refused.
         self._requested_url = ""
+        self._landings = LandingLog()
         self._current_proxy: Optional[ProxyConfig] = None  # Currently active proxy
 
         # Download tracking
@@ -239,6 +241,7 @@ class Hand:
         Returns True if restart successful.
         """
         current_url = None
+        requested = self._requested_url
 
         if self.is_awake:
             try:
@@ -254,12 +257,19 @@ class Hand:
         try:
             self.wake()
 
-            # Navigate back to saved URL if we had one
+            # Navigate back to saved URL if we had one. A click or script may
+            # have reached it, so it is judged against what the caller asked
+            # for, and goto must not turn it into the caller's own choice.
             if current_url and current_url != "about:blank":
-                try:
-                    self.goto(current_url, wait_for_content=False)
-                except Exception as e:
-                    logger.warning("Failed to navigate to %s after restart: %s", current_url, e)
+                if is_private_landing(current_url, requested):
+                    logger.warning("Not reopening a private-network page after restart")
+                else:
+                    try:
+                        self.goto(current_url, wait_for_content=False)
+                    except Exception as e:
+                        logger.warning("Failed to navigate to %s after restart: %s", current_url, e)
+                    finally:
+                        self._requested_url = requested
 
             return True
         except Exception as e:
@@ -307,6 +317,7 @@ class Hand:
                 self._page = self._context.new_page()
                 if contexts:
                     self._cdp_resources.callback(self._page.close)
+            self._watch_landings()
 
             self._page.on("download", self._handle_download)
             # In CDP mode we skip stealth scripts — Chrome is your real browser
@@ -402,6 +413,7 @@ class Hand:
 
         self._context = self._browser.new_context(**context_options)
         self._page = self._context.new_page()
+        self._watch_landings()
 
         self._page.on("download", self._handle_download)
         self._setup_resource_blocking()
@@ -726,22 +738,32 @@ class Hand:
     def refuse_private_landing(self, response: Optional[Response] = None) -> None:
         """Leave a private-network page the caller did not ask for, then raise.
 
-        Back returns to the page that linked here when there is one. Otherwise
-        the tab is sent to about:blank. A tab that cannot be left is closed,
-        so no later read can see the page.
+        Every main-frame address the page reached since the last check is
+        judged too, so a page that went private and came back during a read
+        still raises, and the caller discards what it read.
+
+        Back returns to the page that linked here when there is one. A page
+        refused only for the IP that served it is blanked instead, since back
+        can keep the same document. A tab that cannot be left is closed, so no
+        later read can see the page.
         """
         landed = self.page.url
-        if not is_private_landing(landed, self._requested_url, self._peer_address(response)):
-            return
+        peer = self._peer_address(response)
+        reached = self._landings.take_private()
+        if not is_private_landing(landed, self._requested_url, peer):
+            if reached is None:
+                return
+            # The page is public again. Only what was read in between is lost.
+            raise PrivateNetworkError(reached)
+        refused_for_peer = peer is not None and not is_private_landing(landed, self._requested_url)
+        if not refused_for_peer:
+            try:
+                self.page.go_back(wait_until="commit", timeout=3000)
+            except PlaywrightError:
+                logger.debug("Could not go back from the blocked page", exc_info=True)
         try:
-            self.page.go_back(wait_until="commit", timeout=3000)
-        except PlaywrightError:
-            logger.debug("Could not go back from the blocked page", exc_info=True)
-        try:
-            # A page refused for its peer passes the DNS check again, so
-            # staying on the same address also means it must be blanked.
             current = self.page.url
-            if current == landed or is_private_landing(current, self._requested_url):
+            if refused_for_peer or current == landed or is_private_landing(current, self._requested_url):
                 self.page.goto("about:blank", wait_until="commit", timeout=3000)
         except PlaywrightError:
             logger.debug("Could not leave the blocked page; closing it", exc_info=True)
@@ -755,15 +777,13 @@ class Hand:
         Behind a proxy it is the proxy's IP, and a borrowed browser over CDP
         can have a proxy this process does not know about.
         """
-        if response is None or self._current_proxy is not None or self.use_cdp:
+        if self._current_proxy is not None or self.use_cdp:
             return None
-        try:
-            address = response.server_addr()
-        except PlaywrightError:
-            # Not a valid IP, so the landing is refused.
-            return "unverifiable"
-        # None means no network peer, as for a page served from the cache.
-        return address.get("ipAddress") if isinstance(address, dict) else None
+        return response_peer(response)
+
+    def _watch_landings(self) -> None:
+        self._landings = LandingLog()
+        self._landings.watch(self._page, lambda: self._requested_url)
 
     def _quick_content_ready_check(self, min_links: int = MIN_LINKS_FOR_READY, min_text: int = MIN_TEXT_LENGTH_FOR_READY) -> bool:
         """

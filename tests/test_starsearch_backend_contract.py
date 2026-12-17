@@ -281,3 +281,59 @@ def test_popups_are_not_touched_on_a_page_that_moved_during_the_wait(tmp_path):
     with pytest.raises(PrivateNetworkError):
         hand.goto("https://8.8.8.8/start")
     hand._try_dismiss_popups.assert_not_called()
+
+
+def test_refusal_during_the_wait_does_not_wake_a_released_session(tmp_path):
+    from blackreach.exceptions import PrivateNetworkError
+
+    hand = Hand(download_dir=tmp_path)
+    session = _MovingSession("http://127.0.0.1:9000/", stuck=True)
+    hand._session = session
+    hand.wake = Mock(side_effect=AssertionError("a released session was woken"))
+
+    # The original refusal survives, naming the page that was refused.
+    with pytest.raises(PrivateNetworkError, match="127.0.0.1"):
+        hand.goto("https://8.8.8.8/start", handle_popups=False)
+    assert hand._session is None and session.closed
+    hand.wake.assert_not_called()
+
+
+def test_check_on_a_released_session_refuses_without_waking_it(tmp_path):
+    from blackreach.exceptions import PrivateNetworkError
+
+    hand = Hand(download_dir=tmp_path)
+    hand._requested_url = "https://8.8.8.8/start"
+    hand.wake = Mock(side_effect=AssertionError("a released session was woken"))
+
+    with pytest.raises(PrivateNetworkError):
+        hand.refuse_private_landing()
+    hand.wake.assert_not_called()
+
+
+def test_private_page_reached_from_a_public_request_is_not_reopened_on_restart(tmp_path, monkeypatch):
+    hand = Hand(download_dir=tmp_path)
+    hand._session = _RedirectSession("http://127.0.0.1:9000/admin")
+    hand._requested_url = "https://8.8.8.8/start"
+    monkeypatch.setattr(hand, "sleep", Mock())
+    monkeypatch.setattr(hand, "wake", Mock())
+    monkeypatch.setattr(hand, "goto", Mock())
+
+    assert hand.restart() is True
+    hand.goto.assert_not_called()
+    assert hand._requested_url == "https://8.8.8.8/start"
+
+
+def test_restart_keeps_the_callers_request_after_reopening_a_page(tmp_path, monkeypatch):
+    hand = Hand(download_dir=tmp_path)
+    hand._session = _RedirectSession("https://8.8.8.8/next")
+    hand._requested_url = "https://8.8.8.8/start"
+    monkeypatch.setattr(hand, "sleep", Mock())
+    monkeypatch.setattr(hand, "wake", Mock())
+
+    def reopen(url, **kwargs):
+        hand._requested_url = url
+
+    monkeypatch.setattr(hand, "goto", Mock(side_effect=reopen))
+    assert hand.restart() is True
+    hand.goto.assert_called_once_with("https://8.8.8.8/next", wait_for_content=False)
+    assert hand._requested_url == "https://8.8.8.8/start"

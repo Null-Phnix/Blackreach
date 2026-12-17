@@ -15,6 +15,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, Optional
 
+from blackreach.browser_landing import LandingLog, response_peer
 from blackreach.exceptions import PrivateNetworkError
 from blackreach.ssrf import is_private_landing
 
@@ -43,6 +44,8 @@ class TabInfo:
     created_at: datetime = field(default_factory=datetime.now)
     last_activity: datetime = field(default_factory=datetime.now)
     error: Optional[str] = None
+    # Main-frame addresses the tab reached since its last check.
+    landings: LandingLog = field(default_factory=LandingLog, repr=False, compare=False)
 
 
 @dataclass
@@ -188,9 +191,20 @@ class TabManager:
 class SyncTabManager:
     """Synchronous wrapper for TabManager for non-async code (thread-safe)."""
 
-    def __init__(self, browser_context, config: Optional[TabPoolConfig] = None):
+    def __init__(
+        self,
+        browser_context,
+        config: Optional[TabPoolConfig] = None,
+        direct_connection: bool = False,
+    ):
+        """``direct_connection`` says the context uses no proxy.
+
+        Only then is the IP that served a page the site's own, so only then
+        is it judged. A caller that does not say gets the DNS check alone.
+        """
         self.context = browser_context
         self.config = config or TabPoolConfig()
+        self.direct_connection = direct_connection
         self.tabs: Dict[str, TabInfo] = {}
         self._tab_counter = 0
         self._lock = threading.Lock()
@@ -229,6 +243,7 @@ class SyncTabManager:
             status=TabStatus.ACTIVE,
             task=task
         )
+        tab.landings.watch(page, lambda: tab.requested_url)
 
         self.tabs[tab_id] = tab
         return tab
@@ -306,11 +321,12 @@ class SyncTabManager:
             page = tab.page  # Capture stable reference under lock
 
         try:
+            response = None
             try:
-                page.goto(url)
+                response = page.goto(url)
             finally:
                 # A failed load can follow a committed navigation.
-                self._leave_if_private(tab_id, page, url)
+                self._leave_if_private(tab_id, page, url, response)
             with self._lock:
                 if tab_id in self.tabs:
                     tab.current_url = url
@@ -328,7 +344,9 @@ class SyncTabManager:
         """A tab's html, title and url, refused if the tab shows a private page.
 
         The page is checked before and after the read, since a script can move
-        it at any time.
+        it at any time. The check after the read also judges every address the
+        tab reached during it, so a page that went private and came back is
+        refused, and what was read is dropped.
         """
         with self._lock:
             tab = self.tabs[tab_id]
@@ -338,15 +356,22 @@ class SyncTabManager:
         self._leave_if_private(tab_id, page, requested)
         return result
 
-    def _leave_if_private(self, tab_id: str, page: Any, requested_url: str) -> None:
+    def _leave_if_private(self, tab_id: str, page: Any, requested_url: str, response: Any = None) -> None:
         """Blank a tab that shows a private page the caller did not ask for, then raise.
 
         Callers read tabs even after a failed navigation, so a tab that cannot
         be blanked is closed and removed from the pool.
         """
+        with self._lock:
+            tab = self.tabs.get(tab_id)
+        reached = tab.landings.take_private() if tab is not None else None
         landed = page.url
-        if not is_private_landing(landed, requested_url):
-            return
+        peer = response_peer(response) if self.direct_connection else None
+        if not is_private_landing(landed, requested_url, peer):
+            if reached is None:
+                return
+            # The tab is public again. Only what was read in between is lost.
+            raise PrivateNetworkError(reached)
         try:
             page.goto("about:blank", wait_until="commit")
         except Exception:

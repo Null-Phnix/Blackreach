@@ -541,3 +541,14 @@ class TestPrivateLandingFailsClosed:
     ])
     def test_ambiguous_or_malformed_location_is_refused(self, landed):
         assert is_private_landing(landed, "https://8.8.8.8/start") is True
+
+    @pytest.mark.parametrize("landed", [
+        "https:///missing-host",
+        "http://",
+        "http:///",
+        "https://:8080/",
+        "http://user@/",
+    ])
+    @pytest.mark.parametrize("requested", ["http://127.0.0.1/", "https://8.8.8.8/start"])
+    def test_location_with_no_host_is_refused_even_for_a_private_request(self, landed, requested):
+        assert is_private_landing(landed, requested) is True

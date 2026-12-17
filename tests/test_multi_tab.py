@@ -1217,3 +1217,71 @@ class TestSyncTabManagerPrivateLandingRaces:
         manager.release_tab(tab.tab_id)
         assert tab.tab_id not in manager.tabs
         assert manager.get_tab().tab_id != tab.tab_id
+
+
+class TestSyncTabManagerPeerAndReadRace:
+    """The IP that served a tab and the pages it passed through are judged too."""
+
+    @pytest.fixture(autouse=True)
+    def public_dns(self, monkeypatch):
+        import socket
+
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ])
+
+    def _manager(self, direct_connection=False):
+        page = Mock()
+        page.url = "https://rebind.example/"
+        response = Mock(from_service_worker=False)
+        response.server_addr.return_value = {"ipAddress": "127.0.0.1", "port": 80}
+        page.goto.return_value = response
+        context = Mock()
+        context.new_page.return_value = page
+        manager = SyncTabManager(context, direct_connection=direct_connection)
+        return manager, manager.create_tab(), page
+
+    def test_private_peer_is_refused_on_a_direct_connection(self):
+        manager, tab, page = self._manager(direct_connection=True)
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is False
+        page.goto.assert_called_with("about:blank", wait_until="commit")
+        assert "private network" in manager.tabs[tab.tab_id].error
+
+    def test_peer_is_not_judged_when_the_caller_does_not_say_there_is_no_proxy(self):
+        manager, tab, page = self._manager()
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://rebind.example/") is True
+
+    def test_parallel_manager_passes_the_connection_to_its_tab_pools(self):
+        from blackreach.parallel_ops import ParallelOperationManager
+
+        operations = ParallelOperationManager(Mock(), direct_connection=True)
+        for handler in (operations.fetcher, operations.downloader, operations.searcher):
+            assert handler.tab_manager.direct_connection is True
+        assert ParallelOperationManager(Mock()).fetcher.tab_manager.direct_connection is False
+
+    def test_read_that_spans_a_private_page_is_dropped(self):
+        manager, tab, page = self._manager()
+        tab.requested_url = "https://rebind.example/"
+
+        def content():
+            # A script moves the tab away and back while it is read.
+            tab.landings.add("http://127.0.0.1:8080/secret", tab.requested_url)
+            tab.landings.add("https://rebind.example/", tab.requested_url)
+            return "<p>LOOPBACK-SECRET</p>"
+
+        page.content.side_effect = content
+        page.title.return_value = "Public"
+        with pytest.raises(PrivateNetworkError, match="127.0.0.1"):
+            manager.read_tab(tab.tab_id)
+
+    def test_tab_registers_for_main_frame_navigations(self):
+        manager, tab, page = self._manager()
+
+        page.on.assert_called_once()
+        event, record = page.on.call_args.args
+        assert event == "framenavigated"
+        record(Mock(parent_frame=None, url="http://127.0.0.1:8080/"))
+        record(Mock(parent_frame=Mock(), url="http://10.0.0.1/"))
+        assert [url for url, _ in tab.landings._entries] == ["http://127.0.0.1:8080/"]
