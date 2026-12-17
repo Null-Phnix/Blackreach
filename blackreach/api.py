@@ -38,6 +38,38 @@ def safe_browse_error(exc: Exception) -> str:
     return f"Browse execution failed ({type(exc).__name__}); check configuration and the session log."
 
 
+def page_observation(dom: object) -> dict:
+    """Map a DOM walk onto the page API.
+
+    ``walk_dom`` returns ``text_summary`` and ``elements``. Reading
+    ``text_preview``, ``links``, or ``images`` from that object is always empty,
+    so ``/v1/page`` reported a successful fetch with no content.
+    """
+    if not isinstance(dom, dict):
+        return {"text": "", "links": [], "images": []}
+    text = dom.get("text_summary", "")
+    if not isinstance(text, str):
+        text = ""
+    links: list[dict] = []
+    images: list[dict] = []
+    elements = dom.get("elements")
+    if isinstance(elements, list):
+        for element in elements:
+            if not isinstance(element, dict):
+                continue
+            href = element.get("href")
+            if element.get("tag") == "a" and isinstance(href, str) and href:
+                label = element.get("text")
+                links.append({"text": label if isinstance(label, str) else "", "href": href})
+            src = element.get("src")
+            if element.get("tag") == "img" and isinstance(src, str) and src:
+                alt = element.get("alt")
+                if not isinstance(alt, str):
+                    alt = element.get("text") if isinstance(element.get("text"), str) else ""
+                images.append({"alt": alt, "src": src})
+    return {"text": text, "links": links, "images": images}
+
+
 def _huginn_api_key() -> str:
     direct = os.environ.get("HUGINN_API_KEY", "").strip()
     if direct:
@@ -595,19 +627,13 @@ class BlackreachAPI:
 
         agent.hand.get_html()
         from blackreach.dom_walker import walk_dom
-        dom = walk_dom(agent.hand.page)
-        parsed = {
-            "text_preview": dom.get("text_preview", ""),
-            "links": dom.get("links", []),
-            "images": dom.get("images", [])
-        }
+
+        observed = page_observation(walk_dom(agent.hand.page))
 
         return {
             "url": url,
             "title": agent.hand.get_title(),
-            "text": parsed.get("text_preview", ""),
-            "links": parsed.get("links", []),
-            "images": parsed.get("images", [])
+            **observed,
         }
 
     def close(self):
