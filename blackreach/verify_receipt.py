@@ -2,7 +2,6 @@
 
 import json
 import re
-import stat
 from pathlib import Path
 
 import click
@@ -67,11 +66,14 @@ def _report() -> dict:
 
 
 def _directory(path: Path) -> DownloadRoot:
+    """Open the chosen directory itself without following a link.
+
+    Links above it are part of the path the user chose, such as a home folder
+    on another disk, and are followed. The directory and each file in it are
+    still opened without following links, so a download cannot plant one.
+    """
     path = Path(path).absolute()
-    for parent in reversed(path.parents):
-        if not stat.S_ISDIR(parent.lstat().st_mode):
-            raise ValueError("Linked parent directory")
-    return DownloadRoot.capture(path)
+    return DownloadRoot.capture(path.parent.resolve(strict=True) / path.name)
 
 
 def _unique_keys(pairs):

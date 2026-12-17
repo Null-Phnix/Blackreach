@@ -200,15 +200,34 @@ def test_only_unlinked_regular_files_pass(files, tmp_path, kind):
     assert other.read_bytes() == PDF and path.exists()
 
 
-def test_linked_directory_and_ancestor_are_rejected(files, tmp_path):
+def test_linked_download_directory_is_rejected(files, tmp_path):
     alias = tmp_path / "alias"
     alias.symlink_to(files, target_is_directory=True)
+    report = verify_receipt(receipt(), alias)
+    assert report["issues"] == ["invalid_directory"]
+    assert (files / NAME).read_bytes() == PDF
+
+
+def test_linked_ancestor_of_the_chosen_directory_is_followed(files, tmp_path):
+    """A link in the path the user chose, such as /home on another disk, is theirs."""
     ancestor = tmp_path / "alternate"
     ancestor.symlink_to(tmp_path, target_is_directory=True)
-    for directory in (alias, ancestor / "files"):
-        report = verify_receipt(receipt(), directory)
-        assert report["issues"] == ["invalid_directory"]
-    assert (files / NAME).read_bytes() == PDF
+    report = verify_receipt(receipt(), ancestor / "files")
+    assert report["integrity"] == "verified" and report["issues"] == []
+
+
+def test_link_planted_inside_a_directory_under_a_linked_ancestor_is_rejected(files, tmp_path):
+    ancestor = tmp_path / "alternate"
+    ancestor.symlink_to(tmp_path, target_is_directory=True)
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(PDF)
+    (files / "planted.pdf").symlink_to(outside)
+    report = verify_receipt(
+        receipt(downloads=[NAME, "planted.pdf"], download_hashes={NAME: DIGEST, "planted.pdf": DIGEST}),
+        ancestor / "files",
+    )
+    assert [item["verdict"] for item in report["files"]] == ["verified", "unsafe_path"]
+    assert report["integrity"] == "failed"
 
 
 def test_replacement_during_validation_cannot_be_credited(files, monkeypatch):
