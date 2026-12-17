@@ -1,5 +1,7 @@
 """Planning and completion must interpret the same request the same way."""
 
+import time
+
 import pytest
 
 from blackreach.agent import download_quota, goal_needs_download
@@ -78,6 +80,10 @@ from blackreach.goal_engine import GoalEngine, GoalType
         ("Download two thousand and fifty files", 2050),
         ("Download one hundred thousand files", 100000),
         ("Download one thousand-two thousand files", None),
+        ("Download three to half a dozen files", None),
+        ("Download 3 to half a dozen files", None),
+        ("Download three - half a dozen files", None),
+        ("Get the twenty-five files", 25),
     ],
 )
 def test_shared_file_requirement(goal, quota):
@@ -100,3 +106,11 @@ def test_large_request_uses_one_counted_download_task():
     files = [t for t in plan.subtasks if t.task_type == GoalType.DOWNLOAD]
     assert len(files) == 1
     assert files[0].expected_count == 1_000_000 and not files[0].optional
+
+
+def test_long_number_run_in_a_get_request_is_read_in_linear_time():
+    # Each extra word once multiplied the ways a failed match could be split.
+    goal = "Get " + "one " * 200 + "results"
+    started = time.monotonic()
+    assert download_quota(goal) == 0
+    assert time.monotonic() - started < 2

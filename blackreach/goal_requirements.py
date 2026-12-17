@@ -41,9 +41,13 @@ _WORD_RUN = (
     r"(?:" + _NUMBER_WORD + r")(?:(?:\s+and\s+|\s+|-)(?:" + _NUMBER_WORD + r")\b)*"
 )
 # "Get the PDF" asks for a file. "Get the author of the PDF" asks about one.
+# Each modifier is captured in a lookahead and then consumed whole, so a
+# failed match cannot split a long number run into new groups of four.
+# Python 3.10 has no atomic groups, so this is the portable form.
 _OBTAIN = re.compile(
     r"\b(?:download|fetch|save|grab)\b"
-    r"|\bget\s+(?:me\s+)?(?:(?!of\b|about\b|for\b|from\b|in\b)(?:\d{1,3}(?:,\d{3})+|" + _WORD_RUN + r"|\w+)\s+){0,4}"
+    r"|\bget\s+(?:me\s+)?(?:(?!of\b|about\b|for\b|from\b|in\b)"
+    r"(?=(?P<modifier>\d{1,3}(?:,\d{3})+|" + _WORD_RUN + r"|\w+))(?P=modifier)\s+){0,4}"
     + _FILE_NOUN
     + r"\b"
 )
@@ -69,7 +73,7 @@ _CITATION_REQUEST = re.compile(
 _NUMBER = re.compile(r"\b(?:\d{1,3}(?:,\d{3})+|\d+|" + _WORD_RUN + r")\b")
 _AFTER_VERB = re.compile(r"\b(?:download|fetch|save|get|grab|need|want)\s+$")
 _BEFORE_NOUN = re.compile(r"\s+(" + _FILE_NOUN + r")\b")
-_RANGE = re.compile(r"\s*(?:[-–—]|to\b)\s*(?:\d|" + _SCALE + r"|(?:" + _NUMBER_WORD + r")\b)")
+_RANGE = re.compile(r"\s*(?:[-–—]|to\b)\s*(?:\d|(?:half\s+)?" + _SCALE + r"|(?:" + _NUMBER_WORD + r")\b)")
 # "a dozen and a half" is not a dozen.
 _FRACTION = re.compile(r"\s+and\s+an?\s+half\b")
 _RANGE_END = re.compile(r"(?:\d|\b(?:" + _NUMBER_WORD + r"))\s*(?:[-–—]|to)\s*$")
