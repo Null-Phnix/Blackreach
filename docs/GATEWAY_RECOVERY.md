@@ -6,7 +6,8 @@ It does not restore cookies, a logged-in tab or an in-flight operation.
 
 These routes use the same access rules as `GET /jobs`. With a configured API
 key, send `Authorization: Bearer <key>` even on loopback. Keyless operation
-requires a loopback listener and a loopback Host header. Use
+requires a loopback listener and a loopback Host header, and refuses requests
+that a browser sends from a page on another site. Use
 `Content-Type: application/json` for both control requests.
 
 ## Submit and inspect a run
@@ -82,6 +83,7 @@ remove either job, so follow the latest ID while it remains available.
 | --- | --- |
 | 400 | Correct the JSON or increase the total above the decisions already used. |
 | 401 or 421 | Check the bearer key or the loopback Host header. |
+| 403 | A web page on another site sent the request. Configure an API key and send it. |
 | 404 | The job ID is unknown or has expired. |
 | 409 | Follow the existing child, or inspect why the job cannot pause or resume. |
 | 503 | Check the job store and `GET /health`. A degraded store refuses new controls. |
