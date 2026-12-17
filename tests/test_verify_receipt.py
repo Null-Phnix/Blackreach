@@ -269,16 +269,16 @@ def test_result_file_under_a_linked_ancestor_is_read(tmp_path, files):
     assert json.loads(result.output)["integrity"] == "verified"
 
 
-@pytest.mark.parametrize("kind", ["linked directory", "link loop"])
+@pytest.mark.parametrize("kind", ["linked directory", "link loop", "ancestor loop"])
 def test_result_file_in_a_linked_or_looping_directory_is_unreadable(tmp_path, files, kind):
     saved = tmp_path / "saved"
     saved.mkdir()
     (saved / "result.json").write_text(json.dumps(receipt()))
     alias = tmp_path / "alias"
     alias.symlink_to(saved if kind == "linked directory" else alias, target_is_directory=True)
-    result = CliRunner().invoke(
-        verify_command, [str(alias / "result.json"), "--download-dir", str(files), "--json"]
-    )
+    # The ancestor loop sits above the receipt's folder, so it is resolved.
+    path = alias / "saved" / "result.json" if kind == "ancestor loop" else alias / "result.json"
+    result = CliRunner().invoke(verify_command, [str(path), "--download-dir", str(files), "--json"])
     assert result.exit_code == 1
     assert json.loads(result.output)["issues"] == ["unreadable_result"]
 
