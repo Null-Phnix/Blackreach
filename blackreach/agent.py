@@ -43,6 +43,7 @@ from blackreach.exceptions import (
     LLMError,
     NavigationError,
     NetworkError,
+    PrivateNetworkError,
     SessionNotFoundError,
 )
 from blackreach.goal_engine import GoalDecomposition, get_goal_engine
@@ -1245,6 +1246,14 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                     self.hand.goto(last_url, wait_for_content=False)
                 except (NavigationError, BrowserError, OSError) as e:
                     logger.debug("Best-effort navigation after restart failed: %s", redact_log_text(str(e)))
+
+        # A click, a script or back can land on a private network without
+        # goto. Leave that page before anything on it is read.
+        try:
+            self.hand.refuse_private_landing()
+        except PrivateNetworkError as exc:
+            log(f"  [{exc}]")
+            return {"done": False, "error": str(exc), "recoverable": True}
 
         # Track current URL for stuck detection
         current_url = self.hand.get_url()

@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 import pytest
 
 from blackreach.agent import Agent, AgentCallbacks, AgentConfig, download_quota
-from blackreach.exceptions import BrowserError, LLMError, SessionNotFoundError
+from blackreach.exceptions import BrowserError, LLMError, PrivateNetworkError, SessionNotFoundError
 
 
 @pytest.mark.parametrize(
@@ -1408,6 +1408,24 @@ class TestStepMethod:
 
         # URL should be tracked
         assert "https://example.com/test" in agent._recent_urls
+
+    def test_step_leaves_a_private_page_before_reading_it(self, tmp_path):
+        """A click that landed on a private network ends the step unread."""
+        agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "test.db"))
+        agent._current_goal = "test"
+        mock_hand = MagicMock()
+        mock_hand.refuse_private_landing.side_effect = PrivateNetworkError("http://127.0.0.1:8080/")
+        agent.hand = mock_hand
+
+        with patch.object(agent, "check_browser_health", return_value=True):
+            result = agent._step("test goal", 1, quiet=True)
+
+        assert result["done"] is False
+        assert result["recoverable"] is True
+        assert "private network" in result["error"]
+        mock_hand.get_html.assert_not_called()
+        mock_hand.get_title.assert_not_called()
+        assert agent._recent_urls == []
 
     def test_step_restarts_browser_on_health_check_failure(self, tmp_path):
         """_step attempts to restart browser when health check fails."""

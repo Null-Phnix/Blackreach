@@ -11,6 +11,7 @@ from blackreach.ssrf import (
     _GuardedRedirectHandler,
     _is_ssrf_safe,
     assert_download_url_safe,
+    is_private_landing,
     urlopen_guarded,
 )
 
@@ -460,3 +461,40 @@ class TestRedirects:
             request, None, 302, "Found", {}, "https://example.com/file.png"
         )
         assert redirected.full_url == "https://example.com/file.png"
+
+
+class TestPrivateLanding:
+    """The browser has already loaded the page. Only its address is judged."""
+
+    @pytest.mark.parametrize("landed", [
+        "http://127.0.0.1:8080/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost/",
+        "http://2130706433/",
+    ])
+    def test_private_page_reached_from_a_public_address_is_refused(self, landed):
+        assert is_private_landing(landed, "https://8.8.8.8/start") is True
+
+    def test_public_page_is_not_refused(self):
+        assert is_private_landing("https://8.8.8.8/next", "https://1.1.1.1/start") is False
+
+    @pytest.mark.parametrize("landed", ["about:blank", "chrome-error://chromewebdata/", "data:text/html,x"])
+    def test_page_without_a_network_host_is_not_refused(self, landed):
+        assert is_private_landing(landed, "https://8.8.8.8/start") is False
+
+    @pytest.mark.parametrize("requested", ["http://127.0.0.1:9000/", "http://localhost:3000/", "http://0x7f.1/"])
+    def test_caller_that_chose_a_private_address_may_stay_on_private_pages(self, requested):
+        assert is_private_landing("http://127.0.0.1:9001/next", requested) is False
+
+    def test_unresolvable_requested_name_does_not_count_as_private(self, monkeypatch):
+        def no_record(*args, **kwargs):
+            raise socket.gaierror("no record")
+
+        monkeypatch.setattr(socket, "getaddrinfo", no_record)
+        assert is_private_landing("http://169.254.169.254/", "https://rebind.example/") is True
+
+    def test_landing_name_that_resolves_private_is_refused(self, monkeypatch):
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0)),
+        ])
+        assert is_private_landing("https://intranet.example/", "https://8.8.8.8/") is True

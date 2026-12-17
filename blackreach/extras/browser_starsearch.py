@@ -23,9 +23,10 @@ from blackreach.exceptions import (
     DownloadError,
     ElementNotFoundError,
     InvalidActionArgsError,
+    PrivateNetworkError,
     UnknownActionError,
 )
-from blackreach.ssrf import _is_ssrf_safe, urlopen_guarded
+from blackreach.ssrf import _is_ssrf_safe, is_private_landing, urlopen_guarded
 
 try:
     from starsearch import StarSearch
@@ -114,6 +115,9 @@ class Hand:
         self._wake_count = 0
         self._consecutive_errors = 0
         self._download_callback: Optional[Callable] = None
+        # The last address goto() was asked for. A private one is the caller's
+        # choice; any other private page reached from it is refused.
+        self._requested_url = ""
 
     # ── lifecycle ──
 
@@ -260,12 +264,27 @@ class Hand:
         from blackreach.adaptive_browser import _require_web_url
         _require_web_url(url)
         self._ensure_session()
+        self._requested_url = url
         self._session.navigate(url, timeout=GOTO_TIMEOUT_MS // 1000)
+        self.refuse_private_landing()
         if wait_for_content:
             self._wait_for_dynamic_content()
         if handle_popups:
             self._try_dismiss_popups()
         return {"action": "goto", "url": self.get_url(), "requested_url": url}
+
+    def refuse_private_landing(self) -> None:
+        """Leave a private-network page the caller did not ask for, then raise."""
+        landed = self.get_url()
+        if not is_private_landing(landed, self._requested_url):
+            return
+        try:
+            self._session.go_back()
+        except StarSearchError:
+            logger.debug("Could not go back from the blocked page", exc_info=True)
+        if is_private_landing(self.get_url(), self._requested_url):
+            self._session.navigate("about:blank", timeout=5)
+        raise PrivateNetworkError(landed)
 
     def get_title(self, retries: int = 3) -> str:
         self._ensure_session()

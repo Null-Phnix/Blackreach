@@ -40,6 +40,7 @@ from blackreach.exceptions import (
     DownloadError,
     ElementNotFoundError,
     InvalidActionArgsError,
+    PrivateNetworkError,
     UnknownActionError,
 )
 from blackreach.resilience import (
@@ -49,7 +50,12 @@ from blackreach.resilience import (
     WaitConditions,
     retry_with_backoff,
 )
-from blackreach.ssrf import _is_ssrf_safe, assert_download_url_safe, urlopen_guarded
+from blackreach.ssrf import (
+    _is_ssrf_safe,
+    assert_download_url_safe,
+    is_private_landing,
+    urlopen_guarded,
+)
 from blackreach.stealth import Stealth, StealthConfig
 
 logger = logging.getLogger(__name__)
@@ -160,6 +166,9 @@ class Hand:
 
         # State tracking
         self._mouse_pos = (0, 0)
+        # The last address goto() was asked for. A private one is the caller's
+        # choice; any other private page reached from it is refused.
+        self._requested_url = ""
         self._current_proxy: Optional[ProxyConfig] = None  # Currently active proxy
 
         # Download tracking
@@ -596,6 +605,7 @@ class Hand:
         """
         from blackreach.adaptive_browser import _require_web_url
         _require_web_url(url)
+        self._requested_url = url
         return self._goto_with_retry(
             url, handle_popups=handle_popups, wait_for_content=wait_for_content
         )
@@ -620,6 +630,8 @@ class Hand:
 
         # Navigate and wait for initial DOM
         response = self.page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
+        # Chromium has followed any redirect. Check before the page is read.
+        self.refuse_private_landing()
 
         # Track HTTP status for error detection
         http_status = response.status if response else None
@@ -650,6 +662,7 @@ class Hand:
                 self._human_delay(0.3, 0.6)
                 if handle_popups:
                     self._popups.handle_all()
+                self.refuse_private_landing()
                 return {
                     "action": "goto",
                     "url": url,
@@ -687,6 +700,8 @@ class Hand:
             self._popups.handle_all()
             self._human_delay(0.1, 0.2)
 
+        # A script can move the page after the first load.
+        self.refuse_private_landing()
         return {
             "action": "goto",
             "url": url,
@@ -695,6 +710,23 @@ class Hand:
             "http_status": http_status,
             "site_type": site_chars.site_type.value
         }
+
+    def refuse_private_landing(self) -> None:
+        """Leave a private-network page the caller did not ask for, then raise.
+
+        Back returns to the page that linked here when there is one. Otherwise
+        the tab is sent to about:blank, so no later read can see the page.
+        """
+        landed = self.page.url
+        if not is_private_landing(landed, self._requested_url):
+            return
+        try:
+            self.page.go_back(wait_until="commit", timeout=3000)
+        except PlaywrightError:
+            logger.debug("Could not go back from the blocked page", exc_info=True)
+        if is_private_landing(self.page.url, self._requested_url):
+            self.page.goto("about:blank", wait_until="commit", timeout=3000)
+        raise PrivateNetworkError(landed)
 
     def _quick_content_ready_check(self, min_links: int = MIN_LINKS_FOR_READY, min_text: int = MIN_TEXT_LENGTH_FOR_READY) -> bool:
         """

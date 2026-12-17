@@ -105,6 +105,17 @@ class NavigationError(BrowserError):
         super().__init__(message, details={"url": url}, recoverable=True)
 
 
+class PrivateNetworkError(NavigationError):
+    """The browser landed on a private-network page the caller did not ask for.
+
+    The run can try another page, but this navigation must not be retried:
+    a retry sends the same request to the private address again.
+    """
+
+    def __init__(self, url: str):
+        super().__init__(url, reason="SSRF blocked: page is on a private network")
+
+
 class DownloadError(BrowserError):
     """Failed to download a file."""
 

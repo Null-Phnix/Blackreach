@@ -22,6 +22,8 @@ from typing import Any, Callable, List, Optional, Union
 from playwright.sync_api import Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
+from blackreach.exceptions import PrivateNetworkError
+
 # P0-PERF: Pre-compiled regex patterns
 _RE_QUOTED_TEXT = re.compile(r'"([^"]+)"')
 
@@ -55,6 +57,8 @@ def retry_with_backoff(config: RetryConfig = None):
             for attempt in range(config.max_attempts):
                 try:
                     return func(*args, **kwargs)
+                except PrivateNetworkError:
+                    raise
                 except Exception as e:
                     last_exception = e
 

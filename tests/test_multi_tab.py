@@ -1112,3 +1112,29 @@ class TestSyncTabManagerThreadSafety:
 
         # Tab counter should match number of tabs created
         assert manager._tab_counter == num_threads
+
+
+class TestSyncTabManagerPrivateLanding:
+    """A tab that a redirect took onto a private network is emptied."""
+
+    def test_redirect_to_metadata_address_fails_and_blanks_the_tab(self):
+        mock_context = Mock()
+        mock_page = Mock()
+        mock_page.url = "http://169.254.169.254/latest/meta-data/"
+        mock_context.new_page.return_value = mock_page
+        manager = SyncTabManager(mock_context)
+        tab = manager.create_tab()
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://8.8.8.8/start") is False
+        mock_page.goto.assert_called_with("about:blank", wait_until="commit")
+        assert "private network" in manager.tabs[tab.tab_id].error
+
+    def test_private_address_the_caller_chose_still_loads(self):
+        mock_context = Mock()
+        mock_page = Mock()
+        mock_page.url = "http://127.0.0.1:9000/"
+        mock_context.new_page.return_value = mock_page
+        manager = SyncTabManager(mock_context)
+        tab = manager.create_tab()
+
+        assert manager.navigate_in_tab(tab.tab_id, "http://127.0.0.1:9000/") is True

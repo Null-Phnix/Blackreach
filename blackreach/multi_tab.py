@@ -15,6 +15,9 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, Optional
 
+from blackreach.exceptions import PrivateNetworkError
+from blackreach.ssrf import is_private_landing
+
 
 class TabStatus(Enum):
     """Status of a browser tab."""
@@ -300,6 +303,11 @@ class SyncTabManager:
 
         try:
             page.goto(url)
+            landed = page.url
+            if is_private_landing(landed, url):
+                # Callers read the tab even after a failed navigation.
+                page.goto("about:blank", wait_until="commit")
+                raise PrivateNetworkError(landed)
             with self._lock:
                 if tab_id in self.tabs:
                     tab.current_url = url

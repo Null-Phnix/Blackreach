@@ -24,6 +24,7 @@ from blackreach.exceptions import (
     ElementNotFoundError,
     InvalidActionArgsError,
     NavigationError,
+    PrivateNetworkError,
     UnknownActionError,
 )
 from blackreach.resilience import RetryConfig
@@ -3092,3 +3093,39 @@ class TestGotoAdaptiveTimeouts:
             result = hand.goto("https://random-unknown-site.xyz/page")
 
         assert result['site_type'] == 'unknown'
+
+
+class TestGotoPrivateLanding:
+    """goto() must not read or retry a page a redirect put on a private network."""
+
+    def _hand(self, landed):
+        hand = Hand(retry_config=RetryConfig(max_attempts=3, base_delay=0))
+        hand._page = MagicMock()
+        hand._popups = MagicMock()
+        hand._page.url = landed
+        return hand
+
+    def test_redirect_to_loopback_is_refused_once_and_never_read(self):
+        hand = self._hand("http://127.0.0.1:8080/admin")
+        hand._page.go_back.side_effect = lambda **kwargs: None
+
+        with pytest.raises(PrivateNetworkError):
+            hand.goto("https://8.8.8.8/start")
+
+        requested = [call.args[0] for call in hand._page.goto.call_args_list]
+        assert requested == ["https://8.8.8.8/start", "about:blank"]
+        hand._page.title.assert_not_called()
+        hand._page.evaluate.assert_not_called()
+
+    def test_refused_page_goes_back_to_the_public_page_when_it_can(self):
+        hand = self._hand("http://169.254.169.254/latest/")
+
+        def back(**kwargs):
+            hand._page.url = "https://8.8.8.8/start"
+
+        hand._page.go_back.side_effect = back
+        with pytest.raises(PrivateNetworkError):
+            hand.refuse_private_landing()
+
+        assert hand._page.url == "https://8.8.8.8/start"
+        hand._page.goto.assert_not_called()

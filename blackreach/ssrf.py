@@ -125,6 +125,52 @@ def _decoded_connect_host(hostname: str) -> str:
     return decoded
 
 
+def _is_local_name(normalized: str) -> bool:
+    """True for names that open this machine without a DNS record."""
+    return normalized in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or normalized.endswith(".localhost")
+
+
+def _names_private_host(url: str) -> bool:
+    """True when the URL itself spells a private host. No DNS lookup is made.
+
+    A failed or rebound lookup must not make a public name count as private,
+    so only the spelling is judged.
+    """
+    try:
+        hostname = _decoded_connect_host(urllib.parse.urlparse(url).hostname or "")
+    except ValueError:
+        return False
+    normalized = hostname.lower().rstrip(".")
+    if not normalized:
+        return False
+    if _is_local_name(normalized):
+        return True
+    literal = _literal_address(normalized)
+    return literal is not None and _ip_is_blocked(literal)
+
+
+def is_private_landing(landed_url: str, requested_url: str) -> bool:
+    """True when the browser shows a private-network page the caller did not ask for.
+
+    Chromium follows redirects and clicks before Python sees the address, so
+    each browser path asks this before it reads the page. A caller that
+    navigated to a private address itself, such as a loopback test page, may
+    stay on private pages from there. Pages that are not http(s), such as
+    ``about:blank``, name no network host.
+    """
+    if not isinstance(landed_url, str) or not isinstance(requested_url, str):
+        return False
+    if (urllib.parse.urlparse(landed_url).scheme or "").lower() not in ("http", "https"):
+        return False
+    if _names_private_host(requested_url):
+        return False
+    try:
+        _is_ssrf_safe(landed_url)
+    except ValueError:
+        return True
+    return False
+
+
 def _is_ssrf_safe(url: str) -> bool:
     """
     Validate URL is safe from SSRF attacks by checking against private IP ranges.
@@ -166,7 +212,7 @@ def _is_ssrf_safe(url: str) -> bool:
         # it (RFC 6761). Chromium still connects, and a DNS miss used to be
         # treated as safe, so ``http://foo.localhost:9222/`` read this machine.
         normalized = hostname.lower().rstrip(".")
-        if normalized in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or normalized.endswith(".localhost"):
+        if _is_local_name(normalized):
             raise ValueError("SSRF blocked: localhost access not allowed")
 
         literal = _literal_address(hostname)

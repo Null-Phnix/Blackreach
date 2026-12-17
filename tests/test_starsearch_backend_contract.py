@@ -131,3 +131,44 @@ def test_selector_download_without_a_file_url_does_not_pretend_success(tmp_path)
     with pytest.raises(DownloadError, match="no direct file URL"):
         hand.download_file(selector="button.download")
     assert list(tmp_path.iterdir()) == []
+
+
+class _RedirectSession:
+    """Lands on ``landed`` whatever was asked for, like a followed redirect."""
+
+    def __init__(self, landed):
+        self.location = landed
+        self.navigated = []
+
+    def navigate(self, url, timeout=None):
+        self.navigated.append(url)
+        if url == "about:blank":
+            self.location = url
+
+    def go_back(self):
+        pass
+
+    def evaluate(self, script):
+        assert script == "window.location.href", "the private page must not be read"
+        return self.location
+
+
+def test_goto_refuses_a_redirect_onto_a_private_network(tmp_path):
+    from blackreach.exceptions import PrivateNetworkError
+
+    hand = Hand(download_dir=tmp_path)
+    hand._session = _RedirectSession("http://169.254.169.254/latest/meta-data/")
+
+    with pytest.raises(PrivateNetworkError):
+        hand.goto("https://8.8.8.8/start")
+
+    assert hand._session.navigated == ["https://8.8.8.8/start", "about:blank"]
+
+
+def test_goto_keeps_a_private_address_the_caller_chose(tmp_path):
+    hand = Hand(download_dir=tmp_path)
+    hand._session = _RedirectSession("http://127.0.0.1:9000/")
+
+    result = hand.goto("http://127.0.0.1:9000/", wait_for_content=False, handle_popups=False)
+
+    assert result["url"] == "http://127.0.0.1:9000/"
