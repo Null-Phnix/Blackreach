@@ -495,41 +495,68 @@ def squash(text: str) -> str:
 # ---------------------------------------------------------------- checking
 
 # A number with optional thousands commas and decimals: 1,000 and 1000 are the same number.
-_NUMBER = re.compile(r"(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d)")
+# A minus sign counts only where it cannot join two words or numbers: -5 is not 5, but
+# carbon-14 holds 14 and 1989-11-09 holds 1989, 11 and 9.
+_NUMBER = re.compile(
+    r"(?P<sign>(?<![\w.,])[-\u2212](?=\.?\d))?"
+    r"(?P<digits>(?<![\d.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|(?<![\d.])\.\d+)(?!\d)"
+)
 _MONTH_NAMES = (
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
 )
-# A month by its full English name or its usual short form, capitalised as in a date.
-_MONTH = re.compile(
-    r"\b(" + "|".join(_MONTH_NAMES) + r"|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\b\.?"
-)
+_SHORT_MONTHS = ("jan", "feb", "mar", "apr", "jun", "jul", "aug", "sept", "sep", "oct", "nov", "dec")
+# Month words that are also ordinary words, and short forms, count only beside a number.
+_ONLY_IN_DATES = {"may", "march", *_SHORT_MONTHS}
+_MONTH = re.compile(r"\b(" + "|".join(_MONTH_NAMES + _SHORT_MONTHS) + r")\b\.?", re.IGNORECASE)
+_NUMBER_AFTER = re.compile(r"\.?,?\s+\d")
+_NUMBER_BEFORE = re.compile(r"\d(?:st|nd|rd|th)?\s+$", re.IGNORECASE)
 # 1989-11-09 names November as surely as "9 November 1989" does.
 _ISO_DATE = re.compile(r"(?<!\d)\d{4}-(\d{2})-\d{2}(?!\d)")
 
 
-def _month(name: str) -> int:
-    return next(i for i, full in enumerate(_MONTH_NAMES, 1) if full.startswith(name.rstrip(".")))
+def _month(match: re.Match[str]) -> int | None:
+    """The month a month word names, or None when it is not in a date.
+
+    Full names are months in any case: "JUNE 1931" names June. "may", "march"
+    and short forms are months only beside a number, so "it may open" names none.
+    """
+    word = match.group(1).lower()
+    if word in _ONLY_IN_DATES and not (
+        _NUMBER_AFTER.match(match.string, match.end(1)) or _NUMBER_BEFORE.search(match.string[: match.start()])
+    ):
+        return None
+    return next(i for i, full in enumerate(_MONTH_NAMES, 1) if full.startswith(word))
 
 
 def _facts(text: str) -> dict[tuple[str, Any], str]:
     """Each number and month named in the text, keyed by its value, with the text that named it."""
     found: dict[tuple[str, Any], str] = {}
+    # The month digits of an ISO date are checked as a month, not as a number.
+    iso_months = {m.span(1) for m in _ISO_DATE.finditer(text) if 1 <= int(m.group(1)) <= 12}
     for match in _NUMBER.finditer(text):
-        found.setdefault(("number", Decimal(match.group().replace(",", ""))), match.group())
+        if match.span("digits") in iso_months:
+            continue
+        value = (match.group("sign") and "-" or "") + match.group("digits").replace(",", "")
+        found.setdefault(("number", Decimal(value)), match.group())
     for match in _MONTH.finditer(text):
-        found.setdefault(("month", _month(match.group(1))), match.group(1))
+        month = _month(match)
+        if month:
+            found.setdefault(("month", month), match.group(1))
+    for match in _ISO_DATE.finditer(text):
+        if match.span(1) in iso_months:
+            found.setdefault(("month", int(match.group(1))), match.group())
     return found
 
 
-def _missing(text: str, support: str, question: str) -> list[str]:
+def _missing(text: str, support: str, question: str = "") -> list[str]:
     """The numbers and dates in text that support does not hold.
 
-    A number or month the question names is the subject, not a new fact, so it
-    is never missing: "carbon-14" in a claim needs no 14 in the quote.
+    When a claim is checked against its quote, a number or month the question
+    names is the subject, not a new fact, so it is never missing: "carbon-14" in
+    a claim needs no 14 in the quote. The short answer gets no such allowance.
     """
     held = set(_facts(support)) | set(_facts(question))
-    held |= {("month", int(m)) for m in _ISO_DATE.findall(support) if 1 <= int(m) <= 12}
     return [shown for key, shown in _facts(text).items() if key not in held]
 
 
@@ -575,6 +602,7 @@ _SUPPORT_SCHEMA = {
     "required": ["supports", "reason"],
 }
 _REASON_CHARS = 200
+_LOGGED_CHARS = 600
 _NO_SUPPORT = "the quote does not support the claim"
 _NO_NUMBER = "a number or date in the claim is not in its quote or heading"
 
@@ -596,17 +624,22 @@ def _supports(question: str, claim: str, quote: str, heading: str, ask: Callable
         return False, "the support check gave no usable answer"
     supports = reply.get("supports") if isinstance(reply, dict) else None
     reason = reply.get("reason") if isinstance(reply, dict) else None
-    if not isinstance(supports, bool):
+    if not isinstance(supports, bool) or not isinstance(reason, str):
         return False, "the support check gave no usable answer"
-    return supports, squash(reason)[:_REASON_CHARS] if isinstance(reason, str) else ""
+    return supports, squash(reason)[:_REASON_CHARS]
+
+
+def _quoted(value: Any) -> str:
+    """Model or page text for the log: JSON quoting keeps it on one line and escapes control characters."""
+    return json.dumps(value, ensure_ascii=False)[:_LOGGED_CHARS]
 
 
 def _log_drop(log: Callable[[str], None] | None, item: Rejected) -> None:
-    """One line per dropped claim for the run's log. JSON quoting keeps page text on one line."""
+    """One line per dropped claim for the run's log."""
     if log:
         log(
-            f"Dropped claim [source {item.source}] ({item.reason}): claim "
-            f"{json.dumps(item.claim, ensure_ascii=False)} quote {json.dumps(item.quote, ensure_ascii=False)}"
+            f"Dropped claim [source {item.source}] reason {_quoted(item.reason)} "
+            f"claim {_quoted(item.claim)} quote {_quoted(item.quote)}"
         )
 
 
@@ -674,6 +707,8 @@ def check_draft(
             # A claim whose quote is not in its source never reaches the file, not even as dropped.
             if kind in (_NO_NUMBER, _NO_SUPPORT):
                 rejected.append(gone)
+        elif log:
+            log(f"Dropped item reason {_quoted(detail)} item {_quoted(item)}")
 
     for item in reply["claims"]:
         reason = _drop_reason(item, passages, repeated)
@@ -698,7 +733,7 @@ def check_draft(
     if not kept:
         raise _nothing_survived(len(reply["claims"]), dropped, missed)
 
-    answer, answer_claims = _checked_answer(reply, renumber, kept, question, log)
+    answer, answer_claims = _checked_answer(reply, renumber, kept, log)
     disagreements, lost = _checked_disagreements(reply.get("disagreements"), renumber, kept)
     return Brief(
         question=question,
@@ -763,7 +798,6 @@ def _checked_answer(
     reply: dict[str, Any],
     renumber: dict[int, int],
     kept: list[Claim],
-    question: str,
     log: Callable[[str], None] | None = None,
 ) -> tuple[str | None, list[int]]:
     """The short answer stands only when every claim it rests on survived and holds its every number and date."""
@@ -771,14 +805,16 @@ def _checked_answer(
     rests_on = _references(reply.get("answer_claims"))
     if not isinstance(text, str) or not text.strip() or not rests_on:
         return None, []
-    if any(n not in renumber for n in rests_on):
+    lost = [n for n in rests_on if n not in renumber]
+    if lost:
+        if log:
+            log(f"Dropped the short answer: it rests on dropped or unknown claims {lost}: {_quoted(squash(text))}")
         return None, []
     claims = sorted({renumber[n] for n in rests_on})
-    missing = _missing(squash(text), " ".join(kept[n - 1].text for n in claims), question)
+    missing = _missing(squash(text), " ".join(kept[n - 1].text for n in claims))
     if missing:
         if log:
-            log(f"Dropped the short answer: {', '.join(missing)} not in the claims it rests on: "
-                f"{json.dumps(squash(text), ensure_ascii=False)}")
+            log(f"Dropped the short answer: {_quoted(missing)} not in the claims it rests on: {_quoted(squash(text))}")
         return None, []
     return squash(text), claims
 

@@ -787,6 +787,17 @@ def test_a_sentence_under_two_headings_names_neither(huginn):
     ("It opened in 1931 and 1932.", "1931", ["1932"]),
     # A number the question names is its subject, not a new fact.
     ("The half-life of carbon-14 is 5700±30 years.", "5700±30 years", []),
+    ("It was -5°C.", "It was 5°C.", ["-5"]),
+    ("It was \u22125°C.", "It was -5°C.", []),
+    ("It is .5 m deep.", "It is 5 m deep.", [".5"]),
+    ("It is 0.5 m deep.", "It is .5 m deep.", []),
+    ("It lasted 5-10 years.", "It lasted 5 to 10 years.", []),
+    ("It opened in JUNE 1931.", "It opened in May 1931.", ["JUNE"]),
+    ("It opened in june 1931.", "It opened in May 1931.", ["june"]),
+    ("It opened on 1 may 1931.", "It opened on 1 May 1931.", []),
+    ("It may open in 1931.", "It opens in 1931.", []),
+    ("It opened on 1989-11-09.", "11 people arrived on 9 December 1989.", ["1989-11-09"]),
+    ("It opened on 1989-11-09.", "It opened on 9 November 1989.", []),
 ])
 def test_every_number_and_month_in_a_claim_must_be_in_its_quote(text, support, missing):
     assert brief._missing(text, support, "What is the half-life of carbon-14?") == missing
@@ -800,7 +811,8 @@ def test_a_number_the_quote_lacks_drops_the_claim_without_a_model_call(huginn):
     assert "## Claims\n\n1. `The bridge opened in May 1931.` [1]" in text and "2. `The bridge opened on 3" not in text
     assert "- `The bridge opened on 3 May 1931.` [1]: `a number or date in the claim is not in its quote or heading: 3`" in text
     assert len(FakeModel.checked) == 1 and "3 May" not in FakeModel.checked[0][1]
-    assert 'Dropped claim [source 1] (a number or date in the claim is not in its quote or heading: 3): claim "The bridge opened on 3 May 1931."' in output
+    assert ('Dropped claim [source 1] reason "a number or date in the claim is not in its quote or heading: 3" '
+            'claim "The bridge opened on 3 May 1931."') in output
 
 
 def test_a_number_in_the_heading_counts(huginn):
@@ -823,7 +835,7 @@ def test_a_no_from_the_support_check_drops_the_claim_and_says_why(huginn):
     assert "2. `The bridge was widened.`" not in text
     assert "1 kept, 1 dropped: 1 the quote does not support the claim." in text
     assert "- `The bridge was widened.` [1]: `the quote does not support the claim: Two lanes is not a widening.`" in text
-    assert 'Dropped claim [source 1] (the quote does not support the claim: Two lanes is not a widening.)' in output
+    assert 'Dropped claim [source 1] reason "the quote does not support the claim: Two lanes is not a widening."' in output
     assert "Support check: no in" in output and "Support check: yes in" in output
 
 
@@ -840,7 +852,10 @@ def test_the_support_check_sees_only_the_question_claim_quote_and_heading(huginn
     assert f"<<END CLAIM {token}>>" in first
 
 
-@pytest.mark.parametrize("verdict", ["not json", {"supports": "yes", "reason": "x"}, {"reason": "no field"}])
+@pytest.mark.parametrize("verdict", [
+    "not json", {"supports": "yes", "reason": "x"}, {"reason": "no field"},
+    {"supports": True}, {"supports": True, "reason": None},
+])
 def test_an_unusable_support_answer_counts_as_no(huginn, verdict):
     FakeModel.reply = [draft(GOOD), draft(GOOD)]
     FakeModel.verdict = verdict
@@ -878,8 +893,34 @@ def test_a_short_quote_gets_told_to_quote_a_whole_sentence(huginn):
 def test_every_dropped_quote_goes_to_the_log_and_stays_out_of_the_file(huginn):
     FakeModel.reply = draft(GOOD, claim(2, 1, "opened in \x1b[31m April 1930", text="Wrong year."))
     output = run_brief()
-    assert 'Dropped claim [source 1] (quote not found in the source it names): claim "Wrong year." quote "opened in \\u001b[31m April 1930"' in output
+    assert ('Dropped claim [source 1] reason "quote not found in the source it names" '
+            'claim "Wrong year." quote "opened in \\u001b[31m April 1930"') in output
     assert "Wrong year." not in Path("out.md").read_text()
+
+
+def test_the_short_answer_gets_no_credit_for_numbers_in_the_question():
+    reply = draft(GOOD, answer="It opened in 1930.")
+    source = brief.Source(1, "https://example.org/1", "t", PAGE_ONE, False)
+    evidence = brief.Evidence([source], [], datetime.now().astimezone())
+    lines = []
+    result = brief.check_draft(json.dumps(reply), evidence, "Did it open in 1930 or 1931?", "fake", log=lines.append)
+    assert result.claims and result.answer is None
+    assert lines == ['Dropped the short answer: ["1930"] not in the claims it rests on: "It opened in 1930."']
+
+
+def test_a_short_answer_on_a_dropped_claim_is_logged(huginn):
+    FakeModel.reply = draft(GOOD, claim(2, 1, "It carries two lanes."), rests_on=(2,))
+    FakeModel.verdict = lambda message: {"supports": "lanes" not in message, "reason": "\x1b[2J No."}
+    output = run_brief()
+    assert "Dropped the short answer: it rests on dropped or unknown claims [2]" in output
+    # The model's reason reaches the log escaped, never as a control sequence.
+    assert "\x1b" not in output and 'reason "the quote does not support the claim: \\u001b[2J No."' in output
+
+
+def test_a_malformed_item_is_logged_too(huginn):
+    FakeModel.reply = draft(GOOD, {"id": 2, "claim": None, "source": 1, "quote": "x"})
+    output = run_brief()
+    assert 'Dropped item reason "missing claim text or quote" item {"id": 2, "claim": null' in output
 
 
 @pytest.mark.parametrize("answer, kept", [

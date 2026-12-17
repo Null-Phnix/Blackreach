@@ -67,8 +67,12 @@ Code keeps a claim only when all of these hold:
 Two more checks follow for a claim whose quote holds:
 
 - Every number and month in the claim must be in its quote or its heading.
-  `1,000` and `1000` count as the same number, and `1989-11-09` names
-  November. Nothing else is read as the same: `5,730` is not in
+  `1,000` and `1000` count as the same number, `.5` as `0.5`, and
+  `1989-11-09` names November. A minus sign counts where it starts a
+  number, so `-5` is not `5`, but not inside a word or date: "carbon-14"
+  holds 14. A month name counts in any case ("JUNE 1931"). "May", "March"
+  and short forms such as "Sep" count only beside a number, so "it may
+  open" names no month. Nothing else is read as the same: `5,730` is not in
   `5700±30`, and the word "four" is not the digit 4. A number or month that
   the question itself names is allowed, since it names the subject:
   "carbon-14" needs no 14 in the quote. This costs no model time.
@@ -81,8 +85,10 @@ Two more checks follow for a claim whose quote holds:
 A claim dropped by these two checks is listed under "Checks" with its
 reason, since its quote is real page text. A claim whose quote is not on
 the page is only counted there. The command prints one line on stderr for
-every dropped claim, with its source, reason, claim and quote, and one line
-for each support check with its time. That is the run's log.
+every dropped claim, with its source, reason, claim and quote, one line for
+a dropped short answer, and one line for each support check with its time.
+Model and page text in the log is JSON-quoted, so it stays on one line and
+cannot send terminal control codes. That is the run's log.
 
 A kept claim names the heading of the passage its quote came from, so a date
 or a name that sits in a heading reaches the reader. When the same quote sits
@@ -93,7 +99,8 @@ model never saw it.
 
 The short answer is shown only when every claim it rests on survived,
 each reference is a whole number, and every number and month in it is in
-those claims. A short answer that rounds `5700±30` to `5,730` is not shown. A disagreement is shown only when its
+those claims. The question's own numbers give the short answer no
+allowance. A short answer that rounds `5700±30` to `5,730` is not shown. A disagreement is shown only when its
 references are all whole numbers and kept claims from two or more sources
 remain on it. The brief's "Checks" section counts what was dropped and why.
 
