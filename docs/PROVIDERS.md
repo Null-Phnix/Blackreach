@@ -24,6 +24,11 @@ providers:
     api_mode: auto
 ```
 
+For Ollama, `num_gpu_layers` sets how many model layers go on the GPU. Leave it
+out to let Ollama fit as many as the free GPU memory holds. A number forces that
+many, and `0` runs on the CPU only. Forcing all layers fails with out of memory
+when other programs hold part of the GPU.
+
 This excerpt is not a replacement for your configuration. Keep credentials in
 an environment variable or the supported keyring workflow; do not paste them
 into diagnostics or public reports. Model choices shown here require account access.

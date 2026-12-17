@@ -51,11 +51,13 @@ class ProviderConfig:
     retry_delay: float = 1.0
     reasoning_effort: str = "low"
     api_mode: str = "auto"
+    num_gpu_layers: Optional[int] = None  # Ollama only: None lets Ollama choose
 
     def llm_settings(self) -> Dict[str, Any]:
         """Request settings shared with LLMConfig; credentials are passed separately."""
         return {name: getattr(self, name) for name in (
             "max_tokens", "timeout_seconds", "max_retries", "retry_delay", "reasoning_effort", "api_mode",
+            "num_gpu_layers",
         )}
 
 

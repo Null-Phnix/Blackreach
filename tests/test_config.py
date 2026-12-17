@@ -777,7 +777,7 @@ class TestProviderRequestSettings:
         assert config.openai.default_model == "custom-model"
         assert config.openai.api_key == "fixture-key"
         assert config.openai.base_url == "https://example.test/v1"
-        assert config.openai.llm_settings() == dict(max_tokens=4096, timeout_seconds=60.0, max_retries=3, retry_delay=1.0, reasoning_effort="low", api_mode="auto")
+        assert config.openai.llm_settings() == dict(max_tokens=4096, timeout_seconds=60.0, max_retries=3, retry_delay=1.0, reasoning_effort="low", api_mode="auto", num_gpu_layers=None)
 
     def test_settings_round_trip_without_credentials_or_keyring(self, monkeypatch):
         monkeypatch.setattr("blackreach.config.KEYRING_AVAILABLE", False)
@@ -808,3 +808,48 @@ class TestProviderRequestSettings:
         result = ConfigValidator().validate_for_run(config, provider="openai")
         assert result.valid is False
         assert any("timeout_seconds" in message for message in result.errors)
+
+
+class TestGPULayersFromConfigFile:
+    """num_gpu_layers is read from the config file and reaches the Ollama call."""
+
+    @staticmethod
+    def load(tmp_path, monkeypatch, ollama):
+        import yaml
+
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(yaml.dump({"providers": {"ollama": ollama}}))
+        monkeypatch.setattr("blackreach.config.CONFIG_FILE", config_file)
+        manager = ConfigManager.__new__(ConfigManager)
+        manager._config = None
+        manager._use_keyring = False
+        return manager, manager.load()
+
+    def test_a_number_in_the_file_reaches_the_ollama_call(self, tmp_path, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from blackreach.cli import _make_llm_config
+        from blackreach.llm import LLM
+
+        _, config = self.load(tmp_path, monkeypatch, {"num_gpu_layers": 12})
+        llm = LLM.__new__(LLM)
+        llm.config = _make_llm_config("ollama", "qwen2.5:7b", config)
+        llm._provider_type = "ollama"
+        llm._client = MagicMock()
+        llm._client.chat.return_value = {"message": {"content": "ok"}}
+        llm._call_ollama("system", "user")
+        assert llm._client.chat.call_args.kwargs["options"]["num_gpu"] == 12
+
+    def test_no_value_in_the_file_lets_ollama_choose_and_survives_a_save(self, tmp_path, monkeypatch):
+        from blackreach.cli import _make_llm_config
+
+        manager, config = self.load(tmp_path, monkeypatch, {"max_tokens": 2048})
+        assert _make_llm_config("ollama", "qwen2.5:7b", config).num_gpu_layers is None
+        manager.save()
+        manager._config = None
+        assert manager.load().ollama.num_gpu_layers is None
+
+    def test_a_bad_value_in_the_file_is_a_validation_error(self, tmp_path, monkeypatch):
+        _, config = self.load(tmp_path, monkeypatch, {"num_gpu_layers": "all"})
+        result = ConfigValidator().validate(config)
+        assert any("num_gpu_layers" in error for error in result.errors)

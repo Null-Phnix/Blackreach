@@ -812,43 +812,36 @@ class TestOllamaInitSuccess:
 
 
 class TestLLMGPUSettings:
-    """Tests for GPU configuration in LLM."""
+    """How many model layers Ollama is asked to put on the GPU."""
 
-    def test_config_has_gpu_settings(self):
-        """LLMConfig has GPU settings."""
-        config = LLMConfig()
-        assert hasattr(config, 'use_gpu')
-        assert hasattr(config, 'num_gpu_layers')
-        assert config.use_gpu is True
-        assert config.num_gpu_layers == 999
-
-    def test_ollama_includes_gpu_options_when_enabled(self):
-        """Ollama call includes num_gpu when use_gpu is True."""
+    @staticmethod
+    def ollama_options(**settings):
         llm = LLM.__new__(LLM)
-        llm.config = LLMConfig(provider="ollama", use_gpu=True, num_gpu_layers=50)
+        llm.config = LLMConfig(provider="ollama", **settings)
         llm._provider_type = "ollama"
         llm._client = MagicMock()
         llm._client.chat.return_value = {"message": {"content": "test"}}
-
         llm._call_ollama("system", "user")
+        return llm._client.chat.call_args.kwargs.get("options", {})
 
-        call_args = llm._client.chat.call_args
-        options = call_args.kwargs.get('options', {})
-        assert options.get('num_gpu') == 50
+    def test_nothing_set_lets_ollama_choose(self):
+        # Forcing every layer onto a GPU that other programs share fails with out of memory.
+        assert LLMConfig().num_gpu_layers is None
+        assert "num_gpu" not in self.ollama_options()
 
-    def test_ollama_excludes_gpu_options_when_disabled(self):
-        """Ollama call excludes num_gpu when use_gpu is False."""
-        llm = LLM.__new__(LLM)
-        llm.config = LLMConfig(provider="ollama", use_gpu=False)
-        llm._provider_type = "ollama"
-        llm._client = MagicMock()
-        llm._client.chat.return_value = {"message": {"content": "test"}}
+    def test_a_number_forces_that_many_layers(self):
+        assert self.ollama_options(num_gpu_layers=50)["num_gpu"] == 50
 
-        llm._call_ollama("system", "user")
+    def test_zero_runs_on_the_cpu(self):
+        assert self.ollama_options(num_gpu_layers=0)["num_gpu"] == 0
 
-        call_args = llm._client.chat.call_args
-        options = call_args.kwargs.get('options', {})
-        assert 'num_gpu' not in options
+    def test_use_gpu_off_sends_no_layer_count(self):
+        assert "num_gpu" not in self.ollama_options(use_gpu=False, num_gpu_layers=50)
+
+    @pytest.mark.parametrize("layers", [-1, 1000, 2.5, True, "20"])
+    def test_a_bad_layer_count_is_refused(self, layers):
+        with pytest.raises(ProviderError, match="num_gpu_layers"):
+            LLMConfig(provider="ollama", num_gpu_layers=layers)
 
 
 class TestLLMCompleteMethod:

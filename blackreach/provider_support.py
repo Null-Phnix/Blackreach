@@ -22,6 +22,9 @@ def settings_errors(settings: Any) -> list[str]:
         value = getattr(settings, name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
             errors.append(f"{name} must be a finite number between {low} and {high}")
+    layers = getattr(settings, "num_gpu_layers", None)
+    if layers is not None and (isinstance(layers, bool) or not isinstance(layers, int) or not 0 <= layers <= 999):
+        errors.append("num_gpu_layers must be empty or an integer between 0 and 999")
     if not isinstance(settings.api_mode, str) or settings.api_mode not in {"auto", "chat", "responses"}:
         errors.append("api_mode must be auto, chat, or responses")
     if not isinstance(settings.reasoning_effort, str) or settings.reasoning_effort not in REASONING_EFFORTS:

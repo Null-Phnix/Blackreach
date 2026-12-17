@@ -33,8 +33,10 @@ class LLMConfig:
     timeout_seconds: float = 60.0  # Per-attempt transport timeout
     reasoning_effort: str = "low"
     api_mode: str = "auto"  # OpenAI only: auto, chat, or responses
-    use_gpu: bool = True  # Force GPU usage for local models
-    num_gpu_layers: int = 999  # Number of layers to offload to GPU (999 = all)
+    use_gpu: bool = True  # Ollama only: False sends no layer count, whatever num_gpu_layers says
+    # Ollama only: None lets Ollama fit as many layers as the free GPU memory holds.
+    # A number forces that many layers onto the GPU, and 0 runs on the CPU only.
+    num_gpu_layers: Optional[int] = None
     context_size: str = "large"  # DOM walker element cap: "small" (100), "medium" (150), "large" (200)
 
     def __post_init__(self):
@@ -187,7 +189,7 @@ class LLM:
         }
 
         # Enable GPU acceleration if configured
-        if self.config.use_gpu:
+        if self.config.use_gpu and self.config.num_gpu_layers is not None:
             options["num_gpu"] = self.config.num_gpu_layers
 
         response = self._client.chat(
