@@ -93,7 +93,8 @@ def _object(response: str) -> dict:
                 raise ValueError("reasoning block never closed")
             position = end + len(_END_THINK)
         elif prose := _PROSE_BRACKETS.match(response, start):
-            position = prose.end()
+            # A reasoning tag inside the brackets still opens a block.
+            position = start + 1 if _THINK in prose[0] else prose.end()
         else:
             decoder = json.JSONDecoder(object_pairs_hook=_without_nulls)
             data, _ = decoder.raw_decode(response, start)
@@ -103,11 +104,10 @@ def _object(response: str) -> dict:
     return {}
 
 
-def _names_no_action(key: str, value: object) -> bool:
-    """True for a blank string, and for "done" used as a flag. A flag written as
-    text is not an answer, so it cannot finish a run."""
-    text = str(value).strip().lower()
-    return not text or (key == "done" and text in ("true", "false"))
+def _is_done_flag(key: str, value: object) -> bool:
+    """True for "done" used as a flag. A flag written as text is not an answer,
+    so it cannot finish a run."""
+    return key == "done" and str(value).strip().lower() in ("true", "false")
 
 
 def _shorthand(data: dict) -> tuple[str, dict] | None:
@@ -121,7 +121,7 @@ def _shorthand(data: dict) -> tuple[str, dict] | None:
     named = {
         key: value
         for key, value in data.items()
-        if key in _ACTIONS and not _names_no_action(key, value)
+        if key in _ACTIONS and not _is_done_flag(key, value)
     }
     if len(named) != 1:
         return None
@@ -130,7 +130,7 @@ def _shorthand(data: dict) -> tuple[str, dict] | None:
         return key, value
     field = _SHORTHAND_FIELDS.get(key)
     args = data.get("args", {})
-    if field is None or not isinstance(value, str) or not isinstance(args, dict):
+    if field is None or not isinstance(value, str) or not value.strip() or not isinstance(args, dict):
         return None
     if any(given.get(field, value) != value for given in (args, data)):
         return None

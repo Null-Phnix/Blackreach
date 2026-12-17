@@ -87,6 +87,8 @@ def test_null_field_means_the_field_was_not_given(text, action, args):
         '<think>maybe {x}</think>{"action":"click","element":3}',
         '<think>or {"action":"done","result":"guess"}?</think>{"action":"click","element":3}',
         'Use {x}. <think>{"done":"guess"}</think> Then {"action":"click","element":3}',
+        '[<think>] Maybe {"done":"guess"}</think> {"action":"click","element":3}',
+        '{<think>} Maybe {"done":"guess"}</think> {"action":"click","element":3}',
     ],
 )
 def test_text_before_the_decision_is_not_the_decision(text):
@@ -107,9 +109,9 @@ def test_action_inside_or_after_a_broken_object_is_not_run(text):
     assert not parse_action(text).is_valid
 
 
-@pytest.mark.parametrize("before", ["", "I will use {this}. "])
-def test_action_inside_unfinished_reasoning_is_not_run(before):
-    assert not parse_action(before + '<think>Maybe {"done":"guess"}').is_valid
+@pytest.mark.parametrize("opening", ["<think>", "I will use {this}. <think>", "[<think>]", "{<think>}"])
+def test_action_inside_unfinished_reasoning_is_not_run(opening):
+    assert not parse_action(opening + ' Maybe {"done":"guess"}').is_valid
 
 
 def test_think_tag_inside_an_answer_is_kept():
@@ -167,6 +169,11 @@ def test_done_flag_written_as_text_is_not_an_answer(value):
         {"done": "pending", "press": "Enter"},
         {"done": "pending", "click": 3},
         {"wait": 5, "done": "pending"},
+        {"done": "pending", "click": ""},
+        {"click": "", "done": "pending"},
+        {"done": "pending", "back": " "},
+        {"back": " ", "done": "pending"},
+        {"done": ""},
         {"done": 5},
         {"download": "https://example.org/a.pdf", "args": {"url": "https://example.org/b.pdf"}},
         {"download": "https://example.org/a.pdf", "url": "https://example.org/b.pdf"},
