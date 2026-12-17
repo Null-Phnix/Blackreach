@@ -36,19 +36,40 @@ current folder and prints how many claims were kept and dropped.
 The model gets the question and the numbered page text. The prompt tells it
 that page text is untrusted data. Each source sits between markers that carry
 a random token, so a page cannot end its own block and pose as a new source.
-The model must answer in JSON: each claim names one source number and copies
-one exact quote.
+Each source is cut into the passages Huginn chose, and each passage starts
+with a `Section:` line that gives the heading it sits under on the page. A
+heading is shown only when Huginn's passage places add up exactly to the text
+it sent. Otherwise the source is one passage with no heading.
+
+The model sees the page text exactly as Huginn sent it, Markdown included.
+It is told to copy a quote exactly, keeping every bracket, link address and
+mark, and to choose a sentence with no link in it when it can. A quote that
+leaves out link syntax is not on the page, so it is dropped. Code once
+reduced links to their words, but each version of that rule changed some
+other Markdown text it should have kept, so it was removed. The model must answer in JSON: each claim names one source
+number and copies one exact quote. With Ollama the reply is held to a JSON
+schema, so the model cannot send broken JSON.
 
 Code keeps a claim only when all of these hold:
 
 - its id appears once in the reply. Two claims with the same id are both
   dropped, since a reference to that id could mean either;
 - the source number is one Huginn returned;
-- the quote has at least four words and does not contain `[...]`, the mark
-  Huginn puts between separate passages;
-- the quote is in the text of that source, with whitespace collapsed and
-  nothing else changed. A quote that is real but sits in another source is
-  dropped.
+- the quote does not contain `[...]`, the mark Huginn puts between
+  separate passages;
+- the quote is either at least four words inside one passage of that
+  source, or one whole section heading of that source, of any length. A
+  quote that is real but sits in another source is dropped;
+- before matching, whitespace is collapsed on both sides. Only whitespace
+  is ignored. Every word, digit, capital and punctuation
+  mark must match exactly. The brief prints the quote as matched.
+
+A kept claim names the heading of the passage its quote came from, so a date
+or a name that sits in a heading reaches the reader. When the same quote sits
+under two different headings, no heading is named. Huginn's passage places
+must be in page order, without overlap, or the source has no headings. A passage that was left
+out to fit the model's context (see below) is not checked against, since the
+model never saw it.
 
 The short answer is shown only when every claim it rests on survived and
 each reference is a whole number. A disagreement is shown only when its
@@ -64,13 +85,19 @@ same text as HTML.
 ## The file
 
 1. The question, the time and the model.
-2. A short answer with the claims it rests on.
-3. Each claim with its source number and the checked quote.
-4. Where the sources disagree, both sides.
-5. The checks: claims proposed, kept and dropped, with reasons.
-6. The sources with their addresses and the read date. A page served from
+2. Whether the kept claims answer the question. After the check, the model
+   is asked one more time for a yes or no on the kept claims. This line is
+   the model's own judgment and says so: code does not check it. When the
+   model gives no usable yes or no, the line says "Not known".
+3. A short answer with the claims it rests on.
+4. Each claim with its source number, its section heading and the checked quote.
+5. Where the sources disagree, both sides.
+6. The checks: claims proposed, kept and dropped, with reasons. It also says
+   when a second try made the brief, and how many passages were left out to
+   fit the model's context.
+7. The sources with their addresses and the read date. A page served from
    Huginn's cache says so, since it was read earlier.
-7. The pages that could not be read, with Huginn's reason.
+8. The pages that could not be read, with Huginn's reason.
 
 The file is written to a temporary name and then moved into place, so a
 failed run never leaves half a brief.
@@ -82,6 +109,16 @@ The command exits 1 and writes nothing when:
 - Huginn finds no usable evidence. The message lists each page it skipped and why.
 - No claim survives the check, or the model finds nothing to claim.
 - The model's reply is not the agreed JSON.
+- The sources do not fit in the model's context even with one passage each.
+  Use fewer `--sources`.
+
+When the reply is not the agreed JSON, is cut off at the output limit, or no
+quote survives the check, the model gets one second try. The second prompt
+adds what went wrong, with the quotes that failed. Those quotes came from
+pages, so they sit between fresh random markers, marked as untrusted data,
+and the note is held to the 256 tokens kept for it. There is never more than one second try, and a reply
+with no claims at all gets none. If the second try fails too, the message
+says so and gives the first failure.
 - Huginn answers 404 for `/v1/evidence`. That Huginn is older than the
   endpoint: update it.
 - Huginn refuses the key, cannot be reached, cuts its answer short, or
@@ -104,11 +141,36 @@ The check proves that each quote is on the page as Huginn read it. It does
 not prove that the claim written above the quote says the same thing, or that
 the page is right. Read the quotes, not only the claims.
 
+## Context size with Ollama
+
+Ollama cuts a prompt that does not fit its context and says nothing, so the
+brief sets the context for each run. It counts one token for every three
+characters of the prompt, which over-counts web text. It adds 256 tokens for
+a second-try note and 1024 for the reply, then rounds up to a power of two,
+at least 4096, so that runs share one loaded model: a new size makes Ollama
+load the model again. With Ollama the reply is capped at 1024 tokens. A
+hosted provider keeps its own configured output budget.
+
+The context never goes above 4096 tokens. That is the only size proven to
+load on the machine this was built on, an 8 GB GPU shared with other
+programs. On 2026-12-17 a load at 8192 timed out, and on 2026-12-16 runs
+after a load at 32768 crashed the Ollama runner. To raise the limit on a
+larger GPU, change `OLLAMA_CONTEXT_LIMIT` in `blackreach/brief.py`.
+
+When the sources do not fit, passages are left out one at a time until they
+fit. Each time, the last passage goes from the source with the most text
+among those that still have two or more. The model never sees a
+left-out passage, and no quote is checked against one. The brief's "Checks"
+section says how many passages were left out. If one passage of each source
+still does not fit, the run fails and asks for fewer `--sources`.
+
+If Ollama still reports that the prompt filled the context, the run fails
+with a message, so no answer to a cut prompt is used. Hosted providers get no
+context size: their context holds every source.
+
 ## Choosing a model
 
-The command was tested on 2026-12-16 with local Ollama `qwen2.5:7b` only, not
-with a hosted model such as xAI. That model's default context is 4096 tokens,
-so use `--sources 3` with it: three pages of 2,500 characters came to about
-2,200 to 2,800 prompt tokens. A model this small often misquotes, breaks the
-JSON, or makes no claim. Each of those runs exits 1 with no file. Retry, or use
-a stronger model. Do not loosen the check.
+The command was tested with local Ollama `qwen2.5:7b` only, not with a hosted
+model such as xAI. Use `--sources 3` with it. A model this small still
+misquotes at times, or makes no claim. Such a run exits 1 with no file after
+its one second try. Retry, or use a stronger model. Do not loosen the check.
