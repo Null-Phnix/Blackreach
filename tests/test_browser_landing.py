@@ -107,6 +107,15 @@ def test_a_refused_document_stays_refused_when_its_lookup_changes(monkeypatch, j
     assert _check(log, page, state) is None
 
 
+def test_with_cdp_a_new_document_on_the_same_origin_clears_a_refusal():
+    # The loader id proves a new document, even where the origin is the same.
+    log, page, cdp, state = _watched()
+    cdp.load("https://one.example/a", ip="127.0.0.1")
+    assert _check(log, page, state).current
+    cdp.load("https://one.example/b")
+    assert _check(log, page, state) is None
+
+
 @pytest.mark.parametrize("fields", [
     {"remoteIPAddress": None},
     {"remoteIPAddress": 2130706433},
@@ -283,6 +292,40 @@ def test_without_cdp_behind_a_proxy_each_address_is_judged():
     handler(Mock(parent_frame=None, url="https://one.example/"))
     landing = log.check(page, "https://one.example/")
     assert landing.url == "http://127.0.0.1:8080/" and not landing.current
+
+
+def test_without_cdp_a_refused_page_stays_refused_until_its_origin_changes(monkeypatch):
+    # Behind a proxy, a name resolves privately and the page cannot be left.
+    # A later request that never commits, a lookup that turns public, and a
+    # pushState on the refused page do not make it readable.
+    answers = {"one.example": "10.0.0.5"}
+
+    def lookup(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answers.get(host, PUBLIC_IP), 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    page = Mock()
+    page.url = "https://one.example/"
+    page.context.new_cdp_session.side_effect = PlaywrightError("CDP session is only available in Chromium")
+    state = {"requested": "https://one.example/"}
+    log = LandingLog()
+    log.watch(page, lambda: state["requested"], judge_peer=False)
+    navigated = page.on.call_args.args[1]
+    navigated(Mock(parent_frame=None, url="https://one.example/"))
+    assert log.check(page, state["requested"]).current
+
+    state["requested"] = "https://two.example/"  # a load that never commits
+    answers["one.example"] = PUBLIC_IP
+    assert log.check(page, state["requested"]).current
+
+    page.url = "https://one.example/elsewhere"  # pushState, reported as a navigation
+    navigated(Mock(parent_frame=None, url=page.url))
+    landing = log.check(page, state["requested"])
+    assert landing.url == "https://one.example/elsewhere" and landing.current
+
+    page.url = "https://two.example/"
+    navigated(Mock(parent_frame=None, url=page.url))
+    assert log.check(page, state["requested"]) is None
 
 
 def test_unwatched_page_is_judged_by_its_address():

@@ -375,6 +375,22 @@ def test_agent_does_not_read_through_a_backend_that_cannot_prove_the_document(tm
     generate.assert_not_called()
 
 
+def test_a_mock_of_the_starsearch_hand_is_not_read_through(tmp_path):
+    from unittest.mock import MagicMock, patch
+
+    from blackreach.agent import Agent, AgentConfig
+
+    agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "agent.db"))
+    agent._current_goal = "test"
+    agent.hand = MagicMock(spec=Hand)
+
+    with patch.object(agent, "check_browser_health", return_value=True):
+        result = agent._step("test goal", 1, quiet=True)
+
+    assert result["fatal"] is True
+    agent.hand.get_html.assert_not_called()
+
+
 def test_each_adapter_says_whether_it_can_prove_the_document_read():
     from blackreach.browser_playwright import Hand as PlaywrightHand
 

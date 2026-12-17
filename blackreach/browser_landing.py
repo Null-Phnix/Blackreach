@@ -23,7 +23,8 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 
@@ -42,6 +43,25 @@ class _Document:
     loader: Optional[str]  # None without CDP
     url: str
     requested_url: str  # what the caller had asked for when it committed
+
+
+def _origin(url: str) -> Tuple[str, Optional[str], Optional[int]]:
+    try:
+        parts = urlsplit(url)
+        return parts.scheme.lower(), parts.hostname, parts.port
+    except ValueError:
+        return "", None, None
+
+
+def _same_document(a: _Document, b: _Document) -> bool:
+    """Whether ``b`` may be the document ``a`` was.
+
+    With CDP the loader id says. Without it, only a change of origin proves a
+    new document: a script can change the path, never the origin.
+    """
+    if a.loader is not None and b.loader is not None:
+        return a.loader == b.loader
+    return _origin(a.url) == _origin(b.url)
 
 
 @dataclass(frozen=True)
@@ -142,9 +162,12 @@ class LandingLog:
         # could not be left is refused again until another document replaces it.
         if current not in documents:
             documents.append(current)
-        refused = [d for d in documents if d == self._refused or self._refuses(d)]
+        refused = [d for d in documents if self._still_refused(d) or self._refuses(d)]
         shown_refused = current in refused
-        self._refused = current if shown_refused else None
+        if shown_refused:
+            self._refused = self._refused if self._still_refused(current) else current
+        else:
+            self._refused = None
         if not refused:
             return None
         return Landing(refused[0].url, current=shown_refused)
@@ -160,6 +183,9 @@ class LandingLog:
                 if attempt + 1 < _ROUND_TRIP_TRIES:
                     time.sleep(0.05)
         return None
+
+    def _still_refused(self, document: _Document) -> bool:
+        return self._refused is not None and _same_document(self._refused, document)
 
     def _refuses(self, document: _Document) -> bool:
         return is_private_landing(document.url, document.requested_url, self._peer(document))
