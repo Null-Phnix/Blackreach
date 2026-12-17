@@ -112,9 +112,12 @@ _sanitize_filename = sanitize_filename
 
 
 # How long a dropped read waits for the new page's address, and the pauses
-# between reads of it. The pauses add up to the limit.
+# between reads of it: short ones first, then MOVED_PAGE_LAST_PAUSE until
+# the time is over. With reads that answer at once, the address is read at
+# 0, 0.25, 0.75, 1.75, 2.75, 3.75 and 4.75 seconds.
 MOVED_PAGE_WAIT_S = 5.0
-MOVED_PAGE_PAUSES = (0.25, 0.5, 1.0, 1.25, 2.0)
+MOVED_PAGE_PAUSES = (0.25, 0.5, 1.0)
+MOVED_PAGE_LAST_PAUSE = 1.0
 
 
 class Hand:
@@ -442,19 +445,28 @@ class Hand:
         """Judge the page again and raise: the read came from another document.
 
         The page that took over may still be loading, with no address to read
-        yet. It is read again a few times, for at most MOVED_PAGE_WAIT_S, and
-        judged once its address is known. A page whose address stays unknown
-        is not judged private: the step is dropped, nothing is read from it,
-        and the next read judges the page again.
+        yet. Its address is read again until it is known or MOVED_PAGE_WAIT_S
+        are over, counted from before the first read. A page whose address
+        stays unknown is not judged private: the step is dropped, nothing is
+        read from it, and the next read judges the page again.
+
+        The StarSearch client has no time limit for one read, only the
+        connection's command timeout, so a slow read cannot be cut short.
+        Its time counts against the wait instead: no read starts once the
+        wait is over. An address that a late read did bring back is judged.
         """
         logger.debug("Dropped a read from another document", exc_info=True)
         self._checked_document = None
-        landed, document = self._located_document()
         deadline = time.monotonic() + MOVED_PAGE_WAIT_S
-        for pause in MOVED_PAGE_PAUSES:
-            if landed or time.monotonic() + pause > deadline:
+        landed, document = self._located_document()
+        pauses = iter(MOVED_PAGE_PAUSES)
+        while not landed:
+            left = deadline - time.monotonic()
+            if left <= 0:
                 break
-            time.sleep(pause)
+            time.sleep(min(next(pauses, MOVED_PAGE_LAST_PAUSE), left))
+            if time.monotonic() >= deadline:
+                break
             landed, document = self._located_document()
         if not landed:
             return PageMovedDuringReadError("the page moved and its new address is not readable yet")
