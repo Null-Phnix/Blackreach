@@ -36,6 +36,7 @@ right edition.
 | --- | --- |
 | Set file, answer and citation requirements | [Preview and execute a plan](docs/COMPLETION_CHECKS.md) |
 | Pause a running job and resume after restarting the worker | [Local job commands](docs/JOBS_CLI.md) and [gateway recovery](docs/GATEWAY_RECOVERY.md) |
+| Research a question and save a brief whose quotes are checked | [Cited brief](docs/BRIEF.md) |
 | Recheck files against the original JSON outcome | [Offline verification](docs/VERIFY_RECEIPT.md) |
 | Understand filenames, size limits and rejected artifacts | [Download transport](docs/DOWNLOAD_TRANSPORT.md) and [acceptance criteria](docs/ARTIFACT_VERIFICATION.md) |
 | Evaluate a local model in Chromium | [Four controlled research tasks](docs/LOCAL_RESEARCH_EVALUATION.md) |
