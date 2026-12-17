@@ -39,6 +39,7 @@ from blackreach.run_requirements import RunRequirements
 from blackreach.runtime_info import runtime_info
 from blackreach.server import (
     _bearer_matches,
+    _browser_request_is_cross_site,
     _is_loopback_host_header,
     ensure_network_bind_requires_api_key,
 )
@@ -74,6 +75,8 @@ def authenticate_request():
     With no key, the process is only safe while it is bound to loopback. A page
     can still reach that listener by pointing its own name at 127.0.0.1, and the
     browser then sends that name in Host. Only loopback Host values are accepted.
+    A page can also request 127.0.0.1 directly. Host is then loopback, and a
+    text/plain or form POST needs no preflight, so a cross-site Origin is rejected.
     """
     if request.path == "/health":
         return None
@@ -83,6 +86,14 @@ def authenticate_request():
                 "error": "Host not allowed without BLACKREACH_API_KEY",
                 "code": "host_not_allowed",
             }), 421
+        if _browser_request_is_cross_site(
+            request.headers.get("Origin", ""),
+            request.headers.get("Sec-Fetch-Site", ""),
+        ):
+            return jsonify({
+                "error": "Cross-site request not allowed without BLACKREACH_API_KEY",
+                "code": "cross_site_not_allowed",
+            }), 403
         return None
     if not _bearer_matches(request.headers.get("Authorization", ""), _API_KEY):
         return jsonify({"error": "unauthorized", "code": "unauthorized"}), 401
