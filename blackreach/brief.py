@@ -206,9 +206,11 @@ def _is_web_address(value: Any) -> bool:
         return False
     try:
         parts = urllib.parse.urlsplit(value)
-        return parts.scheme in ("http", "https") and bool(parts.hostname)
+        parts.port  # Reading the port raises ValueError when it is not a number in range.
     except ValueError:
         return False
+    host = parts.hostname or ""
+    return parts.scheme in ("http", "https") and bool(host) and not any(c.isspace() for c in host)
 
 
 def _sources_from(items: list[Any]) -> list[Source]:

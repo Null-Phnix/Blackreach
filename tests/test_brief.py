@@ -348,7 +348,7 @@ def test_markdown_shows_outside_text_exactly(huginn):
     assert "<code>`edge` &amp;amp; www.evil.example</code>" in page
 
 
-@pytest.mark.parametrize("url", ["", "   ", "javascript:alert(1)", None, "https://", "http://?query", "https://[bad"])
+@pytest.mark.parametrize("url", ["", "   ", "javascript:alert(1)", None, "https://", "http://?query", "https://[bad", "https://   /page", "https://example.org:invalid/page"])
 def test_source_without_a_usable_address_stops_before_the_model(huginn, url):
     huginn.body = huginn_answer(PAGE_ONE)
     huginn.body["sources"][0]["url"] = url
@@ -398,14 +398,17 @@ def test_more_than_twenty_pages_is_a_usage_error(huginn):
     assert not huginn.requests
 
 
-def test_output_that_cannot_be_checked_stops_before_any_work(huginn, tmp_path):
-    locked = tmp_path / "locked"
-    locked.mkdir()
-    locked.chmod(0o600)  # Readable as a folder, but no name inside it can be looked up.
-    try:
-        result = CliRunner().invoke(cli.cli, ["brief", QUESTION, "-o", str(locked / "out.md"), "-p", "ollama", "-m", "fake"])
-    finally:
-        locked.chmod(0o700)
+def test_output_that_cannot_be_checked_stops_before_any_work(huginn, monkeypatch):
+    # A refused lookup is injected, so the test also holds for root, which ignores folder permissions.
+    real_lstat = Path.lstat
+
+    def refuse(path):
+        if path.name == "out.md":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", refuse)
+    result = CliRunner().invoke(cli.cli, ["brief", QUESTION, "-o", "out.md", "-p", "ollama", "-m", "fake"])
     assert result.exit_code == 1, result.output
     assert "Could not check whether" in result.output
     assert not huginn.requests
