@@ -328,6 +328,31 @@ def test_without_cdp_a_refused_page_stays_refused_until_its_origin_changes(monke
     assert log.check(page, state["requested"]) is None
 
 
+def test_without_cdp_a_refusal_in_the_same_batch_as_a_push_state_is_kept(monkeypatch):
+    # Behind a proxy, /a resolves privately and a pushState to /b on the same
+    # origin then resolves publicly, both before one check. That can be the
+    # same document, so it stays refused at the next check.
+    answers = iter(["10.0.0.5"])
+
+    def lookup(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers, PUBLIC_IP), 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    page = Mock()
+    page.url = "https://one.example/b"
+    page.context.new_cdp_session.side_effect = PlaywrightError("CDP session is only available in Chromium")
+    log = LandingLog()
+    log.watch(page, lambda: "https://two.example/", judge_peer=False)
+    navigated = page.on.call_args.args[1]
+    navigated(Mock(parent_frame=None, url="https://one.example/a"))
+    navigated(Mock(parent_frame=None, url="https://one.example/b"))
+
+    landing = log.check(page, "https://two.example/")
+    assert landing.url == "https://one.example/a" and landing.current
+    landing = log.check(page, "https://two.example/")
+    assert landing is not None and landing.current
+
+
 def test_unwatched_page_is_judged_by_its_address():
     page = Mock(url="http://127.0.0.1:8080/")
     assert LandingLog().check(page, "https://one.example/").current

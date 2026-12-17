@@ -944,14 +944,17 @@ def mock_hands_stand_in_for_playwright(monkeypatch):
         return agent.__dict__.get("hand")
 
     def set_hand(agent, hand):
-        if isinstance(hand, NonCallableMock) and hand._spec_class is not None:
-            hand.proves_read_document = getattr(hand._spec_class, "proves_read_document", False)
-        elif (
+        if (
             isinstance(hand, NonCallableMock)
             and "proves_read_document" not in vars(hand)
             and "proves_read_document" not in hand._mock_children
         ):
-            hand.proves_read_document = True
+            # A value the test set is kept. Otherwise a spec mock takes its
+            # class's value, and a plain mock stands in for Playwright.
+            if hand._spec_class is not None:
+                hand.proves_read_document = getattr(hand._spec_class, "proves_read_document", False)
+            else:
+                hand.proves_read_document = True
         agent.__dict__["hand"] = hand
 
     monkeypatch.setattr(Agent, "hand", property(get, set_hand), raising=False)

@@ -1492,10 +1492,13 @@ class TestStepMethod:
         assert hand.reads == 0
         generate.assert_not_called()
 
-    def test_a_mock_hand_that_sets_the_capability_keeps_it(self, tmp_path):
+    @pytest.mark.parametrize("spec", [None, "playwright"])
+    def test_a_mock_hand_that_sets_the_capability_keeps_it(self, tmp_path, spec):
+        from blackreach.browser_playwright import Hand as PlaywrightHand
+
         agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "test.db"))
         agent._current_goal = "test"
-        mock_hand = MagicMock()
+        mock_hand = MagicMock(spec=PlaywrightHand) if spec else MagicMock()
         mock_hand.proves_read_document = None
         agent.hand = mock_hand
 

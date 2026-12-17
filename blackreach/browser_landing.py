@@ -163,7 +163,9 @@ class LandingLog:
         if current not in documents:
             documents.append(current)
         refused = [d for d in documents if self._still_refused(d) or self._refuses(d)]
-        shown_refused = current in refused
+        # A refused document recorded earlier in this batch may still be the
+        # one shown: without CDP a pushState records the same document twice.
+        shown_refused = any(_same_document(d, current) for d in refused)
         if shown_refused:
             self._refused = self._refused if self._still_refused(current) else current
         else:

@@ -6,6 +6,17 @@ worker share the same agent. **Blackreach Browser** is a separate native Rust
 application with its own repository, build and release cycle. You can develop,
 test and package the agent without building the desktop application.
 
+> **Browser limits for agent runs.** Until forge task 996 is done:
+> - The agent does not run on StarSearch. That includes `auto` when the
+>   StarSearch client and socket are installed. Set
+>   `BLACKREACH_BROWSER_BACKEND=playwright` for agent runs.
+> - On a direct connection, Firefox and WebKit refuse every web page,
+>   because they report no server address. Use Chromium.
+> - So do not merge or deploy change 942 before task 996 unless the backend
+>   is set to `playwright`.
+>
+> See [Pages on a private network](#pages-on-a-private-network).
+
 ## Which project owns a change?
 
 | Change | Owner |
