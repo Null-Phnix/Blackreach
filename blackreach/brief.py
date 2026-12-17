@@ -16,6 +16,7 @@ import re
 import secrets
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -169,7 +170,8 @@ def _http_error_message(exc: urllib.error.HTTPError, base_url: str) -> str:
 def _evidence_from(payload: Any, read_at: datetime) -> Evidence:
     if not isinstance(payload, dict) or not isinstance(payload.get("success"), bool):
         raise BriefError(_INCOMPATIBLE)
-    unread = _unread_from(payload.get("skipped"))
+    # An absent list means none were skipped. A list sent as null is a fault.
+    unread = _unread_from(payload["skipped"]) if "skipped" in payload else []
     if not payload["success"]:
         error = str(payload.get("error") or "Huginn found no evidence")[:_MAX_ERROR_CHARS]
         code = payload.get("error_code") or "no_evidence"
@@ -184,8 +186,6 @@ def _evidence_from(payload: Any, read_at: datetime) -> Evidence:
 
 def _unread_from(items: Any) -> list[Unread]:
     """The pages Huginn could not read. A malformed list is an error, never an empty one."""
-    if items is None:
-        return []
     if not isinstance(items, list):
         raise BriefError(_INCOMPATIBLE + " Its list of unread pages is not a list.")
     unread = []
@@ -200,13 +200,24 @@ def _is_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _is_web_address(value: Any) -> bool:
+    """True for an http or https address with a host a reader can open."""
+    if not isinstance(value, str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(value)
+        return parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
 def _sources_from(items: list[Any]) -> list[Source]:
     """Number the pages that have text, from 1, in Huginn's order."""
     sources: list[Source] = []
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("text"), str):
             raise BriefError(_INCOMPATIBLE + " A source has no text.")
-        if not _is_text(item.get("url")) or not item["url"].startswith(("https://", "http://")):
+        if not _is_web_address(item.get("url")):
             # A citation the reader cannot open is no citation.
             raise BriefError(_INCOMPATIBLE + " A source has no usable web address.")
         if item["text"].strip():
@@ -556,9 +567,16 @@ def refuse_existing(path: Path, *, overwrite: bool) -> None:
     """Fail before any paid work when the file cannot be written."""
     if not path.parent.is_dir():
         raise BriefError(f"The folder {path.parent} does not exist. Create it first.")
-    # lexists, so a dangling symlink also counts as taken.
-    if os.path.lexists(path) and not overwrite:
-        raise BriefError(f"{path} already exists. Pass --force to replace it, or choose another --output.")
+    if overwrite:
+        return
+    # lstat, so a dangling symlink also counts as taken. Only "not found" means free.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise BriefError(f"Could not check whether {path} exists: {exc.strerror or type(exc).__name__}.") from None
+    raise BriefError(f"{path} already exists. Pass --force to replace it, or choose another --output.")
 
 
 def save(path: Path, data: bytes, *, overwrite: bool) -> None:

@@ -312,7 +312,7 @@ def test_pages_with_only_blank_text_are_no_evidence(huginn):
 @pytest.mark.parametrize("reference", ["2", True, 1.0, None])
 def test_answer_with_a_malformed_reference_is_not_shown(huginn, reference):
     # True and 1.0 equal the id 1 in Python, and "2" would otherwise be dropped quietly.
-    FakeModel.reply = draft(GOOD, claim(2, 1, "opened in 1950 after a vote"), rests_on=(reference,))
+    FakeModel.reply = draft(GOOD, claim(2, 1, "opened in 1950 after a vote"), rests_on=(1, reference))
     run_brief()
     assert "It opened in 1931." not in Path("out.md").read_text()
 
@@ -348,7 +348,7 @@ def test_markdown_shows_outside_text_exactly(huginn):
     assert "<code>`edge` &amp;amp; www.evil.example</code>" in page
 
 
-@pytest.mark.parametrize("url", ["", "   ", "javascript:alert(1)", None])
+@pytest.mark.parametrize("url", ["", "   ", "javascript:alert(1)", None, "https://", "http://?query", "https://[bad"])
 def test_source_without_a_usable_address_stops_before_the_model(huginn, url):
     huginn.body = huginn_answer(PAGE_ONE)
     huginn.body["sources"][0]["url"] = url
@@ -356,7 +356,7 @@ def test_source_without_a_usable_address_stops_before_the_model(huginn, url):
     assert not FakeModel.prompts and not Path("out.md").exists()
 
 
-@pytest.mark.parametrize("field, value", [("sources", 1), ("sources", None), ("skipped", True), ("skipped", [{"url": 1}])])
+@pytest.mark.parametrize("field, value", [("sources", 1), ("sources", None), ("skipped", True), ("skipped", None), ("skipped", [{"url": 1}])])
 def test_malformed_evidence_is_a_clear_error(huginn, field, value):
     huginn.body[field] = value
     assert "does not have the expected shape" in run_brief(exit_code=1)
@@ -396,3 +396,23 @@ def test_more_than_twenty_pages_is_a_usage_error(huginn):
     pages = [arg for n in range(21) for arg in ("--url", f"https://example.org/{n}")]
     assert "Give at most 20 pages" in run_brief(*pages, exit_code=2)
     assert not huginn.requests
+
+
+def test_output_that_cannot_be_checked_stops_before_any_work(huginn, tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o600)  # Readable as a folder, but no name inside it can be looked up.
+    try:
+        result = CliRunner().invoke(cli.cli, ["brief", QUESTION, "-o", str(locked / "out.md"), "-p", "ollama", "-m", "fake"])
+    finally:
+        locked.chmod(0o700)
+    assert result.exit_code == 1, result.output
+    assert "Could not check whether" in result.output
+    assert not huginn.requests
+
+
+def test_absent_skipped_list_means_none_were_skipped(huginn):
+    del huginn.body["skipped"]
+    FakeModel.reply = draft(GOOD)
+    run_brief()
+    assert "Pages that could not be read" not in Path("out.md").read_text()

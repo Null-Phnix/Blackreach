@@ -88,12 +88,14 @@ The command exits 1 and writes nothing when:
   answers with a redirect. A redirect is never followed, so the key is not
   sent anywhere else.
 - Huginn's answer does not have the expected shape, or a source has no
-  `http` or `https` address. A citation the reader cannot open is refused.
+  `http` or `https` address with a host. A citation the reader cannot open
+  is refused.
 - The file cannot be written, for example a full disk. The message names the
   path, and no partial file is left.
 - The output file exists and `--force` was not given. A symlink at that
-  name counts, even one that points nowhere. This is checked before Huginn or
-  the model is asked, so nothing is spent.
+  name counts, even one that points nowhere. So does a name that cannot be
+  looked up, for example in a folder without search permission. This is
+  checked before Huginn or the model is asked, so nothing is spent.
 - More than 20 `--url` pages are given. This exits 2, as a usage error.
 
 ## What it does not prove
