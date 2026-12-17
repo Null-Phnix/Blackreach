@@ -738,7 +738,10 @@ class Hand:
         except PlaywrightError:
             logger.debug("Could not go back from the blocked page", exc_info=True)
         try:
-            if is_private_landing(self.page.url, self._requested_url):
+            # A page refused for its peer passes the DNS check again, so
+            # staying on the same address also means it must be blanked.
+            current = self.page.url
+            if current == landed or is_private_landing(current, self._requested_url):
                 self.page.goto("about:blank", wait_until="commit", timeout=3000)
         except PlaywrightError:
             logger.debug("Could not leave the blocked page; closing it", exc_info=True)
@@ -754,7 +757,12 @@ class Hand:
         """
         if response is None or self._current_proxy is not None or self.use_cdp:
             return None
-        address = response.server_addr()
+        try:
+            address = response.server_addr()
+        except PlaywrightError:
+            # Not a valid IP, so the landing is refused.
+            return "unverifiable"
+        # None means no network peer, as for a page served from the cache.
         return address.get("ipAddress") if isinstance(address, dict) else None
 
     def _quick_content_ready_check(self, min_links: int = MIN_LINKS_FOR_READY, min_text: int = MIN_TEXT_LENGTH_FOR_READY) -> bool:

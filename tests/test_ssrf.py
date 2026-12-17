@@ -530,3 +530,14 @@ class TestPrivateLandingFailsClosed:
         assert "http://127.0.0.1:8080" in message
         for part in ("user", "pw", "SECRET", "TOKEN", "FRAG"):
             assert part not in message
+
+    @pytest.mark.parametrize("landed", [
+        "localhost:8080/admin",
+        "127.0.0.1:8080/admin",
+        "http://[::1/admin",
+        "http://8.8.8.8:notaport/",
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+    ])
+    def test_ambiguous_or_malformed_location_is_refused(self, landed):
+        assert is_private_landing(landed, "https://8.8.8.8/start") is True

@@ -149,6 +149,10 @@ def _names_private_host(url: str) -> bool:
     return literal is not None and _ip_is_blocked(literal)
 
 
+# Pages that name no network host. Any other scheme is refused.
+_NON_NETWORK_SCHEMES = ("about", "data", "blob", "chrome-error")
+
+
 def is_private_landing(landed_url: str, requested_url: str, peer_address: str | None = None) -> bool:
     """True when the browser shows a private-network page the caller did not ask for.
 
@@ -167,9 +171,17 @@ def is_private_landing(landed_url: str, requested_url: str, peer_address: str | 
     """
     if not isinstance(landed_url, str) or not landed_url.strip():
         return True
-    scheme = (urllib.parse.urlparse(landed_url.strip()).scheme or "").lower()
+    try:
+        parsed = urllib.parse.urlparse(landed_url.strip())
+        parsed.port  # Raises for a malformed authority.
+    except ValueError:
+        return True
+    scheme = parsed.scheme.lower()
+    if scheme in _NON_NETWORK_SCHEMES:
+        return False
+    # "localhost:8080/admin" parses with the scheme "localhost".
     if scheme not in ("http", "https"):
-        return not scheme
+        return True
     if isinstance(requested_url, str) and _names_private_host(requested_url):
         return False
     if peer_address:

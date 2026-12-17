@@ -273,23 +273,27 @@ class Hand:
             self.refuse_private_landing()
             raise
         self.refuse_private_landing()
-        if wait_for_content:
-            self._wait_for_dynamic_content()
-        if handle_popups:
-            self._try_dismiss_popups()
-        # A script can move the page during the waits above.
-        self.refuse_private_landing()
-        return {"action": "goto", "url": self.get_url(), "requested_url": url}
+        # A script can move the page during the waits, so check before each
+        # further step and on every way out.
+        try:
+            if wait_for_content:
+                self._wait_for_dynamic_content()
+                self.refuse_private_landing()
+            if handle_popups:
+                self._try_dismiss_popups()
+        finally:
+            location = self.refuse_private_landing()
+        return {"action": "goto", "url": location, "requested_url": url}
 
-    def refuse_private_landing(self) -> None:
-        """Leave a private-network page the caller did not ask for, then raise.
+    def refuse_private_landing(self) -> str:
+        """Return the checked location, or leave a private page and raise.
 
         An address that cannot be read counts as private. A session that cannot
         leave the page is released, so no later read can see it.
         """
         landed = self._location()
         if not is_private_landing(landed, self._requested_url):
-            return
+            return landed
         try:
             self._session.go_back()
         except StarSearchError:

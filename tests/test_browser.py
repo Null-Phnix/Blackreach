@@ -3199,3 +3199,35 @@ class TestGotoPrivateLandingOnFailure:
         response.server_addr.return_value = {"ipAddress": "127.0.0.1", "port": 3128}
 
         hand.refuse_private_landing(response)
+
+    def test_page_refused_for_its_peer_is_blanked_when_back_does_not_move(self, monkeypatch):
+        import socket
+
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ])
+        hand = self._hand()
+        hand._page.url = "https://rebind.example/"
+        response = MagicMock()
+        response.server_addr.return_value = {"ipAddress": "169.254.169.254", "port": 80}
+
+        with pytest.raises(PrivateNetworkError):
+            hand.refuse_private_landing(response)
+        hand._page.goto.assert_called_once_with("about:blank", wait_until="commit", timeout=3000)
+
+    def test_unreadable_peer_is_refused_without_a_retry(self, monkeypatch):
+        import socket
+
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ])
+        hand = self._hand()
+        hand._page.url = "https://site.example/"
+        response = MagicMock()
+        response.server_addr.side_effect = PlaywrightError("target closed")
+        hand._page.goto.return_value = response
+
+        with pytest.raises(PrivateNetworkError):
+            hand.goto("https://site.example/")
+        requested = [call.args[0] for call in hand._page.goto.call_args_list]
+        assert requested == ["https://site.example/", "about:blank"]

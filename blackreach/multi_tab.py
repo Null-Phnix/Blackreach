@@ -10,7 +10,6 @@ Provides multi-tab browser management:
 
 import asyncio
 import threading
-from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -18,23 +17,6 @@ from typing import Any, Dict, Optional
 
 from blackreach.exceptions import PrivateNetworkError
 from blackreach.ssrf import is_private_landing
-
-
-def _leave_if_private(page: Any, requested_url: str) -> None:
-    """Blank a tab that shows a private page the caller did not ask for, then raise.
-
-    Callers read tabs even after a failed navigation, so a tab that cannot be
-    blanked is closed.
-    """
-    landed = page.url
-    if not is_private_landing(landed, requested_url):
-        return
-    try:
-        page.goto("about:blank", wait_until="commit")
-    except Exception:
-        with suppress(Exception):
-            page.close()
-    raise PrivateNetworkError(landed)
 
 
 class TabStatus(Enum):
@@ -328,7 +310,7 @@ class SyncTabManager:
                 page.goto(url)
             finally:
                 # A failed load can follow a committed navigation.
-                _leave_if_private(page, url)
+                self._leave_if_private(tab_id, page, url)
             with self._lock:
                 if tab_id in self.tabs:
                     tab.current_url = url
@@ -351,10 +333,25 @@ class SyncTabManager:
         with self._lock:
             tab = self.tabs[tab_id]
             page, requested = tab.page, tab.requested_url
-        _leave_if_private(page, requested)
+        self._leave_if_private(tab_id, page, requested)
         result = {"html": page.content(), "title": page.title(), "url": page.url}
-        _leave_if_private(page, requested)
+        self._leave_if_private(tab_id, page, requested)
         return result
+
+    def _leave_if_private(self, tab_id: str, page: Any, requested_url: str) -> None:
+        """Blank a tab that shows a private page the caller did not ask for, then raise.
+
+        Callers read tabs even after a failed navigation, so a tab that cannot
+        be blanked is closed and removed from the pool.
+        """
+        landed = page.url
+        if not is_private_landing(landed, requested_url):
+            return
+        try:
+            page.goto("about:blank", wait_until="commit")
+        except Exception:
+            self.close_tab(tab_id)
+        raise PrivateNetworkError(landed)
 
     def get_status(self) -> Dict:
         """Get overall tab pool status (thread-safe)."""

@@ -1205,3 +1205,15 @@ class TestSyncTabManagerPrivateLandingRaces:
         page.content.side_effect = move
         with pytest.raises(PrivateNetworkError):
             manager.read_tab(tab.tab_id)
+
+
+    def test_tab_that_cannot_be_blanked_is_never_handed_out_again(self):
+        page = Mock()
+        page.url = "http://127.0.0.1:8080/"
+        page.goto.side_effect = [None, RuntimeError("crashed")]
+        manager, tab = self._manager(page)
+
+        assert manager.navigate_in_tab(tab.tab_id, "https://8.8.8.8/start") is False
+        manager.release_tab(tab.tab_id)
+        assert tab.tab_id not in manager.tabs
+        assert manager.get_tab().tab_id != tab.tab_id

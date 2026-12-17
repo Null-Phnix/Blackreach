@@ -233,3 +233,51 @@ def test_session_that_cannot_leave_a_private_page_is_released(tmp_path):
     with pytest.raises(PrivateNetworkError):
         hand.goto("https://8.8.8.8/start")
     assert hand._session is None and session.closed
+
+
+def test_goto_checks_before_popups_and_when_the_wait_fails(tmp_path):
+    from blackreach.exceptions import PrivateNetworkError
+
+    class FailingWait(_MovingSession):
+        def evaluate(self, script):
+            if script != "window.location.href":
+                self.location = self.later
+                raise browser_starsearch.StarSearchError("page went away")
+            return self.location
+
+    hand = Hand(download_dir=tmp_path)
+    hand._session = FailingWait("http://127.0.0.1:9000/")
+    hand._try_dismiss_popups = Mock(side_effect=AssertionError("popups ran on a private page"))
+    hand._wait_for_dynamic_content = lambda: hand._session.evaluate("ready")
+
+    with pytest.raises(PrivateNetworkError):
+        hand.goto("https://8.8.8.8/start")
+    assert hand._session.navigated[-1] == "about:blank"
+
+
+def test_goto_reports_the_location_it_checked(tmp_path):
+    hand = Hand(download_dir=tmp_path)
+    session = _RedirectSession("http://8.8.8.8/final")
+    hand._session = session
+    checked = []
+    original = hand.refuse_private_landing
+
+    def record():
+        checked.append(original())
+        return checked[-1]
+
+    hand.refuse_private_landing = record
+    result = hand.goto("https://8.8.8.8/start", wait_for_content=False, handle_popups=False)
+    assert result["url"] == checked[-1] == "http://8.8.8.8/final"
+
+
+def test_popups_are_not_touched_on_a_page_that_moved_during_the_wait(tmp_path):
+    from blackreach.exceptions import PrivateNetworkError
+
+    hand = Hand(download_dir=tmp_path)
+    hand._session = _MovingSession("http://127.0.0.1:9000/")
+    hand._try_dismiss_popups = Mock()
+
+    with pytest.raises(PrivateNetworkError):
+        hand.goto("https://8.8.8.8/start")
+    hand._try_dismiss_popups.assert_not_called()
