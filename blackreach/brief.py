@@ -47,20 +47,6 @@ _MISSED_QUOTE_CHARS = 120
 OLLAMA_CONTEXT_LIMIT = 4096
 # Three characters a token over-counts web text, so the estimate errs toward leaving text out.
 _CHARS_PER_TOKEN = 3
-# The one Markdown form that is reduced: a plain link, [words](address). The words hold no
-# bracket or backslash. The address is a web or page address (http, https, mailto, "/",
-# "#" or "./") with no quote, bracket, backslash or angle bracket. A space would make it
-# a titled link, which _TITLED_LINK keeps whole. So the text a reduction removes is never
-# a value a reader sees. Each character class stops at the next bracket, so a match
-# attempt never reads past it.
-_PLAIN_LINK = re.compile(
-    r"(?<![\\!\]])\[([^\[\]\\]{1,1000})\]\(((?:https?://|mailto:|/|#|\./|\.\./)[^\"'\[\]()\\<>]{0,2000})\)"
-)
-# Marks that can start code or other literal text spanning lines: a code span or fence,
-# an HTML tag or autolink. Text holding one is not reduced at all.
-_LITERAL_MARKS = ("`", "~~~", "<")
-# A link with a title, whose title could hold link-shaped text. Its line is not reduced.
-_TITLED_LINK = re.compile(r"\]\([^()\s]*\s")
 # Huginn's gap mark, with whatever space surrounds it. Text on its two sides was apart on the page.
 _GAP_SPLIT = re.compile(r"\s*\[\.\.\.\]\s*")
 
@@ -345,7 +331,9 @@ Rules:
 - Each claim cites exactly one source number and carries one exact quote from that source.
 - A quote is at least {_MIN_QUOTE_WORDS} words from one passage's text, or one whole heading from a "Section:" line.
 - A quote never contains "{_GAP}" and never joins two passages.
-- Copy the quote exactly. Do not fix spelling, punctuation or capitals, and do not shorten it.
+- Copy the quote exactly, Markdown included: keep every [, ], (, ), link address, * and `.
+  Do not fix spelling, punctuation or capitals, and do not shorten it.
+- When you can, choose a quote with no link or other Markdown in it.
 - A heading counts as what its passage is about: a date or name in a heading may support a claim.
 - At most {_MAX_CLAIMS} claims. Prefer claims that answer the question.
 - Where sources disagree, give a claim for each side and list them under disagreements.
@@ -384,32 +372,14 @@ REPLY_SCHEMA = {
 }
 
 
-def visible(text: str) -> str:
-    """Plain Markdown links reduced to the words a reader sees. Nothing else changes.
-
-    Text that holds a code, HTML or autolink mark is left whole, since a link there
-    may be literal text. So is a line indented as code, and a line with a titled link.
-    One pass, so a link nested in another reduces once and the outer one stays.
-    """
-    if any(mark in text for mark in _LITERAL_MARKS):
-        return text
-    return "\n".join(_reduce_line(line) for line in text.split("\n"))
-
-
-def _reduce_line(line: str) -> str:
-    if line.startswith(("    ", "\t")) or _TITLED_LINK.search(line):
-        return line
-    return _PLAIN_LINK.sub(r"\1", line)
-
-
 def _excerpts(text: str) -> list[str]:
-    """The runs of text between gap marks, each reduced on its own, so no reduction joins two."""
-    return [visible(part).strip() for part in _GAP_SPLIT.split(text)]
+    """The runs of text between gap marks. A quote must sit inside one of them."""
+    return [part.strip() for part in _GAP_SPLIT.split(text)]
 
 
 def _source_block(source: Source, token: str) -> str:
     passages = f"\n{_GAP}\n".join(
-        f"Section: {visible(p.heading) or '(none)'}\n" + f"\n{_GAP}\n".join(_excerpts(p.text)) for p in source.passages
+        f"Section: {p.heading or '(none)'}\n" + f"\n{_GAP}\n".join(_excerpts(p.text)) for p in source.passages
     )
     return (
         f"<<SOURCE {source.number} {token}>>\nTitle: {source.title}\nAddress: {source.url}\n"
@@ -506,11 +476,6 @@ def squash(text: str) -> str:
     return " ".join(text.split())
 
 
-def _seen(text: str) -> str:
-    """The form both sides take before a quote is matched: link words, single spaces."""
-    return squash(visible(text))
-
-
 # ---------------------------------------------------------------- checking
 
 
@@ -518,23 +483,9 @@ def _claim_id(item: Any) -> int | None:
     return _int(item.get("id")) if isinstance(item, dict) else None
 
 
-def _found(raw: str, passages: tuple[Passage, ...]) -> tuple[str, str | None]:
-    """The quote as matched, and the heading _locate gives it.
-
-    A quote is first matched as written, so text copied from what the model was
-    shown holds. Only then is a link in the quote reduced.
-    """
-    quote = squash(raw)
-    heading = _locate(quote, passages)
-    if heading is None and _seen(raw) != quote:
-        quote = _seen(raw)
-        heading = _locate(quote, passages)
-    return quote, heading
-
-
 def _holds(passage: Passage, quote: str) -> bool:
     """A quote of the minimum length within one excerpt of the text, or a whole heading of any length."""
-    if quote == _seen(passage.heading):
+    if quote == squash(passage.heading):
         return True
     long_enough = len(quote.split()) >= _MIN_QUOTE_WORDS
     return long_enough and any(quote in squash(excerpt) for excerpt in _excerpts(passage.text))
@@ -546,7 +497,7 @@ def _locate(quote: str, passages: tuple[Passage, ...]) -> str | None:
     The same sentence can sit under two headings. Then no heading is named, since
     the claim might be about either.
     """
-    headings = {_seen(p.heading) for p in passages if _holds(p, quote)}
+    headings = {squash(p.heading) for p in passages if _holds(p, quote)}
     if not headings:
         return None
     return headings.pop() if len(headings) == 1 else ""
@@ -564,10 +515,10 @@ def _drop_reason(item: Any, sources: dict[int, tuple[Passage, ...]], repeated: s
         return "missing claim text or quote"
     if number not in sources:
         return "cites a source that does not exist"
-    quote, heading = _found(quote, sources[number])
+    quote = squash(quote)
     if not quote or _GAP in quote:
         return "empty quote or quote across a gap"
-    if heading is None:
+    if _locate(quote, sources[number]) is None:
         if len(quote.split()) < _MIN_QUOTE_WORDS:
             return f"quote shorter than {_MIN_QUOTE_WORDS} words and not a whole heading"
         return "quote not found in the source it names"
@@ -596,8 +547,8 @@ def check_draft(reply_text: str, evidence: Evidence, question: str, model: str) 
             if isinstance(item, dict) and isinstance(item.get("quote"), str):
                 missed.append(squash(item["quote"])[:200])
             continue
-        quote, heading = _found(item["quote"], passages[item["source"]])
-        heading = heading or ""
+        quote = squash(item["quote"])
+        heading = _locate(quote, passages[item["source"]]) or ""
         renumber[item["id"]] = len(kept) + 1
         kept.append(Claim(len(kept) + 1, squash(item["claim"]), item["source"], quote, heading))
     if not kept:

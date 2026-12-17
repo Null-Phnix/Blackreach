@@ -41,23 +41,12 @@ with a `Section:` line that gives the heading it sits under on the page. A
 heading is shown only when Huginn's passage places add up exactly to the text
 it sent. Otherwise the source is one passage with no heading.
 
-One Markdown form is shown to the model as its visible words: a plain link,
-`[half-life](https://example.org/x)`, which becomes `half-life`. Its words hold
-no bracket or backslash. Its address starts with `http://`, `https://`,
-`mailto:`, `/`, `#`, `./` or `../` and holds no space, quote, bracket,
-backslash or angle bracket, so a reduction only ever removes an address.
-Everything else stays exactly as the page wrote it: images, links with a
-title, links over two lines, the outer link of a nested pair, links with
-marks in their words, and links to anything that is not an address. Text
-that holds a backtick, a `~~~` fence or a `<` is not reduced at all, since
-a link there may be code or part of an HTML tag or autolink. Neither is a
-line indented as code. A quote that leaves out such link syntax does not
-match and is dropped, which is the safe side. A quote is first matched as
-written, so a copy of the text the model was shown holds. Only then is a
-link in the quote reduced. The text is cut at each `[...]` gap mark before
-any reduction, so no reduction can join text that was apart on the page.
-One regular expression does the reduction, and no part of it reads past the
-next bracket, so a page full of brackets cannot slow it down. The model must answer in JSON: each claim names one source
+The model sees the page text exactly as Huginn sent it, Markdown included.
+It is told to copy a quote exactly, keeping every bracket, link address and
+mark, and to choose a sentence with no link in it when it can. A quote that
+leaves out link syntax is not on the page, so it is dropped. Code once
+reduced links to their words, but each version of that rule changed some
+other Markdown text it should have kept, so it was removed. The model must answer in JSON: each claim names one source
 number and copies one exact quote. With Ollama the reply is held to a JSON
 schema, so the model cannot send broken JSON.
 
@@ -71,10 +60,9 @@ Code keeps a claim only when all of these hold:
 - the quote is either at least four words inside one passage of that
   source, or one whole section heading of that source, of any length. A
   quote that is real but sits in another source is dropped;
-- before matching, both the quote and the page text have plain links
-  reduced to their visible words and whitespace collapsed. Only plain link
-  syntax and whitespace are ignored. Every word, digit, capital and punctuation
-  mark must match exactly. The brief prints the visible words.
+- before matching, whitespace is collapsed on both sides. Only whitespace
+  is ignored. Every word, digit, capital and punctuation
+  mark must match exactly. The brief prints the quote as matched.
 
 A kept claim names the heading of the passage its quote came from, so a date
 or a name that sits in a heading reaches the reader. When the same quote sits

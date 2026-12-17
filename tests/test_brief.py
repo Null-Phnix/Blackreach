@@ -454,84 +454,30 @@ def sectioned(*parts):
     return text, places
 
 
-def test_link_syntax_is_ignored_on_both_sides_and_the_brief_prints_the_words(huginn):
+
+def test_a_quote_keeps_link_syntax_exactly(huginn):
+    # Only whitespace is ignored. A quote that leaves out link syntax is not on the page.
     huginn.body = huginn_answer(LINKED)
     FakeModel.reply = draft(
-        claim(1, 1, "Carbon-14 has a half-life of 5,730 years"),
-        claim(2, 1, "a [half-life](https://example.org/other) of 5,730 years"),
+        claim(1, 1, "Carbon-14 has a [half-life](https://example.org/wiki/Half-life)  of\n5,730 years"),
+        claim(2, 1, "Carbon-14 has a half-life of 5,730 years"),
     )
     run_brief()
     text = Path("out.md").read_text()
-    assert '> "`Carbon-14 has a half-life of 5,730 years`"' in text
-    assert '> "`a half-life of 5,730 years`"' in text
-    assert "example.org/wiki" not in text and "2 kept, 0 dropped" in text
-    assert "Carbon-14 has a half-life of 5,730 years (i.e., half of it)." in FakeModel.prompts[0][1]
+    assert "1 kept, 1 dropped: 1 quote not found in the source it names" in text
+    assert '> "`Carbon-14 has a [half-life](https://example.org/wiki/Half-life) of 5,730 years`"' in text
+    assert LINKED in FakeModel.prompts[0][1]
+    system_prompt = FakeModel.prompts[0][0]
+    assert "Markdown included" in system_prompt and "no link or other Markdown" in system_prompt
 
 
-@pytest.mark.parametrize("quote", ["of 5,730 years (i.e. half of it)", "has a half-life of 5730 years", "Has a half-life of 5,730 years"])
-def test_only_link_syntax_is_ignored(huginn, quote):
-    # Punctuation, digits and capitals still have to match exactly.
+@pytest.mark.parametrize("quote", ["of 5,730 years (i.e. half of it)", "has a [half-life](https://example.org/wiki/Half-life) of 5730 years", "Has a [half-life](https://example.org/wiki/Half-life) of"])
+def test_only_whitespace_is_ignored(huginn, quote):
+    # Punctuation, digits, capitals and Markdown still have to match exactly.
     huginn.body = huginn_answer(LINKED)
-    FakeModel.reply = draft(claim(1, 1, "Carbon-14 has a half-life of 5,730 years"), claim(2, 1, quote))
+    FakeModel.reply = draft(claim(1, 1, "of 5,730 years (i.e., half of it)."), claim(2, 1, quote))
     run_brief()
     assert "1 quote not found in the source it names" in Path("out.md").read_text()
-
-
-@pytest.mark.parametrize(("text", "shown"), [
-    ("A [plain link](https://x.org/a?b=1#c) here.", "A plain link here."),
-    ("[one](http://x.org) [two](/b) [three](#c) [four](./d) [five](../e) [six](mailto:a@x.org)", "one two three four five six"),
-    ("[outer [inner](/u) words](/v)", "[outer inner words](/v)"),
-    ("Code    [line](/u) inside a line.", "Code    line inside a line."),
-])
-def test_a_plain_link_becomes_its_words(text, shown):
-    assert brief.visible(text) == shown
-
-
-H = "https://x.org"
-
-
-@pytest.mark.parametrize("text", [
-    # Not a plain link.
-    f'A [link]({H} "with a title") stays.',
-    f"A [link]({H}/a_(b)) with round brackets stays.",
-    f"An ![image]({H}/a.png) stays.",
-    f"A [link over\ntwo lines]({H}) stays.",
-    f"A [link]({H}\n) stays.",
-    f"See [the [2021] report]({H}) stays.",
-    f"[x][ref]({H}) stays.",
-    rf"An escaped \[label]({H}) stays.",
-    rf"A [a\]({H}) stays.",
-    f"A []({H}) stays.",
-    f'A [a]({H}"t") stays.',
-    f"A [a]({H}'b) stays.",
-    rf"A [a]({H}\v) stays.",
-    f"A [a]({H}>b) stays.",
-    # An address that is not a web or page address.
-    "Set [feature [enabled](false) before starting.",
-    "A [a](u) stays.",
-    "A [a](https:/x) stays.",
-    # Text that may be code or literal.
-    f"Set `feature[enabled]({H})` before the job starts.",
-    f"Run `the following\nfeature[enabled]({H}) before starting the job\nwith care` today.",
-    f"~~~\nfeature[enabled]({H}) before starting the job\n~~~",
-    f"Open <https://example.org/feature[enabled]({H})> before starting the job.",
-    f"Open <code>feature[enabled]({H})</code> today.",
-    f"    feature[enabled]({H}) in an indented code block.",
-    f"\tfeature[enabled]({H}) in an indented code block.",
-    f'See [guide](u "feature[enabled]({H})") today.',
-])
-def test_everything_but_a_plain_link_stays_as_written(text):
-    assert brief.visible(text) == text
-
-
-def test_text_copied_from_what_the_model_was_shown_holds(huginn):
-    page = "Read [outer [inner](/u) words](/v) for the whole setup."
-    shown = brief.visible(page)
-    assert shown == "Read [outer inner words](/v) for the whole setup."
-    huginn.body = huginn_answer(page)
-    FakeModel.reply = draft(claim(1, 1, shown), claim(2, 1, "Read outer inner words for the whole setup."))
-    run_brief()
-    assert "1 kept, 1 dropped: 1 quote not found in the source it names" in Path("out.md").read_text()
 
 
 def test_passages_are_cut_at_the_places_huginn_gives():
@@ -738,15 +684,13 @@ def test_a_code_span_quote_must_keep_its_text(huginn):
     assert "1 kept, 1 dropped: 1 quote not found in the source it names" in Path("out.md").read_text()
 
 
-def test_no_reduction_joins_text_across_a_gap_mark(huginn):
-    # A link title may not run over a line, and the text is cut at gap marks before any reduction.
+def test_no_quote_joins_text_across_a_gap_mark(huginn):
     page = 'Revenue rose [sharply](u "old\n\n[...]\n\nnew") last year.'
     huginn.body = huginn_answer(page)
     FakeModel.reply = draft(claim(1, 1, "Revenue rose sharply last year."), rests_on=())
     output = run_brief(exit_code=1)
     assert "quote not found in the source it names" in output
     assert all("[...]" not in part for part in brief._excerpts(page))
-    assert brief.visible('[sharply](u "old\nnew")') == '[sharply](u "old\nnew")'
 
 
 @pytest.mark.parametrize("places", [
@@ -816,42 +760,3 @@ def test_a_sentence_under_two_headings_names_neither(huginn):
 # ---------------------------------------------------------------- review of revision 2
 
 
-def test_a_link_on_a_line_with_a_backtick_stays_and_its_quote_must_match(huginn):
-    page = r"Type \` then `feature[enabled](false)` before the job starts."
-    huginn.body = huginn_answer(page)
-    FakeModel.reply = draft(
-        claim(1, 1, "then `feature[enabled](false)` before the job"),
-        claim(2, 1, "then `featureenabled` before the job"),
-    )
-    run_brief()
-    assert "1 kept, 1 dropped: 1 quote not found in the source it names" in Path("out.md").read_text()
-
-
-@pytest.mark.parametrize("page", [
-    "`" * 50_000 + " no closing run",
-    "".join("`" * (n % 60 + 1) + " x " for n in range(20_000)),
-    "[" * 50_000 + "](",
-    "![" * 25_000,
-    "[a](" * 25_000,
-    ("[" + "a" * 999) * 100,
-    ("[a](" + "b" * 1_999) * 50,
-    "".join("[a](" + "y" * 50 + ' "t' for _ in range(5_000)),
-])
-def test_hostile_runs_of_marks_are_read_in_linear_time(page):
-    import time
-
-    started = time.monotonic()
-    shown = brief.visible(page)
-    assert time.monotonic() - started < 2.0
-    assert shown == page  # None of these is a link, so nothing changes.
-
-
-def test_a_link_with_marks_stays_and_a_quote_of_its_words_is_dropped(huginn):
-    page = 'Read [the guide](https://example.org/guide "Guide") for the whole setup.'
-    huginn.body = huginn_answer(page)
-    FakeModel.reply = draft(
-        claim(1, 1, 'Read [the guide](https://example.org/guide "Guide") for the whole setup.'),
-        claim(2, 1, "Read the guide for the whole setup."),
-    )
-    run_brief()
-    assert "1 kept, 1 dropped: 1 quote not found in the source it names" in Path("out.md").read_text()
