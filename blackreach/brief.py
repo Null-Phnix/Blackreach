@@ -9,11 +9,11 @@ in what a page said.
 from __future__ import annotations
 
 import html
+import http.client
 import json
 import os
 import re
 import secrets
-import socket
 import tempfile
 import urllib.error
 import urllib.request
@@ -29,6 +29,7 @@ _HUGINN_TIMEOUT = 180
 _MAX_ERROR_CHARS = 300
 _MIN_QUOTE_WORDS = 4
 _MAX_CLAIMS = 12
+_INCOMPATIBLE = "Huginn's evidence answer does not have the expected shape. Update Huginn or Blackreach."
 # Huginn joins separate passages with this mark. A quote across it was never one sentence.
 _GAP = "[...]"
 
@@ -132,10 +133,11 @@ def fetch_evidence(
             raw = response.read()
     except urllib.error.HTTPError as exc:
         raise BriefError(_http_error_message(exc, base_url)) from None
-    except (urllib.error.URLError, socket.timeout, ConnectionError) as exc:
-        reason = getattr(exc, "reason", exc)
+    except (OSError, http.client.HTTPException) as exc:
+        # URLError and timeouts are OSError. HTTPException covers a body cut short.
+        reason = getattr(exc, "reason", None) or type(exc).__name__
         raise BriefError(
-            f"Cannot reach Huginn at {base_url} ({reason}). Start Huginn or set HUGINN_URL."
+            f"Cannot read an answer from Huginn at {base_url} ({reason}). Start Huginn or set HUGINN_URL."
         ) from None
     read_at = datetime.now().astimezone()
     try:
@@ -166,28 +168,47 @@ def _http_error_message(exc: urllib.error.HTTPError, base_url: str) -> str:
 
 def _evidence_from(payload: Any, read_at: datetime) -> Evidence:
     if not isinstance(payload, dict) or not isinstance(payload.get("success"), bool):
-        raise BriefError("Huginn's evidence answer has an unknown shape. Update Huginn or Blackreach.")
-    unread = [
-        Unread(str(item.get("url", "")), str(item.get("reason", "")))
-        for item in payload.get("skipped") or []
-        if isinstance(item, dict)
-    ]
+        raise BriefError(_INCOMPATIBLE)
+    unread = _unread_from(payload.get("skipped"))
     if not payload["success"]:
         error = str(payload.get("error") or "Huginn found no evidence")[:_MAX_ERROR_CHARS]
         code = payload.get("error_code") or "no_evidence"
         raise BriefError(f"No usable evidence: {error} ({code}).{_unread_lines(unread)}")
-    sources = _sources_from(payload.get("sources") or [])
+    if not isinstance(payload.get("sources"), list):
+        raise BriefError(_INCOMPATIBLE + " It reported success but sent no list of sources.")
+    sources = _sources_from(payload["sources"])
     if not sources:
         raise BriefError(f"No usable evidence: every page Huginn returned was empty.{_unread_lines(unread)}")
     return Evidence(sources, unread, read_at)
+
+
+def _unread_from(items: Any) -> list[Unread]:
+    """The pages Huginn could not read. A malformed list is an error, never an empty one."""
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise BriefError(_INCOMPATIBLE + " Its list of unread pages is not a list.")
+    unread = []
+    for item in items:
+        if not isinstance(item, dict) or not _is_text(item.get("url")) or not _is_text(item.get("reason")):
+            raise BriefError(_INCOMPATIBLE + " An unread page has no address or reason.")
+        unread.append(Unread(item["url"], item["reason"]))
+    return unread
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _sources_from(items: list[Any]) -> list[Source]:
     """Number the pages that have text, from 1, in Huginn's order."""
     sources: list[Source] = []
     for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("url"), str) or not isinstance(item.get("text"), str):
-            raise BriefError("Huginn returned a source with no address or text. Update Huginn or Blackreach.")
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            raise BriefError(_INCOMPATIBLE + " A source has no text.")
+        if not _is_text(item.get("url")) or not item["url"].startswith(("https://", "http://")):
+            # A citation the reader cannot open is no citation.
+            raise BriefError(_INCOMPATIBLE + " A source has no usable web address.")
         if item["text"].strip():
             title = str(item.get("title") or "")
             sources.append(Source(len(sources) + 1, item["url"], title, item["text"], item.get("cached") is True))
@@ -260,8 +281,11 @@ def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _int_list(value: Any) -> list[int]:
-    return [n for n in (value if isinstance(value, list) else []) if _int(n) is not None]
+def _references(value: Any) -> list[int] | None:
+    """A list of claim ids, or None when the list or any entry in it is malformed."""
+    if not isinstance(value, list) or any(_int(n) is None for n in value):
+        return None
+    return value
 
 
 def squash(text: str) -> str:
@@ -272,13 +296,17 @@ def squash(text: str) -> str:
 # ---------------------------------------------------------------- checking
 
 
-def _drop_reason(item: Any, sources: dict[int, str], seen: set[int]) -> str | None:
+def _claim_id(item: Any) -> int | None:
+    return _int(item.get("id")) if isinstance(item, dict) else None
+
+
+def _drop_reason(item: Any, sources: dict[int, str], repeated: set[int]) -> str | None:
     """Why a drafted claim cannot be kept, or None when its quote is in its source."""
     if not isinstance(item, dict):
         return "not a claim object"
-    claim_id, number = _int(item.get("id")), _int(item.get("source"))
+    claim_id, number = _claim_id(item), _int(item.get("source"))
     quote, text = item.get("quote"), item.get("claim")
-    if claim_id is None or claim_id in seen:
+    if claim_id is None or claim_id in repeated:
         return "missing or repeated claim id"
     if not isinstance(text, str) or not text.strip() or not isinstance(quote, str):
         return "missing claim text or quote"
@@ -302,8 +330,10 @@ def check_draft(reply_text: str, evidence: Evidence, question: str, model: str) 
     kept: list[Claim] = []
     renumber: dict[int, int] = {}
     dropped: dict[str, int] = {}
+    ids = [_claim_id(item) for item in reply["claims"]]
+    repeated = {n for n in ids if n is not None and ids.count(n) > 1}
     for item in reply["claims"]:
-        reason = _drop_reason(item, texts, set(renumber))
+        reason = _drop_reason(item, texts, repeated)
         if reason:
             dropped[reason] = dropped.get(reason, 0) + 1
             continue
@@ -338,7 +368,7 @@ def _nothing_survived(proposed: int, dropped: dict[str, int]) -> str:
 def _checked_answer(reply: dict[str, Any], renumber: dict[int, int]) -> tuple[str | None, list[int]]:
     """The short answer stands only when every claim it rests on survived."""
     text = reply.get("answer")
-    rests_on = _int_list(reply.get("answer_claims"))
+    rests_on = _references(reply.get("answer_claims"))
     if not isinstance(text, str) or not text.strip() or not rests_on:
         return None, []
     if any(n not in renumber for n in rests_on):
@@ -349,12 +379,16 @@ def _checked_answer(reply: dict[str, Any], renumber: dict[int, int]) -> tuple[st
 def _checked_disagreements(
     raw: Any, renumber: dict[int, int], kept: list[Claim]
 ) -> tuple[list[Disagreement], int]:
-    """Keep a disagreement only when kept claims from two or more sources remain on it."""
+    """Keep a disagreement only when kept claims from two or more sources remain on it.
+
+    A malformed reference list loses the whole disagreement.
+    """
     found, lost = [], 0
     for item in raw if isinstance(raw, list) else []:
         about = item.get("about") if isinstance(item, dict) else None
-        claims = sorted({renumber[n] for n in _int_list(item.get("claims")) if n in renumber}) if isinstance(item, dict) else []
-        if isinstance(about, str) and about.strip() and len({kept[n - 1].source for n in claims}) >= 2:
+        refs = _references(item.get("claims")) if isinstance(item, dict) else None
+        claims = sorted({renumber[n] for n in refs or [] if n in renumber})
+        if _is_text(about) and refs is not None and len({kept[n - 1].source for n in claims}) >= 2:
             found.append(Disagreement(squash(about), claims))
         else:
             lost += 1
@@ -369,12 +403,15 @@ def make_brief(question: str, evidence: Evidence, model: _Model, model_name: str
 
 # ---------------------------------------------------------------- rendering
 
-_MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]<>|#!])")
-
-
 def _md(text: str) -> str:
-    """Page and model text shown as plain text, never as links, HTML or headings."""
-    return _MARKDOWN_SPECIAL.sub(r"\\\1", squash(text))
+    """Page and model text as a code span: shown exactly, never as a link, entity, HTML or emphasis."""
+    text = squash(text)
+    if not text:
+        return ""
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    # CommonMark strips one space from each end, so a backtick at an edge needs one.
+    pad = " " if text[0] == "`" or text[-1] == "`" else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
 
 
 def _checks_line(brief: Brief) -> str:
@@ -519,12 +556,23 @@ def refuse_existing(path: Path, *, overwrite: bool) -> None:
     """Fail before any paid work when the file cannot be written."""
     if not path.parent.is_dir():
         raise BriefError(f"The folder {path.parent} does not exist. Create it first.")
-    if path.exists() and not overwrite:
+    # lexists, so a dangling symlink also counts as taken.
+    if os.path.lexists(path) and not overwrite:
         raise BriefError(f"{path} already exists. Pass --force to replace it, or choose another --output.")
 
 
 def save(path: Path, data: bytes, *, overwrite: bool) -> None:
-    """Write the file whole or not at all. Without overwrite, never replace a file."""
+    """Write the file whole or not at all. Without overwrite, never replace a file.
+
+    Raises BriefError naming the path when the file cannot be written.
+    """
+    try:
+        _write_new(path, data, overwrite=overwrite)
+    except OSError as exc:
+        raise BriefError(f"Could not write {path}: {exc.strerror or type(exc).__name__}.") from None
+
+
+def _write_new(path: Path, data: bytes, *, overwrite: bool) -> None:
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".part")
     try:
         with os.fdopen(handle, "wb") as stream:

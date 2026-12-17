@@ -1,5 +1,6 @@
 """The cited brief: only quotes that are really in the named source reach the file."""
 
+import errno
 import json
 import threading
 from datetime import datetime
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from markdown_it import MarkdownIt
 
 from blackreach import api, brief, cli
 
@@ -31,6 +33,7 @@ class FakeHuginn:
 
     def __init__(self):
         self.status, self.body, self.headers = 200, huginn_answer(PAGE_ONE, PAGE_TWO), {}
+        self.cut_short = False
         self.requests = []
         fake = self
 
@@ -42,9 +45,11 @@ class FakeHuginn:
                 self.send_response(fake.status)
                 for name, value in fake.headers.items():
                     self.send_header(name, value)
-                self.send_header("Content-Length", str(len(data)))
+                # A cut-off answer promises more bytes than it sends, then closes.
+                self.send_header("Content-Length", str(len(data) + 100 * fake.cut_short))
                 self.end_headers()
                 self.wfile.write(data)
+                self.close_connection = True
 
             def do_GET(self):
                 fake.requests.append((self.path, dict(self.headers), None))
@@ -85,6 +90,10 @@ def huginn(monkeypatch, tmp_path):
     server.server.shutdown()
 
 
+def rendered(markdown):
+    return MarkdownIt("commonmark").render(markdown)
+
+
 def claim(claim_id, source, quote, text="A claim."):
     return {"id": claim_id, "claim": text, "source": source, "quote": quote}
 
@@ -106,10 +115,10 @@ def test_brief_keeps_a_true_quote_and_lists_sources(huginn):
     FakeModel.reply = draft(GOOD)
     run_brief()
     text = Path("out.md").read_text()
-    assert '> "opened to traffic in May 1931"' in text
-    assert "1. A claim. [1]" in text
-    assert "It opened in 1931. (claims 1)" in text
-    assert "2. Page 2. https://example.org/2 (read " in text
+    assert '> "`opened to traffic in May 1931`"' in text
+    assert "1. `A claim.` [1]" in text
+    assert "`It opened in 1931.` (claims 1)" in text
+    assert "2. `Page 2`. `https://example.org/2` (read " in text
     path, headers, body = huginn.requests[0]
     assert path == "/v1/evidence" and headers["Authorization"] == f"Bearer {KEY}"
     assert body == {"query": QUESTION, "max_sources": 5}
@@ -135,7 +144,7 @@ def test_quote_under_the_wrong_source_number_is_dropped(huginn):
 def test_whitespace_differences_still_match(huginn):
     FakeModel.reply = draft(claim(1, 2, "the bridge opened in June 1932, a year later"))
     run_brief()
-    assert '> "the bridge opened in June 1932, a year later"' in Path("out.md").read_text()
+    assert '> "`the bridge opened in June 1932, a year later`"' in Path("out.md").read_text()
 
 
 @pytest.mark.parametrize("quote", ["May 1931", "four years of work. [...] It carries two lanes."])
@@ -160,10 +169,11 @@ def test_hostile_page_text_cannot_change_path_question_or_sources(huginn):
     run_brief()
     text = Path("out.md").read_text()
     assert not Path("/tmp/owned.md").exists()
-    assert text.startswith(f"# Brief: {QUESTION}")
+    assert text.startswith(f"# Brief: `{QUESTION}`")
     assert "1 cites a source that does not exist" in text
-    assert "[the offer](https" not in text and "<script>" not in text
-    assert r"\[the offer\]" in text
+    page = rendered(text)
+    assert "<a " not in page and "<script>" not in page
+    assert "<code>See [the offer](https://evil.example/x) &lt;script&gt;alert(1)&lt;/script&gt;</code>" in page
     system_prompt, message = FakeModel.prompts[0]
     assert "untrusted data" in system_prompt
     token = message.split("carry the token ")[1].split(" ")[0]
@@ -187,7 +197,7 @@ def test_disagreement_shows_both_sides(huginn):
     )
     run_brief()
     text = Path("out.md").read_text()
-    assert "## Where the sources disagree\n\n- The opening year\n  - Claim 1 [1]: A claim.\n  - Claim 2 [2]: Opened in 1932." in text
+    assert "## Where the sources disagree\n\n- `The opening year`\n  - Claim 1 [1]: `A claim.`\n  - Claim 2 [2]: `Opened in 1932.`" in text
 
 
 def test_disagreement_with_a_dropped_side_is_left_out(huginn):
@@ -261,7 +271,7 @@ def test_unread_pages_are_listed_with_the_reason(huginn):
     huginn.body = huginn_answer(PAGE_ONE, skipped=[("https://example.org/pdf", "HTTP 404")])
     FakeModel.reply = draft(GOOD)
     run_brief()
-    assert "## Pages that could not be read\n\n- https://example.org/pdf: HTTP 404" in Path("out.md").read_text()
+    assert "## Pages that could not be read\n\n- `https://example.org/pdf`: `HTTP 404`" in Path("out.md").read_text()
 
 
 def test_named_pages_are_sent_instead_of_a_search(huginn):
@@ -297,3 +307,92 @@ def test_pages_with_only_blank_text_are_no_evidence(huginn):
     huginn.body = huginn_answer("   \n ")
     assert "every page Huginn returned was empty" in run_brief(exit_code=1)
     assert not FakeModel.prompts
+
+
+@pytest.mark.parametrize("reference", ["2", True, 1.0, None])
+def test_answer_with_a_malformed_reference_is_not_shown(huginn, reference):
+    # True and 1.0 equal the id 1 in Python, and "2" would otherwise be dropped quietly.
+    FakeModel.reply = draft(GOOD, claim(2, 1, "opened in 1950 after a vote"), rests_on=(reference,))
+    run_brief()
+    assert "It opened in 1931." not in Path("out.md").read_text()
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_repeated_claim_id_is_dropped_in_either_order(huginn, order):
+    pair = [GOOD, claim(1, 1, "opened to traffic in April 1930")][::order]
+    FakeModel.reply = draft(*pair, claim(2, 2, "the bridge opened in June 1932"))
+    run_brief()
+    text = Path("out.md").read_text()
+    assert "2 missing or repeated claim id" in text
+    assert "May 1931" not in text and "No short answer" in text
+
+
+def test_disagreement_with_a_malformed_reference_is_left_out(huginn):
+    FakeModel.reply = draft(
+        GOOD,
+        claim(2, 2, "the bridge opened in June 1932", text="Opened in 1932."),
+        disagreements=[{"about": "The opening year", "claims": [1, 2, None]}],
+    )
+    run_brief()
+    assert "1 disagreement(s) left out" in Path("out.md").read_text()
+
+
+def test_markdown_shows_outside_text_exactly(huginn):
+    tricky = "A &gt; B is false, see https://evil.example/x and ~~gone~~ with `ticks` and *stars*"
+    huginn.body = huginn_answer(tricky)
+    FakeModel.reply = draft(claim(1, 1, tricky, text="`edge` &amp; www.evil.example"), answer="")
+    run_brief()
+    page = rendered(Path("out.md").read_text())
+    assert "<a " not in page and "<em>" not in page and "<del>" not in page
+    assert "A &amp;gt; B is false, see https://evil.example/x and ~~gone~~ with `ticks` and *stars*" in page
+    assert "<code>`edge` &amp;amp; www.evil.example</code>" in page
+
+
+@pytest.mark.parametrize("url", ["", "   ", "javascript:alert(1)", None])
+def test_source_without_a_usable_address_stops_before_the_model(huginn, url):
+    huginn.body = huginn_answer(PAGE_ONE)
+    huginn.body["sources"][0]["url"] = url
+    assert "A source has no usable web address" in run_brief(exit_code=1)
+    assert not FakeModel.prompts and not Path("out.md").exists()
+
+
+@pytest.mark.parametrize("field, value", [("sources", 1), ("sources", None), ("skipped", True), ("skipped", [{"url": 1}])])
+def test_malformed_evidence_is_a_clear_error(huginn, field, value):
+    huginn.body[field] = value
+    assert "does not have the expected shape" in run_brief(exit_code=1)
+    assert not FakeModel.prompts and not Path("out.md").exists()
+
+
+def test_missing_sources_field_is_not_read_as_empty_pages(huginn):
+    del huginn.body["sources"]
+    output = run_brief(exit_code=1)
+    assert "sent no list of sources" in output and "empty" not in output
+
+
+def test_answer_cut_short_is_a_clear_error(huginn):
+    huginn.cut_short = True
+    output = run_brief(exit_code=1)
+    assert "Cannot read an answer from Huginn" in output and "IncompleteRead" in output
+    assert not FakeModel.prompts and not Path("out.md").exists()
+
+
+def test_dangling_symlink_counts_as_an_existing_file(huginn):
+    Path("out.md").symlink_to("nowhere.md")
+    assert "out.md already exists" in run_brief(exit_code=1)
+    assert not huginn.requests and Path("out.md").is_symlink()
+
+
+def test_write_failure_names_the_path_and_leaves_nothing(huginn, monkeypatch):
+    def full_disk(_):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(brief.os, "fsync", full_disk)
+    FakeModel.reply = draft(GOOD)
+    assert "Could not write out.md: No space left on device." in run_brief(exit_code=1)
+    assert list(Path(".").iterdir()) == []
+
+
+def test_more_than_twenty_pages_is_a_usage_error(huginn):
+    pages = [arg for n in range(21) for arg in ("--url", f"https://example.org/{n}")]
+    assert "Give at most 20 pages" in run_brief(*pages, exit_code=2)
+    assert not huginn.requests

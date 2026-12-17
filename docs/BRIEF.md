@@ -41,6 +41,8 @@ one exact quote.
 
 Code keeps a claim only when all of these hold:
 
+- its id appears once in the reply. Two claims with the same id are both
+  dropped, since a reference to that id could mean either;
 - the source number is one Huginn returned;
 - the quote has at least four words and does not contain `[...]`, the mark
   Huginn puts between separate passages;
@@ -48,13 +50,16 @@ Code keeps a claim only when all of these hold:
   nothing else changed. A quote that is real but sits in another source is
   dropped.
 
-The short answer is shown only when every claim it rests on survived.
-A disagreement is shown only when kept claims from two or more sources remain
-on it. The brief's "Checks" section counts what was dropped and why.
+The short answer is shown only when every claim it rests on survived and
+each reference is a whole number. A disagreement is shown only when its
+references are all whole numbers and kept claims from two or more sources
+remain on it. The brief's "Checks" section counts what was dropped and why.
 
 The output path, the question and the source list come from your command and
-from Huginn, never from the model. Page and model text is escaped in the
-Markdown and the PDF, so a page cannot add links, HTML or headings.
+from Huginn, never from the model. In the Markdown, every piece of page and
+model text sits in a code span, so it shows exactly as written: no link,
+entity, HTML, emphasis or heading can come from a page. The PDF escapes the
+same text as HTML.
 
 ## The file
 
@@ -79,10 +84,17 @@ The command exits 1 and writes nothing when:
 - The model's reply is not the agreed JSON.
 - Huginn answers 404 for `/v1/evidence`. That Huginn is older than the
   endpoint: update it.
-- Huginn refuses the key, cannot be reached, or answers with a redirect.
-  A redirect is never followed, so the key is not sent anywhere else.
-- The output file exists and `--force` was not given. This is checked before
-  Huginn or the model is asked, so nothing is spent.
+- Huginn refuses the key, cannot be reached, cuts its answer short, or
+  answers with a redirect. A redirect is never followed, so the key is not
+  sent anywhere else.
+- Huginn's answer does not have the expected shape, or a source has no
+  `http` or `https` address. A citation the reader cannot open is refused.
+- The file cannot be written, for example a full disk. The message names the
+  path, and no partial file is left.
+- The output file exists and `--force` was not given. A symlink at that
+  name counts, even one that points nowhere. This is checked before Huginn or
+  the model is asked, so nothing is spent.
+- More than 20 `--url` pages are given. This exits 2, as a usage error.
 
 ## What it does not prove
 

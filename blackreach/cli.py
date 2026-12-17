@@ -666,6 +666,8 @@ def brief_command(question, output, pdf, force, sources, urls, provider, model):
     from blackreach import api, brief
     from blackreach.llm import LLM
 
+    if len(urls) > 20:
+        raise click.BadParameter("Give at most 20 pages.", param_hint="--url")
     started = time.monotonic()
     path = output or brief.default_path(question, ".pdf" if pdf else ".md", datetime.now())
     try:
