@@ -692,7 +692,9 @@ def brief_command(question, output, pdf, force, sources, urls, provider, model):
             limit = brief.OLLAMA_CONTEXT_LIMIT
             llm_config = dataclasses.replace(llm_config, max_tokens=brief.ANSWER_TOKENS)
         llm = LLM(llm_config)
-        result = brief.make_brief(question, evidence, llm, f"{provider} {model}", context_limit=limit)
+        result = brief.make_brief(
+            question, evidence, llm, f"{provider} {model}", context_limit=limit, log=lambda line: click.echo(line, err=True)
+        )
         page = brief.render_html(result) if pdf else brief.render_markdown(result)
         data = brief.print_pdf(page) if pdf else page.encode("utf-8")
         brief.save(path, data, overwrite=force)

@@ -64,6 +64,26 @@ Code keeps a claim only when all of these hold:
   is ignored. Every word, digit, capital and punctuation
   mark must match exactly. The brief prints the quote as matched.
 
+Two more checks follow for a claim whose quote holds:
+
+- Every number and month in the claim must be in its quote or its heading.
+  `1,000` and `1000` count as the same number, and `1989-11-09` names
+  November. Nothing else is read as the same: `5,730` is not in
+  `5700±30`, and the word "four" is not the digit 4. A number or month that
+  the question itself names is allowed, since it names the subject:
+  "carbon-14" needs no 14 in the quote. This costs no model time.
+- The model is asked once more for each remaining claim, alone. It sees only
+  the question, the claim, the quote and its heading, never the rest of the
+  page or the other claims, and answers `supports` yes or no with a short
+  reason. A no drops the claim. A reply that is not the agreed JSON counts
+  as no. A provider error stops the brief, as it does for the draft.
+
+A claim dropped by these two checks is listed under "Checks" with its
+reason, since its quote is real page text. A claim whose quote is not on
+the page is only counted there. The command prints one line on stderr for
+every dropped claim, with its source, reason, claim and quote, and one line
+for each support check with its time. That is the run's log.
+
 A kept claim names the heading of the passage its quote came from, so a date
 or a name that sits in a heading reaches the reader. When the same quote sits
 under two different headings, no heading is named. Huginn's passage places
@@ -71,8 +91,9 @@ must be in page order, without overlap, or the source has no headings. A passage
 out to fit the model's context (see below) is not checked against, since the
 model never saw it.
 
-The short answer is shown only when every claim it rests on survived and
-each reference is a whole number. A disagreement is shown only when its
+The short answer is shown only when every claim it rests on survived,
+each reference is a whole number, and every number and month in it is in
+those claims. A short answer that rounds `5700±30` to `5,730` is not shown. A disagreement is shown only when its
 references are all whole numbers and kept claims from two or more sources
 remain on it. The brief's "Checks" section counts what was dropped and why.
 
@@ -107,14 +128,17 @@ failed run never leaves half a brief.
 The command exits 1 and writes nothing when:
 
 - Huginn finds no usable evidence. The message lists each page it skipped and why.
-- No claim survives the check, or the model finds nothing to claim.
+- No claim survives the checks, or the model finds nothing to claim.
 - The model's reply is not the agreed JSON.
 - The sources do not fit in the model's context even with one passage each.
   Use fewer `--sources`.
 
 When the reply is not the agreed JSON, is cut off at the output limit, or no
-quote survives the check, the model gets one second try. The second prompt
-adds what went wrong, with the quotes that failed. Those quotes came from
+claim survives the checks, the model gets one second try. The second prompt
+adds what went wrong, with the quotes that failed, and says that a quote
+must be a whole sentence or a whole heading. When a claim failed the number
+or support check, it also says the quote must state the claim with every
+number and date. Those quotes came from
 pages, so they sit between fresh random markers, marked as untrusted data,
 and the note is held to the 256 tokens kept for it. There is never more than one second try, and a reply
 with no claims at all gets none. If the second try fails too, the message
@@ -137,9 +161,11 @@ says so and gives the first failure.
 
 ## What it does not prove
 
-The check proves that each quote is on the page as Huginn read it. It does
-not prove that the claim written above the quote says the same thing, or that
-the page is right. Read the quotes, not only the claims.
+The check proves that each quote is on the page as Huginn read it, and that
+each number and month in a claim is in its quote. Whether the quote supports
+the claim is the model's own judgment, made on the quote alone, and a small
+model can get it wrong. Nothing proves the page is right. Read the quotes,
+not only the claims.
 
 ## Context size with Ollama
 
