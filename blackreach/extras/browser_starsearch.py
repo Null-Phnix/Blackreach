@@ -86,6 +86,9 @@ class Hand:
     """
 
     backend_name = "starsearch"
+    # The daemon reports no document id, so a read cannot be tied to the page
+    # that was checked (forge task 996). The agent refuses to read through it.
+    proves_read_document = False
 
     def __init__(
         self,

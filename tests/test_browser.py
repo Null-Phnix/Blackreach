@@ -3244,10 +3244,10 @@ class TestPrivateLandingDocuments:
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
         ])
 
-    def _hand(self, proxy=False):
+    def _hand(self, proxy=False, attempts=1):
         from tests.fake_cdp import attach
 
-        hand = Hand(retry_config=RetryConfig(max_attempts=1, base_delay=0))
+        hand = Hand(retry_config=RetryConfig(max_attempts=attempts, base_delay=0))
         hand._page = MagicMock()
         hand._popups = MagicMock()
         hand._page.url = "about:blank"
@@ -3297,6 +3297,15 @@ class TestPrivateLandingDocuments:
         requested = [call.args[0] for call in hand._page.goto.call_args_list]
         assert requested == ["https://rebind.example/", "about:blank"]
 
+    def test_refused_load_is_not_retried(self):
+        hand, cdp = self._hand(attempts=3)
+        self._goto(hand, cdp, lambda c: c.load("https://rebind.example/", ip="127.0.0.1"), None)
+
+        with pytest.raises(PrivateNetworkError):
+            hand.goto("https://rebind.example/")
+        requested = [call.args[0] for call in hand._page.goto.call_args_list]
+        assert requested == ["https://rebind.example/", "about:blank"]
+
     def test_load_that_commits_then_times_out_on_a_public_server_keeps_its_error(self):
         hand, cdp = self._hand()
         self._goto(hand, cdp, lambda c: c.load("https://rebind.example/"), None)
@@ -3327,6 +3336,19 @@ class TestPrivateLandingDocuments:
             hand.refuse_private_landing()
         # The page shows the public document again, so it is left as it is.
         hand._page.goto.assert_not_called()
+
+    def test_page_that_cannot_be_left_stays_refused(self):
+        # Blanking and closing both fail, so the private page is still shown.
+        # Every later check must refuse it again.
+        hand, cdp = self._hand()
+        hand._requested_url = "https://rebind.example/"
+        cdp.load("https://rebind.example/", ip="127.0.0.1")
+        hand._page.goto.side_effect = PlaywrightError("Target crashed")
+        hand._page.close.side_effect = PlaywrightError("Target crashed")
+
+        for _ in range(3):
+            with pytest.raises(PrivateNetworkError, match="rebind.example"):
+                hand.refuse_private_landing()
 
     def test_page_that_cannot_be_blanked_is_closed(self):
         hand, cdp = self._hand()

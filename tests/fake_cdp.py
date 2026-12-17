@@ -34,12 +34,17 @@ class FakeCDP:
             raise PlaywrightError("Protocol error (Page.getNavigationHistory): Not attached to an active page")
         return {}
 
-    def respond(self, url, ip=PUBLIC_IP, loader=None, service_worker=False, frame="main"):
-        """A document response, as Network.responseReceived reports it."""
+    def respond(self, url, ip=PUBLIC_IP, loader=None, service_worker=False, frame="main", **fields):
+        """A document response, as Network.responseReceived reports it.
+
+        ``ip=None`` leaves the address out. ``fields`` are set on the response
+        as given, so a test can send a null or wrongly typed value.
+        """
         loader = loader or self.new_loader()
         response = {"url": url, "fromServiceWorker": service_worker}
         if ip is not None:
             response["remoteIPAddress"] = ip
+        response.update(fields)
         self.handlers["Network.responseReceived"](
             {"type": "Document", "frameId": frame, "loaderId": loader, "response": response}
         )

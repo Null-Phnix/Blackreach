@@ -66,7 +66,7 @@ read, and a refused page is blanked and its content dropped.
 | --- | --- |
 | Playwright with Chromium | Every main-frame document since the last check, by its address and, on a direct connection, by the IP Chromium reports for the server that sent it. Documents and servers are joined by Chromium's loader id over a CDP session. |
 | Playwright with Firefox or WebKit | These browsers have no CDP, so no server address. On a direct connection every web page is refused. Use Chromium, or a proxy, where only the address is judged. |
-| StarSearch | The location before and after a read. The daemon's egress gateway refuses private addresses before it connects (StarSearch change 946). |
+| StarSearch | The location after each navigation. The daemon's egress gateway refuses private addresses before it connects (StarSearch change 946). The daemon reports no document id, so a read cannot be tied to the page that was checked: the agent stops with an error instead of reading through StarSearch. Forge task 996 adds the document id. |
 
 Behind a proxy the server address is the proxy's, so only the address is
 judged. A page the caller asked for on a private address, such as a local

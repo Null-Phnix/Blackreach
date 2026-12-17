@@ -1261,6 +1261,13 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         refused = self._refuse_private_page(log)
         if refused:
             return refused
+        # A page can go private and back while it is read. A backend that
+        # cannot tie a read to the document it checked is not read at all.
+        if getattr(self.hand, "proves_read_document", True) is False:
+            log("  [The browser cannot prove which page a read came from]")
+            return {"done": False, "fatal": True, "recoverable": False,
+                    "error": "This browser backend cannot tie a page read to the page it checked, "
+                             "so the agent does not read through it. StarSearch needs document ids (forge task 996)."}
 
         # Track current URL for stuck detection
         current_url = self.hand.get_url()

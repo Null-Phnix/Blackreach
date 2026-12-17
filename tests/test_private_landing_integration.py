@@ -86,7 +86,9 @@ def _serve_public(hand, secret_url, monkeypatch, public_peer=True):
         real_peer = browser_landing.LandingLog._peer
 
         def peer(log, document):
-            if log._judge_peer and document.url.startswith(PUBLIC):
+            # Only a document with a real response gets the public address.
+            # A document with none keeps failing as it would in production.
+            if log._judge_peer and document.url.startswith(PUBLIC) and document.loader in log._served:
                 return "93.184.216.34"
             return real_peer(log, document)
 
@@ -346,8 +348,9 @@ def test_hash_and_push_state_changes_are_not_new_documents(hand, secret_url, mon
     hand.page.evaluate("location.hash = 'part'")
     hand.page.evaluate("history.pushState({}, '', '/elsewhere')")
     hand.page.wait_for_url("**/elsewhere")
-    hand.refuse_private_landing()
+    hand.page.evaluate("1")  # a round trip, so every event has arrived
     assert hand._landings._documents == []
+    hand.refuse_private_landing()
 
 
 def test_push_state_while_a_load_is_pending_does_not_refuse_the_load(hand, secret_url, monkeypatch):
@@ -355,9 +358,19 @@ def test_push_state_while_a_load_is_pending_does_not_refuse_the_load(hand, secre
     # way. Chromium reports that as a same-document change, not a document.
     _serve_public(hand, secret_url, monkeypatch)
     hand.goto(f"{PUBLIC}/index.html")
+    events = []
+    session = hand._landings._session
+    session.on("Network.requestWillBeSent",
+               lambda e: events.append("request") if e["request"]["url"].endswith("/slow") else None)
+    session.on("Page.navigatedWithinDocument",
+               lambda e: events.append("same document") if e["url"].endswith("/moved") else None)
+    session.on("Page.frameNavigated",
+               lambda e: events.append("commit") if e["frame"]["url"].endswith("/slow") else None)
     hand.page.evaluate("setTimeout(() => history.pushState({}, '', '/moved'), 100)")
     hand.goto(f"{PUBLIC}/slow")
     assert hand.page.url == f"{PUBLIC}/slow"
+    # The pushState ran on the old page while the load was pending.
+    assert events == ["request", "same document", "commit"]
 
 
 def test_failed_load_shows_an_error_page_with_no_server_and_keeps_its_error(hand):
@@ -450,8 +463,10 @@ def test_firefox_on_a_direct_connection_refuses_a_page_it_cannot_verify(secret_u
     )
     try:
         browser.wake()
-    except Exception as exc:  # The Firefox build may be missing on this machine.
-        pytest.skip(f"Firefox did not start: {type(exc).__name__}")
+    except Exception as exc:
+        if "Executable doesn't exist" not in str(exc):
+            raise
+        pytest.skip("The Firefox build is not installed")
     try:
         _serve_public(browser, secret_url, monkeypatch, public_peer=False)
         with pytest.raises(PrivateNetworkError):

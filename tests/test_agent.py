@@ -1433,11 +1433,21 @@ class TestStepMethod:
         agent._current_goal = "test"
         mock_hand = MagicMock()
         mock_hand.get_url.return_value = "https://example.com/"
-        mock_hand.get_html.return_value = "<html>LOOPBACK-SECRET</html>"
-        mock_hand.refuse_private_landing.side_effect = [
-            None,
-            PrivateNetworkError("http://127.0.0.1:8080/x?token=SECRET"),
-        ]
+        passed_through = []
+
+        def read(**kwargs):
+            # The page goes private and back while it is read.
+            passed_through.append("http://127.0.0.1:8080/x?token=SECRET")
+            return "<html>LOOPBACK-SECRET</html>"
+
+        def check():
+            # Like the landing log: a check refuses the documents shown
+            # since the last check, so only a check after the read refuses.
+            if passed_through:
+                raise PrivateNetworkError(passed_through.pop())
+
+        mock_hand.get_html.side_effect = read
+        mock_hand.refuse_private_landing.side_effect = check
         agent.hand = mock_hand
 
         with patch.object(agent, "check_browser_health", return_value=True):
@@ -1447,6 +1457,8 @@ class TestStepMethod:
         assert result["recoverable"] is True and "private network" in result["error"]
         assert "SECRET" not in result["error"]
         generate.assert_not_called()
+        mock_hand.get_html.assert_called_once()
+        assert mock_hand.refuse_private_landing.call_count == 2
 
     def test_step_restarts_browser_on_health_check_failure(self, tmp_path):
         """_step attempts to restart browser when health check fails."""

@@ -95,8 +95,13 @@ class LandingLog:
 
         def responded(event: Dict[str, Any]) -> None:
             if event.get("type") == "Document" and event.get("frameId") == main:
-                response = event["response"]
-                served = None if response.get("fromServiceWorker") else response.get("remoteIPAddress", "")
+                response = event.get("response") or {}
+                address = response.get("remoteIPAddress")
+                if response.get("fromServiceWorker") is True:
+                    served = None
+                else:
+                    # A missing, null or non-text address cannot be verified.
+                    served = address if isinstance(address, str) else ""
                 self._served[event["loaderId"]] = served
                 if len(self._served) > _MAX_KEPT:
                     del self._served[next(iter(self._served))]
@@ -130,7 +135,9 @@ class LandingLog:
         if current is None or overflowed:
             # The page cannot be read, or too many documents went past.
             return Landing(current.url if current else "", current=True)
-        if self._session is None:
+        # The page shown is judged at every check, so a refused page that
+        # could not be left is refused again until another document replaces it.
+        if current not in documents:
             documents.append(current)
         refused = [d for d in documents if self._refuses(d)]
         if not refused:

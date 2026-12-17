@@ -106,6 +106,9 @@ class Hand:
     - Retry logic with exponential backoff
     """
 
+    # Every document a read passed through is judged by its loader id.
+    proves_read_document = True
+
     def __init__(
         self,
         headless: bool = False,

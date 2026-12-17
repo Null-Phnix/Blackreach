@@ -337,3 +337,46 @@ def test_restart_keeps_the_callers_request_after_reopening_a_page(tmp_path, monk
     assert hand.restart() is True
     hand.goto.assert_called_once_with("https://8.8.8.8/next", wait_for_content=False)
     assert hand._requested_url == "https://8.8.8.8/start"
+
+
+class _ReadSession(_RedirectSession):
+    """A public page whose content records that it was read."""
+
+    def __init__(self):
+        super().__init__("https://8.8.8.8/page")
+        self.reads = 0
+
+    def get_content(self):
+        # A page could go private and back during this read, and the two
+        # location checks around it would both see the public page.
+        self.reads += 1
+        return Mock(html="<p>LOOPBACK-SECRET</p>", text="LOOPBACK-SECRET")
+
+
+def test_agent_does_not_read_through_a_backend_that_cannot_prove_the_document(tmp_path):
+    from unittest.mock import patch
+
+    from blackreach.agent import Agent, AgentConfig
+
+    hand = Hand(download_dir=tmp_path)
+    session = _ReadSession()
+    hand._session = session
+    hand._requested_url = "https://8.8.8.8/page"
+    agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "agent.db"))
+    agent._current_goal = "test"
+    agent.hand = hand
+
+    with patch.object(agent, "check_browser_health", return_value=True):
+        with patch.object(agent.llm, "generate") as generate:
+            result = agent._step("test goal", 1, quiet=True)
+
+    assert result["fatal"] is True and "forge task 996" in result["error"]
+    assert session.reads == 0
+    generate.assert_not_called()
+
+
+def test_each_adapter_says_whether_it_can_prove_the_document_read():
+    from blackreach.browser_playwright import Hand as PlaywrightHand
+
+    assert Hand.proves_read_document is False
+    assert PlaywrightHand.proves_read_document is True

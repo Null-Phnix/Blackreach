@@ -71,6 +71,61 @@ def test_private_document_replaced_by_a_public_one_is_refused_and_named():
     assert landing.url == "https://two.example/secret" and not landing.current
 
 
+@pytest.mark.parametrize("ip", ["127.0.0.1", None])
+def test_a_refused_document_still_shown_is_refused_at_every_check(ip):
+    # Blanking and closing the page can both fail. The page must stay
+    # refused until another document replaces it.
+    log, page, cdp, state = _watched()
+    cdp.load("https://one.example/", ip=ip)
+    for _ in range(3):
+        landing = _check(log, page, state)
+        assert landing.url == "https://one.example/" and landing.current
+    cdp.load("https://two.example/")
+    assert _check(log, page, state) is None
+
+
+@pytest.mark.parametrize("fields", [
+    {"remoteIPAddress": None},
+    {"remoteIPAddress": 2130706433},
+    {"remoteIPAddress": ["93.184.216.34"]},
+    {"remoteIPAddress": None, "fromServiceWorker": "false"},
+    {"remoteIPAddress": None, "fromServiceWorker": "true"},
+    {"remoteIPAddress": None, "fromServiceWorker": 1},
+    {"remoteIPAddress": "127.0.0.1", "fromServiceWorker": "false"},
+])
+def test_malformed_server_evidence_is_refused(fields):
+    # Only a boolean true marks a service worker, and only a text address
+    # can be judged. Anything else is unverifiable.
+    log, page, cdp, state = _watched()
+    loader = cdp.respond("https://one.example/", ip=None, **fields)
+    cdp.commit("https://one.example/", loader)
+    landing = _check(log, page, state)
+    assert landing.url == "https://one.example/" and landing.current
+
+
+def test_response_with_no_response_body_is_refused():
+    log, page, cdp, state = _watched()
+    cdp.handlers["Network.responseReceived"]({"type": "Document", "frameId": "main", "loaderId": "bare"})
+    cdp.commit("https://one.example/", "bare")
+    assert _check(log, page, state).current
+
+
+@pytest.mark.parametrize("change", ["https://one.example/#part", "https://one.example/moved"])
+def test_same_document_change_while_a_private_load_is_pending(change):
+    # A hash or pushState on the old page while a loopback document is on
+    # its way. The change is not a document; the pending load is judged
+    # by its own server once it commits.
+    log, page, cdp, state = _watched()
+    cdp.load("https://one.example/")
+    assert _check(log, page, state) is None
+    pending = cdp.respond("https://one.example/next", ip="127.0.0.1")
+    cdp.same_document(change)
+    assert _check(log, page, state) is None
+    cdp.commit("https://one.example/next", pending)
+    landing = _check(log, page, state)
+    assert landing.url == "https://one.example/next" and landing.current
+
+
 def test_a_refused_document_the_page_left_is_not_refused_again():
     log, page, cdp, state = _watched()
     cdp.load("https://two.example/", ip="127.0.0.1")
