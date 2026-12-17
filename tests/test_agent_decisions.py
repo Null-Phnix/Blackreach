@@ -86,6 +86,7 @@ def test_null_field_means_the_field_was_not_given(text, action, args):
         'I will use {this}. {"action":"click","element":3}',
         '<think>maybe {x}</think>{"action":"click","element":3}',
         '<think>or {"action":"done","result":"guess"}?</think>{"action":"click","element":3}',
+        'Use {x}. <think>{"done":"guess"}</think> Then {"action":"click","element":3}',
     ],
 )
 def test_text_before_the_decision_is_not_the_decision(text):
@@ -106,8 +107,21 @@ def test_action_inside_or_after_a_broken_object_is_not_run(text):
     assert not parse_action(text).is_valid
 
 
-def test_action_inside_unfinished_reasoning_is_not_run():
-    assert not parse_action('<think>Maybe {"done":"guess"}').is_valid
+@pytest.mark.parametrize("before", ["", "I will use {this}. "])
+def test_action_inside_unfinished_reasoning_is_not_run(before):
+    assert not parse_action(before + '<think>Maybe {"done":"guess"}').is_valid
+
+
+def test_think_tag_inside_an_answer_is_kept():
+    answer = "Wrap it in <think> and </think>."
+    assert parse_action(json.dumps({"done": answer})).args["result"] == answer
+
+
+@pytest.mark.parametrize(
+    "text", ['[null, {"action":"click","element":3}]', '[{}, {"action":"click","element":3}]']
+)
+def test_first_real_entry_of_a_complete_list_is_the_decision(text):
+    assert parse_action(text).args == {"_element_id": 3}
 
 
 def test_later_null_removes_an_earlier_action():
@@ -151,12 +165,15 @@ def test_done_flag_written_as_text_is_not_an_answer(value):
         {"done": "pending", "click": {"element": 3}},
         {"click": {"element": 3}, "done": "pending"},
         {"done": "pending", "press": "Enter"},
+        {"done": "pending", "click": 3},
+        {"wait": 5, "done": "pending"},
+        {"done": 5},
         {"download": "https://example.org/a.pdf", "args": {"url": "https://example.org/b.pdf"}},
         {"download": "https://example.org/a.pdf", "url": "https://example.org/b.pdf"},
         {"download": "https://example.org/a.pdf", "args": ["sha256"]},
     ],
 )
-def test_reply_that_names_two_actions_or_two_targets_is_refused(message):
+def test_unclear_action_key_is_refused(message):
     assert not parse_action(json.dumps(message)).is_valid
 
 

@@ -57,9 +57,8 @@ _SHORTHAND_FIELDS = {
     "click": "text",
     "scroll": "direction",
 }
-_LEADING_THOUGHTS = re.compile(r"\A\s*<think>.*?</think>", re.DOTALL)
-# Only a quoted key opens a decision. "{x}" in the text before it does not.
-_JSON_START = re.compile(r'\[\s*\{\s*"|\{\s*"')
+_THINK, _END_THINK = "<think>", "</think>"
+_OPENING = re.compile(r"[{\[]|" + _THINK)
 # "{x}" and "[1]" are prose. "{action: 3}" is a decision that went wrong.
 _PROSE_BRACKETS = re.compile(r'\{[^{}\[\]:"]*\}|\[[^{}\[\]"]*\]')
 
@@ -78,25 +77,37 @@ def _without_nulls(pairs: list) -> dict:
 
 
 def _object(response: str) -> dict:
-    """Return the first object with a quoted key, or an empty dict when there is none.
+    """Return the first JSON object, or an empty dict when there is none.
 
-    Raises ValueError when that object is malformed, when it sits inside a
-    bracket that never closed, or when the reasoning before it never ended. It
-    does not try a later one, because a cut-off reply could quote an action the
+    Bracketed prose and closed reasoning blocks before it are skipped. Raises
+    ValueError when the JSON is malformed or the reasoning never ended. It does
+    not look further then, because a cut-off reply could quote an action the
     model never chose.
     """
-    text = _LEADING_THOUGHTS.sub("", response)
-    if text.lstrip().startswith("<think>"):
-        raise ValueError("reasoning block never closed")
-    start = _JSON_START.search(text)
-    if not start:
-        return {}
-    if re.search(r"[{\[]", _PROSE_BRACKETS.sub("", text[: start.start()])):
-        raise ValueError("decision sits inside a malformed bracket")
-    data, _ = json.JSONDecoder(object_pairs_hook=_without_nulls).raw_decode(text, start.start())
-    if isinstance(data, list):
-        data = next((entry for entry in data if isinstance(entry, dict) and entry), {})
-    return data
+    position = 0
+    while opening := _OPENING.search(response, position):
+        start = opening.start()
+        if opening[0] == _THINK:
+            end = response.find(_END_THINK, start)
+            if end < 0:
+                raise ValueError("reasoning block never closed")
+            position = end + len(_END_THINK)
+        elif prose := _PROSE_BRACKETS.match(response, start):
+            position = prose.end()
+        else:
+            decoder = json.JSONDecoder(object_pairs_hook=_without_nulls)
+            data, _ = decoder.raw_decode(response, start)
+            if isinstance(data, list):
+                data = next((entry for entry in data if isinstance(entry, dict) and entry), {})
+            return data
+    return {}
+
+
+def _names_no_action(key: str, value: object) -> bool:
+    """True for a blank string, and for "done" used as a flag. A flag written as
+    text is not an answer, so it cannot finish a run."""
+    text = str(value).strip().lower()
+    return not text or (key == "done" and text in ("true", "false"))
 
 
 def _shorthand(data: dict) -> tuple[str, dict] | None:
@@ -105,13 +116,12 @@ def _shorthand(data: dict) -> tuple[str, dict] | None:
     None when no key names an action, when two do, or when the string disagrees
     with the field it stands for.
     """
+    # Count every named action before judging its value, so a malformed second
+    # one still makes the reply ambiguous.
     named = {
         key: value
         for key, value in data.items()
-        if key in _ACTIONS
-        and (isinstance(value, dict) or (isinstance(value, str) and value.strip()))
-        # A flag written as text is not an answer, so it cannot finish a run.
-        and not (key == "done" and str(value).strip().lower() in ("true", "false"))
+        if key in _ACTIONS and not _names_no_action(key, value)
     }
     if len(named) != 1:
         return None
@@ -120,7 +130,7 @@ def _shorthand(data: dict) -> tuple[str, dict] | None:
         return key, value
     field = _SHORTHAND_FIELDS.get(key)
     args = data.get("args", {})
-    if field is None or not isinstance(args, dict):
+    if field is None or not isinstance(value, str) or not isinstance(args, dict):
         return None
     if any(given.get(field, value) != value for given in (args, data)):
         return None
