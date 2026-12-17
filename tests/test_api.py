@@ -19,7 +19,32 @@ from blackreach.api import (
     SearchResult,
     _clean_result_url,
     _huginn_api_key,
+    page_observation,
 )
+
+
+def test_page_observation_uses_the_dom_walk_fields():
+    """A real walk has text_summary and elements, not text_preview or links."""
+    observed = page_observation(
+        {
+            "text_summary": "The article body",
+            "text_preview": "stale key",
+            "links": [{"href": "/ignored"}],
+            "elements": [
+                {"tag": "a", "text": "Paper", "href": "/paper.pdf"},
+                {"tag": "a", "href": ""},
+                {"tag": "img", "src": "/plot.png"},
+                "not-an-element",
+            ],
+        }
+    )
+    assert observed == {
+        "text": "The article body",
+        "links": [{"text": "Paper", "href": "/paper.pdf"}],
+        "images": [{"alt": "", "src": "/plot.png"}],
+    }
+    assert page_observation(None) == {"text": "", "links": [], "images": []}
+    assert page_observation({"text_summary": None, "elements": {}})["text"] == ""
 
 
 def test_ddg_redirect_unwrap_requires_exact_domain_boundary():
@@ -668,10 +693,19 @@ class TestAPISSRFProtection:
 
         with patch(
             "blackreach.dom_walker.walk_dom",
-            return_value={"text_preview": "public article", "links": [], "images": []},
+            return_value={
+                "text_summary": "public article",
+                "elements": [
+                    {"id": 1, "tag": "a", "text": "Source", "href": "/article"},
+                    {"id": 2, "tag": "img", "alt": "Figure", "src": "/figure.png"},
+                    {"id": 3, "tag": "button", "text": "Next"},
+                ],
+            },
         ):
             result = api.get_page("https://example.com/start")
 
         assert result["text"] == "public article"
+        assert result["links"] == [{"text": "Source", "href": "/article"}]
+        assert result["images"] == [{"alt": "Figure", "src": "/figure.png"}]
         assert result["title"] == "Article"
         hand.page.goto.assert_not_called()
