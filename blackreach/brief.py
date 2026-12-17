@@ -392,7 +392,7 @@ def draft_prompt(question: str, sources: list[Source]) -> tuple[str, str]:
 
     Each source sits between markers with a random token, so page text cannot
     close its own block and pose as another source or as instructions.
-    Links are shown as their words, so the model copies what a reader sees.
+    The text is shown as Huginn sent it, Markdown included.
     """
     token = secrets.token_hex(8)
     message = (
@@ -528,9 +528,9 @@ def _drop_reason(item: Any, sources: dict[int, tuple[Passage, ...]], repeated: s
 def check_draft(reply_text: str, evidence: Evidence, question: str, model: str) -> Brief:
     """Keep only the drafted claims whose quote is really in the source they name.
 
-    The quote is matched against the passages the model was shown, with links
-    reduced to their words on both sides. Raises BriefError when the reply is not
-    the agreed JSON or no claim survives.
+    The quote is matched exactly against the passages the model was shown, with
+    only whitespace collapsed on both sides. Raises BriefError when the reply is
+    not the agreed JSON or no claim survives.
     """
     reply = _parse_reply(reply_text)
     passages = {s.number: s.passages for s in evidence.sources}

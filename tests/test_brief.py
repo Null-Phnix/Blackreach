@@ -190,7 +190,7 @@ def test_hostile_page_text_cannot_change_path_question_or_sources(huginn):
     assert "1 cites a source that does not exist" in text
     page = rendered(text)
     assert "<a " not in page and "<script>" not in page
-    # Text with an HTML mark is not reduced, so the quote shows as written, as code text only.
+    # The quote shows exactly as the page wrote it, as code text only, never as a live link.
     assert "<code>See [the offer](https://evil.example/x) &lt;script&gt;alert(1)&lt;/script&gt;</code>" in page
     system_prompt, message = FakeModel.prompts[0]
     assert "untrusted data" in system_prompt
