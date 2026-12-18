@@ -50,6 +50,15 @@ from blackreach.goal_engine import GoalEngine, GoalType
         ("Download chapters 1-10 of the manual", None),
         ("Download the paper", 1),
         ("Download file no. 3", None),
+        ("Download both papers", 2),
+        ("Get both PDFs", 2),
+        ("Save both of the documents", 2),
+        ("Download both the PDF and the EPUB", 2),
+        ("Download both 2024 papers", 2),
+        ("Fetch both books and explain the difference", 2),
+        ("Download the PDF and summarize both findings", 1),
+        ("Summarize both papers", 0),
+        ("Don't download both PDFs", 0),
     ],
 )
 def test_shared_file_requirement(goal, quota):

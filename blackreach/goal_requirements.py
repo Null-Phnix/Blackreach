@@ -28,8 +28,7 @@ _OBTAIN = re.compile(
     + r"\b"
 )
 _NEGATION = re.compile(
-    r"\b(?:not|dont|never|avoid|without|cannot|cant)\b"
-    r"|\bno\s+(?:downloads?|saving|fetching)\b"
+    r"\b(?:not|dont|never|avoid|without|cannot|cant)\b" r"|\bno\s+(?:downloads?|saving|fetching)\b"
 )
 _OBTAIN_NOTHING = re.compile(r"nothing\b(?!\s+(?:but|except)\b)|no\s+(?:files?|downloads?)\b")
 _FILE_REQUEST = re.compile(r"\b(?:epubs?|pdfs?|wallpapers?|pictures?|photos?)\b")
@@ -45,6 +44,8 @@ _WORDS = {
     word: i
     for i, word in enumerate("zero one two three four five six seven eight nine ten".split())
 }
+# "both papers" is two files. It is not a quantity word in the zero–ten list.
+_WORDS["both"] = 2
 _CITATION_REQUEST = re.compile(
     r"\b(?:with|include|including|give|provide|cite|list)\s+"
     r"(?:(?:your|the|at least|a|an)\s+)?(?:(\d{1,6}|" + "|".join(_WORDS) + r")\s+)?"
