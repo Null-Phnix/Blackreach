@@ -199,6 +199,8 @@ class OldDaemonSession(FakeSession):
         raise StarSearchError("the daemon sent a malformed navigate result")
 
     def evaluate_in_document(self, script, expected_document_id=None):
+        # Recorded like the plain evaluate, so "no reads" covers both.
+        self.reads.append(("evaluate", expected_document_id))
         if expected_document_id is not None:
             raise DocumentIdUnsupportedError("the daemon is too old to check the document")
         return SimpleNamespace(value=self.url, document_id=None, document_id_reported=False)
@@ -320,19 +322,59 @@ def test_a_resumed_job_on_an_old_daemon_keeps_its_progress(tmp_path, monkeypatch
     agent._step.assert_not_called()
 
 
-def test_a_daemon_swapped_for_an_old_one_during_a_job_is_named_too(tmp_path, monkeypatch):
-    """The browser is restarted in a step, and the new session is on an old daemon."""
-    session = OldDaemonSession()
-    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session, daemon=OldDaemon()))
+def _restarted_step(agent):
+    """One step whose health check fails and whose restart works."""
     del agent._step
     agent._recent_urls = ["https://8.8.8.8/page"]
     agent.check_browser_health = MagicMock(return_value=False)
     agent.restart_browser = MagicMock(return_value=True)
+    return agent._step("read the page", 2, quiet=True)
 
-    result = agent._step("read the page", 2, quiet=True)
+
+def test_a_daemon_swapped_for_an_old_one_during_a_job_is_named_too(tmp_path, monkeypatch):
+    """The browser is restarted in a step, and the new session is on an old daemon."""
+    session, daemon = OldDaemonSession(), OldDaemon()
+    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session, daemon=daemon))
+
+    result = _restarted_step(agent)
 
     assert result["fatal"] is True and result["error"] == browser_starsearch.OLD_DAEMON
-    assert session.navigations == [] and session.reads == [("evaluate", None)]
+    # The step ends before it goes back to the last page and before the
+    # landing check: nothing is loaded and nothing is asked of the page.
+    assert session.navigations == [] and session.reads == []
+    assert daemon.status_calls == 1
+
+
+def test_a_restart_onto_a_daemon_that_gives_no_status_asks_it_nothing_more(tmp_path, monkeypatch):
+    session, daemon = CountingSession(), FakeDaemon()
+    daemon.status = MagicMock(side_effect=StarSearchError("socket closed"))
+    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session, daemon=daemon))
+
+    result = _restarted_step(agent)
+
+    assert result["fatal"] is True and result["error"] == browser_starsearch.STATUS_NOT_READ
+    assert session.navigations == [] and session.reads == []
+    daemon.status.assert_called_once()
+
+
+def test_a_restart_onto_a_new_daemon_goes_back_to_the_last_page(tmp_path, monkeypatch):
+    session = CountingSession()
+    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session))
+    agent._refuse_private_page = MagicMock(return_value={"done": False, "error": "stop here"})
+
+    result = _restarted_step(agent)
+
+    assert result == {"done": False, "error": "stop here"}
+    assert session.navigations == ["https://8.8.8.8/page"]
+
+
+def test_the_fake_old_daemon_session_records_both_kinds_of_evaluate():
+    session = OldDaemonSession()
+    session.evaluate("window.location.href")
+    session.evaluate_in_document("window.location.href")
+    with pytest.raises(DocumentIdUnsupportedError):
+        session.evaluate_in_document("document.title", expected_document_id="doc-1")
+    assert session.reads == [("evaluate", None), ("evaluate", None), ("evaluate", "doc-1")]
 
 
 @pytest.mark.parametrize("text", [

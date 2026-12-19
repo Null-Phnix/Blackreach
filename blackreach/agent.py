@@ -1264,6 +1264,14 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             return {"done": False, "error": str(exc), "recoverable": True}
         return None
 
+    def _refuse_unreadable_browser(self, log) -> Optional[Dict[str, Any]]:
+        """A step result that ends the run on a browser the agent does not read, else None."""
+        unreadable = self._unreadable_browser()
+        if not unreadable:
+            return None
+        log("  [The browser cannot prove which page a read came from]")
+        return {"done": False, "fatal": True, "recoverable": False, "error": unreadable}
+
     def _step(self, goal: str, step_num: int, quiet: bool = False) -> Dict[str, Any]:
         """Execute one ReAct iteration with a SINGLE LLM call."""
 
@@ -1278,10 +1286,15 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 log("  [FATAL: Browser restart failed]")
                 return {"done": False, "error": "Browser restart failed", "fatal": True, "recoverable": False}
             log("  [Browser restarted successfully]")
+            # The new session can be on a browser the agent does not read.
+            # End the run before going back to the last page, and before
+            # the landing check asks that browser where it is.
+            refused = self._refuse_unreadable_browser(log)
+            if refused:
+                return refused
 
-            # Try to navigate back to where we were. Not on a browser the
-            # agent does not read: the check below ends the run with its reason.
-            if self._recent_urls and not self._unreadable_browser():
+            # Try to navigate back to where we were
+            if self._recent_urls:
                 last_url = self._recent_urls[-1]
                 try:
                     self.hand.goto(last_url, wait_for_content=False)
@@ -1295,10 +1308,9 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             return refused
         # A page can go private and back while it is read. A backend that
         # cannot tie a read to the document it checked is not read at all.
-        unreadable = self._unreadable_browser()
-        if unreadable:
-            log("  [The browser cannot prove which page a read came from]")
-            return {"done": False, "fatal": True, "recoverable": False, "error": unreadable}
+        refused = self._refuse_unreadable_browser(log)
+        if refused:
+            return refused
 
         # Track current URL for stuck detection
         current_url = self.hand.get_url()
