@@ -54,6 +54,9 @@ _NUMBER = re.compile(r"\b(?:\d{1,3}(?:,\d{3})+|\d+|" + "|".join(_WORDS) + r")\b"
 _AFTER_VERB = re.compile(r"\b(?:download|fetch|save|get|grab|need|want)\s+$")
 _BEFORE_NOUN = re.compile(r"\s+(" + _FILE_NOUN + r")\b")
 _RANGE = re.compile(r"\s*(?:[-–—]|to\b)\s*\d")
+_SUPERSET = re.compile(r"\bof(?:\s+the)?\s+$")
+_FLOOR = re.compile(r"\bat\s+least\s+$")
+_ALTERNATIVE = re.compile(r"\bor\b")
 
 
 @dataclass(frozen=True)
@@ -88,8 +91,18 @@ def _requested_files(text: str, answer: bool) -> bool:
     return bool(_FILE_REQUEST.search(text))
 
 
+def _token_count(token: str) -> int:
+    if token in _WORDS:
+        return _WORDS[token]
+    digits = token.replace(",", "")
+    if len(digits) > 18:
+        raise ValueError("Requested file count is too large")
+    return int(digits)
+
+
 def _count(text: str) -> Optional[int]:
     """Keep counts tied to an obtain verb or file noun. Skip IDs and ranges."""
+    found: list[tuple[int, bool]] = []
     for clause in _CLAUSE.split(text):
         for match in _NUMBER.finditer(clause):
             token = match.group()
@@ -99,22 +112,31 @@ def _count(text: str) -> Optional[int]:
                 continue
             if _RANGE.match(after) or re.search(r"\d\s*(?:[-–—]|to)\s*$", before):
                 continue
+            # "2 of the 10 papers" asks for 2, not 12.
+            if found and _SUPERSET.search(before):
+                continue
             verb = _AFTER_VERB.search(before)
             noun = _BEFORE_NOUN.match(after)
             if not (verb or noun):
                 continue
-            if token in _WORDS:
-                return _WORDS[token]
-            digits = token.replace(",", "")
-            if len(digits) > 18:
-                raise ValueError("Requested file count is too large")
-            count = int(digits)
+            count = _token_count(token)
             # A year before a singular title labels the document. Preserve
             # explicit plural counts, including "the top 1,000 PDFs".
-            if 1000 <= count <= 2099 and "," not in token:
+            if token not in _WORDS and 1000 <= count <= 2099 and "," not in token:
                 if not noun or not noun.group(1).endswith("s"):
                     continue
-            return count
+            found.append((count, bool(_FLOOR.search(before))))
+    if found:
+        counts = [count for count, _floor in found]
+        # "5 PDFs or 5 EPUBs" is a choice. Keep the first understood count.
+        if len(counts) > 1 and _ALTERNATIVE.search(text):
+            return counts[0]
+        # "3 files, at least 2 PDFs" still asks for 3 files.
+        required = [count for count, floor in found if not floor] or counts
+        total = sum(required)
+        if total > 10**18:
+            raise ValueError("Requested file count is too large")
+        return total
     # An identifier, range or vague quantity cannot authorize an automatic stop.
     if re.search(r"\b(?:\d|few\b|several\b|multiple\b|many\b|some\b)", text):
         return None

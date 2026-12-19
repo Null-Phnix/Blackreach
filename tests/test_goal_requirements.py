@@ -50,6 +50,15 @@ from blackreach.goal_engine import GoalEngine, GoalType
         ("Download chapters 1-10 of the manual", None),
         ("Download the paper", 1),
         ("Download file no. 3", None),
+        ("Download 2 PDFs and 3 EPUBs", 5),
+        ("download two papers and three books", 5),
+        ("download 2 PDFs, then 3 EPUBs", 5),
+        ("Save two PDFs and two EPUBs", 4),
+        ("download 2 papers, 3 books, and 1 document", 6),
+        ("download 2 of the 10 papers", 2),
+        ("download 3 files, at least 2 PDFs", 3),
+        ("fetch 5 PDFs or 5 EPUBs", 5),
+        ("download at least 2 PDFs", 2),
     ],
 )
 def test_shared_file_requirement(goal, quota):
