@@ -502,10 +502,10 @@ def squash(text: str) -> str:
 # letter or digit: -5 and the -5 of (4,-5) are negative, but carbon-14 holds 14 and
 # 1989-11-09 holds 1989, 11 and 9.
 _RUN = re.compile(r"(?P<sign>(?<!\w)[-\u2010-\u2013\u2212])?(?P<digits>(?:(?<![\w.])\.)?\d+(?:[.,]\d+)*)")
-# Inside a run: a number with optional thousands commas and decimals. 1,000 and 1000 are
-# the same number. A comma that is not a thousands comma parts two numbers.
-_PLAIN_NUMBER = re.compile(r"(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?|\.\d+")
-_WHOLE_NUMBER = re.compile(r"\d+")
+# Inside a run, one number: optional thousands commas, then its dotted parts. 1,000 and 1000
+# are the same number. A comma that is not a thousands comma parts two numbers, so
+# (1.2,3.4) holds 1.2 and 3.4, as (1.2, 3.4) does.
+_NUMBER = re.compile(r"(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)*|(?:\.\d+)+")
 _MONTH_NAMES = (
     "january", "february", "march", "april", "may", "june",
     "july", "august", "september", "october", "november", "december",
@@ -561,14 +561,18 @@ def _month(match: re.Match[str]) -> int | None:
 def _numbers(text: str) -> Iterator[tuple[tuple[int, int], Decimal, str]]:
     """Each number in the text: where it stands, its value, and the text that named it."""
     for run in _RUN.finditer(text):
-        digits, start = run.group("digits"), run.start("digits")
-        # Two dots make a date or a version, not a decimal: 09.11.1990 holds 9, 11 and 1990.
-        pattern = _WHOLE_NUMBER if digits.count(".") > 1 else _PLAIN_NUMBER
-        for position, part in enumerate(pattern.finditer(digits)):
+        start = run.start("digits")
+        for position, number in enumerate(_NUMBER.finditer(run.group("digits"))):
+            written = number.group()
+            place = (start + number.start(), start + number.end())
             # A sign belongs to the first number of its run.
             sign = run.group("sign") if position == 0 and run.group("sign") else ""
-            value = Decimal(("-" if sign else "") + part.group().replace(",", ""))
-            yield (start + part.start(), start + part.end()), value, sign + part.group()
+            # Two dots in one number make a date or a version, not a decimal:
+            # 09.11.1990 holds 9, 11 and 1990.
+            parts = [part for part in written.split(".") if part] if written.count(".") > 1 else [written]
+            for part in parts:
+                yield place, Decimal(("-" if sign else "") + part.replace(",", "")), sign + part
+                sign = ""
 
 
 def _facts(text: str) -> dict[tuple[str, Any], str]:

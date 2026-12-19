@@ -69,8 +69,10 @@ Two more checks follow for a claim whose quote holds:
 - Every number and month in the claim must be in its quote or its heading.
   `1,000` and `1000` count as the same number, `.5` as `0.5`, and
   `1989-11-09` names November. Every digit belongs to a number, so none is
-  passed over: `09.11.1990` and `1.2.3`, with two dots, hold their whole
-  numbers 9, 11, 1990 and 1, 2, 3. A hyphen, dash or minus sign before a
+  passed over: `09.11.1990` and `1.2.3`, with two dots in one number, hold
+  their whole numbers 9, 11, 1990 and 1, 2, 3. A comma that is not a
+  thousands comma parts two numbers, so `(1.2,3.4)` holds 1.2 and 3.4, as
+  `(1.2, 3.4)` does. A hyphen, dash or minus sign before a
   digit is a sign where it follows no letter or digit, so `-5` is not `5`
   and `(4,-5)` holds -5, but "carbon-14" holds 14 and a date holds no
   negative. A month word with a capital first letter is a month ("May",

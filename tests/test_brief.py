@@ -808,6 +808,14 @@ def test_a_sentence_under_two_headings_names_neither(huginn):
     ("See pages 1..5.", "See pages 1..6.", ["5"]),
     ("See p.5.", "See p.6.", ["5"]),
     ("It is 3.14.", "It is 3.14 wide.", []),
+    # Two decimals joined by a comma stay two decimals, with or without a space.
+    ("The point is (1.2,3.4).", "The point is (1.4,3.2).", ["1.2", "3.4"]),
+    ("The point is (1.2, 3.4).", "The point is (1.4, 3.2).", ["1.2", "3.4"]),
+    ("The point is (1.2,3.4).", "The point is (1.2, 3.4).", []),
+    ("The point is (1.2, 3.4).", "The point is (1.2,3.4).", []),
+    ("The point is (-1.2,-3.4).", "The point is (1.2,3.4).", ["-1.2", "-3.4"]),
+    ("It cost 1,234.5,6.7 and 8.", "It cost 1234.5, 6.7 and 8.", []),
+    ("Version 1.2.3,4.5 shipped.", "Version 1.2.3 and 4.6 shipped.", ["4.5"]),
     # A month between numbers counts, whatever joins them.
     ("It opened on 09-Nov-1989.", "It opened on 09-Dec-1989.", ["Nov"]),
     ("It opened on 09-nov-1989.", "It opened on 09-dec-1989.", ["nov"]),
@@ -826,6 +834,7 @@ def test_every_number_and_month_in_a_claim_must_be_in_its_quote(text, support, m
 @pytest.mark.parametrize("text", [
     "09.11.1990", "1.2.3", "192.168.0.1", "(4,-5)", "1,000.5", "3.14.", "pages 1..5", "p.5", " .5",
     "1989-11-09", "17:54:06", "5\u201310", "1,2345", "12,345,678.90", "v1.2.3,4", "7,.5",
+    "(1.2,3.4)", "(1.2, 3.4)", "1,234.5,6.7", "(-1.2,-3.4)", "5.6.7,8.9",
 ])
 def test_no_digit_can_change_without_changing_the_facts(text):
     """Every digit belongs to a number, so none can be altered unseen. No sample repeats a number."""
@@ -833,6 +842,17 @@ def test_no_digit_can_change_without_changing_the_facts(text):
         if char.isdigit():
             changed = text[:at] + str((int(char) + 1) % 10) + text[at + 1:]
             assert brief._facts(changed) != brief._facts(text), changed
+
+
+@pytest.mark.parametrize("joined, spaced", [
+    ("(1.2,3.4)", "(1.2, 3.4)"),
+    ("(-1.2,-3.4)", "(-1.2, -3.4)"),
+    ("1.5,2.5,3.5", "1.5, 2.5, 3.5"),
+    ("1,000.5,2.5", "1,000.5, 2.5"),
+    ("09.11.1990,1.5", "09.11.1990, 1.5"),
+])
+def test_a_space_after_a_comma_changes_no_number(joined, spaced):
+    assert brief._facts(joined) == brief._facts(spaced)
 
 
 @pytest.mark.parametrize("text", ["It opened in APR\u0130L 1931.", "\u017feptember 5", "5 \u212aay 1931", "MA\u0130 5"])
