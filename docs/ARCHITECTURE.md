@@ -82,6 +82,19 @@ dropped. A refused page stays refused until another document replaces it.
 | Playwright with Firefox or WebKit | These browsers have no CDP, so no server address. On a direct connection every web page is refused. Use Chromium, or a proxy, where only the address is judged. |
 | StarSearch | The location after each navigation. The daemon's egress gateway refuses private addresses before it connects (StarSearch change 946). Each check also records the daemon's id for the document it judged. Every agent read (HTML, address, title, script) names that id, and the daemon refuses a read from any other document. A refused read is dropped and the page is judged again. A daemon whose `status` does not list `document_id` is not read at all. |
 
+Two answers of the StarSearch daemon end a step, and the run goes on. Both
+need the StarSearch client from change 991, which gives each an error of its
+own. With an older client they are failed commands like any other.
+
+- **The daemon closed the session.** The hand lets the session go and the
+  step fails with "The browser daemon closed the session". The address of a
+  closed session is not judged: it cannot be read at all, and that says
+  nothing about a private page. The next step opens a new session and judges
+  its page before it reads.
+- **The address of a visit is a file download.** The tab keeps the page it
+  showed, that page is judged as before the visit, and the step fails with a
+  text that says the address is a file and that the download action gets it.
+
 Behind a proxy the server address is the proxy's, so only the address is
 judged. A page the caller asked for on a private address, such as a local
 test page, is allowed, and so are pages it leads to.

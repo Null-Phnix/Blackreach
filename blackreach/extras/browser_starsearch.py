@@ -5,6 +5,7 @@ A Hand owns one session and its client connection, never the daemon.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -21,8 +22,10 @@ from blackreach.browser_config import ProxyType as ProxyType
 from blackreach.download_transport import fetch_download, sanitize_filename
 from blackreach.exceptions import (
     BrowserNotReadyError,
+    BrowserSessionClosedError,
     DownloadError,
     ElementNotFoundError,
+    FileDownloadAddressError,
     InvalidActionArgsError,
     PageMovedDuringReadError,
     PrivateNetworkError,
@@ -75,6 +78,25 @@ else:
         StarSearchDocumentMismatch,
         StarSearchDocumentUnknown,
     )
+
+try:
+    # StarSearch change 991: two answers of the daemon have an error of their
+    # own. It closed the session itself, or the address is a file download.
+    from starsearch.exceptions import (
+        StarSearchAmbiguousDownload,
+        StarSearchDownloadRefused,
+        StarSearchSessionClosed,
+    )
+except ImportError:
+    # An older client raises its general session error for both, and the hand
+    # treats that as it does any other failed command.
+    _SESSION_CLOSED_ERRORS: tuple = ()
+    _FILE_DOWNLOAD_ERRORS: tuple = ()
+else:
+    _SESSION_CLOSED_ERRORS = (StarSearchSessionClosed,)
+    # A session of this hand keeps no downloads, so both say the same thing
+    # here: the address is a file, and the tab still shows the page before it.
+    _FILE_DOWNLOAD_ERRORS = (StarSearchDownloadRefused, StarSearchAmbiguousDownload)
 
 # The daemon lists this under `features` in `status` when a read can name the
 # document it expects.
@@ -140,6 +162,23 @@ MOVED_PAGE_PAUSES = (0.25, 0.5, 1.0)
 MOVED_PAGE_LAST_PAUSE = 1.0
 
 
+def _ends_when_daemon_closed(method):
+    """Mark a Hand method that talks to the session.
+
+    When the daemon answers that it closed the session, the session is let go
+    and the method raises BrowserSessionClosedError.
+    """
+
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except _SESSION_CLOSED_ERRORS as exc:
+            raise self._closed_by_daemon() from exc
+
+    return call
+
+
 class Hand:
     """
     Drive the selected StarSearch session using the agent's browser interface.
@@ -185,6 +224,8 @@ class Hand:
         self._document_ids: Optional[bool] = None
         # Why this session cannot, once the daemon was asked.
         self._document_gap = DOCUMENT_ID_REQUIREMENT
+        # True from when the daemon closed the session until a new one opens.
+        self._daemon_closed_session = False
 
     @property
     def proves_read_document(self) -> bool:
@@ -323,6 +364,7 @@ class Hand:
                 logger.warning("Could not close the failed StarSearch connection")
             raise
         self._wake_count += 1
+        self._daemon_closed_session = False
 
     def sleep(self, keep_alive: bool = False) -> None:
         """Release the remote session and local connection, leaving the daemon running."""
@@ -378,9 +420,20 @@ class Hand:
         from blackreach.adaptive_browser import _require_web_url
         _require_web_url(url)
         self._ensure_session()
+        asked_before = self._requested_url
         self._requested_url = url
         try:
             self._session.navigate(url, timeout=GOTO_TIMEOUT_MS // 1000)
+        except _SESSION_CLOSED_ERRORS as exc:
+            # No page is left to judge. A landing check here would take the
+            # address it cannot read for a private one.
+            raise self._closed_by_daemon() from exc
+        except _FILE_DOWNLOAD_ERRORS as exc:
+            # The tab still shows the page from before this visit, so that
+            # page is judged against what was asked for then.
+            self._requested_url = asked_before
+            self.refuse_private_landing()
+            raise FileDownloadAddressError(url) from exc
         except StarSearchError:
             # A failed wait can follow a committed navigation.
             self.refuse_private_landing()
@@ -388,7 +441,8 @@ class Hand:
         self.refuse_private_landing()
         # A script can move the page during the waits, so check before each
         # further step and on every way out. A refusal has already left the
-        # page or released the session, so it is not checked again.
+        # page or released the session, so it is not checked again. A session
+        # the daemon closed is released too, and the check says so once more.
         try:
             if wait_for_content:
                 self._wait_for_dynamic_content()
@@ -397,6 +451,8 @@ class Hand:
                 self._try_dismiss_popups()
         except PrivateNetworkError:
             raise
+        except _SESSION_CLOSED_ERRORS as exc:
+            raise self._closed_by_daemon() from exc
         except BaseException:
             self.refuse_private_landing()
             raise
@@ -407,7 +463,10 @@ class Hand:
         """Return the checked location, or leave a private page and raise.
 
         An address that cannot be read counts as private. A session that cannot
-        leave the page is released, so no later read can see it.
+        leave the page is released, so no later read can see it. A session the
+        daemon closed is not judged: it is released, and this raises
+        BrowserSessionClosedError, also when it is asked again before a new
+        session has opened.
 
         This judges the location only; the daemon reports no server address.
         What refuses private addresses in StarSearch is the daemon's egress
@@ -417,6 +476,9 @@ class Hand:
         the reads that follow.
         """
         self._checked_document = None
+        if self._session is None and self._daemon_closed_session:
+            # No session and no page, and not because a page was private.
+            raise BrowserSessionClosedError()
         return self._judge_landing(*self._located_document())
 
     def _judge_landing(self, landed: str, document: Optional[str]) -> str:
@@ -434,6 +496,10 @@ class Hand:
         try:
             if is_private_landing(self._location(), self._requested_url):
                 self._session.navigate("about:blank", timeout=5)
+        except BrowserSessionClosedError:
+            # The daemon closed the session on the way out. It is released,
+            # and the page it showed was private all the same.
+            logger.debug("The session closed while leaving the blocked page", exc_info=True)
         except StarSearchError:
             logger.debug("Could not leave the blocked page; releasing the session", exc_info=True)
             with suppress(StarSearchError, OSError):
@@ -449,6 +515,10 @@ class Hand:
         The address is "" when it cannot be read, and the document is None
         when the daemon cannot name it. It never wakes a session: a released
         one has no page to read.
+
+        A session the daemon closed has no address to fail to read. It is let
+        go and BrowserSessionClosedError is raised, so that a closed session
+        is never taken for a private page.
         """
         if self._session is None:
             return "", None
@@ -456,11 +526,25 @@ class Hand:
             if not self.proves_read_document:
                 return self._session.evaluate("window.location.href") or "", None
             read = self._session.evaluate_in_document("window.location.href")
+        except _SESSION_CLOSED_ERRORS as exc:
+            raise self._closed_by_daemon() from exc
         except StarSearchError:
             return "", None
         location = read.value if isinstance(read.value, str) else ""
         document = read.document_id if isinstance(read.document_id, str) and read.document_id else None
         return location, document
+
+    def _closed_by_daemon(self) -> BrowserSessionClosedError:
+        """Let go of a session the daemon closed, and give the error to raise.
+
+        The next action wakes a new session. sleep() forgets the checked
+        document, so the new session's page is judged before its first read.
+        """
+        logger.warning("The StarSearch daemon closed the session; letting it go")
+        with suppress(StarSearchError, OSError):
+            self.sleep()
+        self._daemon_closed_session = True
+        return BrowserSessionClosedError()
 
     def _expected_document(self) -> Optional[str]:
         """The document a read must come from, or None on a backend that cannot say.
@@ -507,6 +591,7 @@ class Hand:
         self._judge_landing(landed, document)
         return PageMovedDuringReadError(str(exc) or type(exc).__name__)
 
+    @_ends_when_daemon_closed
     def _evaluate(self, script: str) -> Any:
         """Evaluate in the checked document, or as before on a backend without ids."""
         expected = self._expected_document()
@@ -538,16 +623,19 @@ class Hand:
                     time.sleep(1)
         return self.get_url()
 
+    @_ends_when_daemon_closed
     def back(self) -> dict:
         self._ensure_session()
         self._session.go_back()
         return {"action": "back"}
 
+    @_ends_when_daemon_closed
     def forward(self) -> dict:
         self._ensure_session()
         self._session.go_forward()
         return {"action": "forward"}
 
+    @_ends_when_daemon_closed
     def refresh(self) -> dict:
         self._ensure_session()
         self._session.evaluate("window.location.reload()")
@@ -555,6 +643,7 @@ class Hand:
 
     # ── interaction ──
 
+    @_ends_when_daemon_closed
     def click(self, selector: Union[str, List[str]], human: bool = None, **kwargs) -> dict:
         self._ensure_session()
         selectors = selector if isinstance(selector, list) else [selector]
@@ -569,6 +658,7 @@ class Hand:
                 continue
         raise ElementNotFoundError(selector=selectors[0])
 
+    @_ends_when_daemon_closed
     def type(self, selector: str, text: str, human: bool = None, clear: bool = True, **kwargs) -> dict:
         self._ensure_session()
         # Check the target first. A missing or disabled field must not turn into
@@ -591,6 +681,7 @@ class Hand:
         self._session.type(selector, text, human=human if human is not None else True)
         return {"action": "type", "selector": selector, "text": text}
 
+    @_ends_when_daemon_closed
     def press(self, key: str) -> dict:
         self._ensure_session()
         self._session.evaluate(f"""
@@ -611,11 +702,13 @@ class Hand:
         """)
         return {"action": "press", "key": key}
 
+    @_ends_when_daemon_closed
     def scroll(self, direction: str = "down", amount: int = 500, human: bool = None, **kwargs) -> dict:
         self._ensure_session()
         self._session.scroll(direction, amount)
         return {"action": "scroll", "direction": direction, "amount": amount}
 
+    @_ends_when_daemon_closed
     def hover(self, selector: str) -> dict:
         self._ensure_session()
         self._session.hover(selector)
@@ -623,6 +716,7 @@ class Hand:
 
     # ── content ──
 
+    @_ends_when_daemon_closed
     def get_html(self, wait_for_load: bool = True, retries: int = 3, ensure_content: bool = False) -> str:
         self._ensure_session()
         attempts = max(1, retries)
@@ -646,10 +740,12 @@ class Hand:
         self._ensure_session()
         return self._evaluate("window.location.href") or ""
 
+    @_ends_when_daemon_closed
     def wait_for_navigation(self, timeout: float = 10000) -> None:
         self._ensure_session()
         self._session.wait_for_navigation(timeout=int(timeout) // 1000)
 
+    @_ends_when_daemon_closed
     def screenshot(self, path: str = "screenshot.png", full_page: bool = False) -> dict:
         self._ensure_session()
         import base64
@@ -676,6 +772,7 @@ class Hand:
     def set_download_callback(self, callback: Callable) -> None:
         self._download_callback = callback
 
+    @_ends_when_daemon_closed
     def download_file(self, selector: str = None, url: str = None, timeout: int = DOWNLOAD_TIMEOUT_MS) -> dict:
         if not selector and not url:
             raise InvalidActionArgsError("download", "Must provide either selector or url")
@@ -711,6 +808,8 @@ class Hand:
                 return link.href || attr;
             }})()
             """)
+        except _SESSION_CLOSED_ERRORS:
+            raise  # download_file lets the session go.
         except StarSearchError as exc:
             raise DownloadError(selector, reason=str(exc)) from exc
         return href if isinstance(href, str) else ""
@@ -747,6 +846,7 @@ class Hand:
 
     # ── smart actions ──
 
+    @_ends_when_daemon_closed
     def smart_click(self, text: str, tag: str = "*") -> dict:
         self._ensure_session()
         if tag != "*" and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", tag):
@@ -765,6 +865,7 @@ class Hand:
             raise ElementNotFoundError(text=text)
         return {"action": "smart_click", "text": text}
 
+    @_ends_when_daemon_closed
     def smart_type(self, text: str, into: str = None, placeholder: str = None, label: str = None) -> dict:
         self._ensure_session()
         # Build selector from available attributes
@@ -795,20 +896,24 @@ class Hand:
         self._session.type(selector, text)
         return {"action": "smart_type", "text": text}
 
+    @_ends_when_daemon_closed
     def wait_and_click(self, selector: str, timeout: float = 10000) -> dict:
         self._ensure_session()
         self._session.wait_for_selector(selector, timeout=int(timeout) // 1000)
         return self.click(selector)
 
+    @_ends_when_daemon_closed
     def dismiss_popups(self) -> dict:
         return self._try_dismiss_popups()
 
     # ── cookies ──
 
+    @_ends_when_daemon_closed
     def get_cookies(self) -> list:
         self._ensure_session()
         return self._session.get_cookies()
 
+    @_ends_when_daemon_closed
     def set_cookies(self, cookies: list) -> None:
         self._ensure_session()
         self._session.set_cookies(cookies)

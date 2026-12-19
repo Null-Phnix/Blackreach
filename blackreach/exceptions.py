@@ -132,6 +132,36 @@ def url_origin(url: object) -> str:
     return f"{parsed.scheme}://{host}" + (f":{port}" if port else "")
 
 
+class FileDownloadAddressError(NavigationError):
+    """The address is a file download, not a page, so the browser did not open it.
+
+    The page the browser showed before is still there. The file is fetched
+    with the download action, not with a visit.
+    """
+
+    def __init__(self, url: str):
+        super().__init__(
+            url,
+            reason="the address is a file download, not a page. "
+            "Use the download action with this url to get the file",
+        )
+
+
+class BrowserSessionClosedError(BrowserError):
+    """The browser's daemon closed the session, so the step did not finish.
+
+    The hand has let the session go. The next action opens a new one, and its
+    page is judged before anything is read from it.
+    """
+
+    def __init__(self):
+        super().__init__(
+            "The browser daemon closed the session, so this step did not finish. "
+            "The next action opens a new session.",
+            recoverable=True,
+        )
+
+
 class PageMovedDuringReadError(BrowserError):
     """The page left the document that was checked before a read finished.
 

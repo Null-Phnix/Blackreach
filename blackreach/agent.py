@@ -39,6 +39,7 @@ from blackreach.domain_skills import get_skill_manager
 from blackreach.error_recovery import ErrorRecovery
 from blackreach.exceptions import (
     BrowserError,
+    BrowserSessionClosedError,
     ElementNotFoundError,
     LLMError,
     NavigationError,
@@ -1220,6 +1221,11 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                     # The hand dropped a read from another document and judged
                     # the page again. The next step reads what it shows now.
                     # A private page found then still ends the run, as before.
+                    step_result = {"done": False, "error": str(exc), "recoverable": True}
+                except BrowserSessionClosedError as exc:
+                    # The daemon closed the session and the hand let it go.
+                    # The next step finds no session, opens a new one and
+                    # judges its page before it reads.
                     step_result = {"done": False, "error": str(exc), "recoverable": True}
                 step_error = step_result.get("error")
                 if step_error:
