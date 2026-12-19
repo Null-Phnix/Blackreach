@@ -513,6 +513,21 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         return success
 
+    def _unreadable_browser(self) -> Optional[str]:
+        """Why the agent does not read through this browser, or None when it may.
+
+        A page can go private and back while it is read, so the agent reads
+        only through a backend that ties each read to the page it checked.
+        The backend's own reason names what is too old and how to fix it.
+        """
+        if getattr(self.hand, "proves_read_document", False) is True:
+            return None
+        reason = getattr(self.hand, "read_document_requirement", None)
+        if isinstance(reason, str) and reason:
+            return reason
+        return ("This browser backend cannot tie a page read to the page it checked, "
+                "so the agent does not read through it.")
+
     def check_browser_health(self) -> bool:
         """
         Check if browser is healthy and responsive.
@@ -798,6 +813,10 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             if not self.ensure_browser():
                 return self._finish_run(self._current_goal, "error", "browser_start_failed",
                                         "Failed to start browser", preserve_checkpoint=True, resumable=True)
+            unreadable = self._unreadable_browser()
+            if unreadable:
+                return self._finish_run(self._current_goal, "error", "permanent_error",
+                                        unreadable, preserve_checkpoint=True, resumable=True)
             saved_url = self._checkpoint_page_url(state["current_url"])
             if not saved_url:
                 return self._finish_run(self._current_goal, "error", "navigation_failed",
@@ -890,6 +909,11 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         try:
             if not self.ensure_browser():
                 return self._finish_run(goal, "error", "browser_start_failed", "Failed to start browser")
+            # Asked before the first navigation: a client with page ids
+            # rejects what an older daemon answers to it, with no cause named.
+            unreadable = self._unreadable_browser()
+            if unreadable:
+                return self._finish_run(goal, "error", "permanent_error", unreadable)
         except KeyboardInterrupt:
             return self._interrupt_run(goal)
         except Exception as exc:
@@ -1255,8 +1279,9 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 return {"done": False, "error": "Browser restart failed", "fatal": True, "recoverable": False}
             log("  [Browser restarted successfully]")
 
-            # Try to navigate back to where we were
-            if self._recent_urls:
+            # Try to navigate back to where we were. Not on a browser the
+            # agent does not read: the check below ends the run with its reason.
+            if self._recent_urls and not self._unreadable_browser():
                 last_url = self._recent_urls[-1]
                 try:
                     self.hand.goto(last_url, wait_for_content=False)
@@ -1270,13 +1295,10 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             return refused
         # A page can go private and back while it is read. A backend that
         # cannot tie a read to the document it checked is not read at all.
-        if getattr(self.hand, "proves_read_document", False) is not True:
+        unreadable = self._unreadable_browser()
+        if unreadable:
             log("  [The browser cannot prove which page a read came from]")
-            requirement = getattr(self.hand, "read_document_requirement", None)
-            return {"done": False, "fatal": True, "recoverable": False,
-                    "error": "This browser backend cannot tie a page read to the page it checked, "
-                             "so the agent does not read through it."
-                             + (f" {requirement}" if isinstance(requirement, str) else "")}
+            return {"done": False, "fatal": True, "recoverable": False, "error": unreadable}
 
         # Track current URL for stuck detection
         current_url = self.hand.get_url()

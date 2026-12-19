@@ -10,7 +10,8 @@ test and package the agent without building the desktop application.
 > - The agent runs on StarSearch only when the daemon's `status` lists the
 >   `document_id` feature and the installed client can send
 >   `expected_document_id`. That needs StarSearch 0.2.0 built with change
->   958. With an older daemon or client the agent stops on its first step.
+>   958. With an older daemon or client the job stops before it loads a
+>   page, and its error names the part that is too old and how to fix it.
 >   That includes `auto` when the StarSearch client and socket are installed.
 > - On a direct connection, Firefox and WebKit refuse every web page,
 >   because they report no server address. Use Chromium.

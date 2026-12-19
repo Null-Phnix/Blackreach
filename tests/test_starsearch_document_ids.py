@@ -166,9 +166,193 @@ def test_an_old_daemon_stops_the_agent_and_names_the_version_needed(tmp_path):
             result = agent._step("test goal", 1, quiet=True)
 
     assert result["fatal"] is True
-    assert "StarSearch 0.2.0 built with change 958" in result["error"]
+    assert result["error"] == browser_starsearch.OLD_DAEMON
     assert not any(command == "get_content" for command, _ in session.reads)
     generate.assert_not_called()
+
+
+# ── a job on a part that is too old is told which part, before it navigates ──
+
+
+class OldDaemon(FakeDaemon):
+    """A daemon from before change 958: its status has no `features` at all."""
+
+    def status(self):
+        self.status_calls += 1
+        return {"daemon_version": "0.2.0"}
+
+
+class OldDaemonSession(FakeSession):
+    """What the 958 client does with an old daemon's answers.
+
+    The old daemon loads the page and answers without url and status, and
+    the client refuses that answer. It does not know the guarded reads.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.navigations = []
+
+    def navigate(self, url, timeout=30):
+        self.navigations.append(url)
+        self.show(url, None)
+        raise StarSearchError("the daemon sent a malformed navigate result")
+
+    def evaluate_in_document(self, script, expected_document_id=None):
+        if expected_document_id is not None:
+            raise DocumentIdUnsupportedError("the daemon is too old to check the document")
+        return SimpleNamespace(value=self.url, document_id=None, document_id_reported=False)
+
+
+class CountingSession(FakeSession):
+    def __init__(self):
+        super().__init__()
+        self.navigations = []
+
+    def navigate(self, url, timeout=30):
+        self.navigations.append(url)
+        self.show(url, "doc-2")
+
+
+def _job(tmp_path, monkeypatch, hand):
+    """An agent ready to run a job through *hand*, with no model and no store."""
+    from blackreach.agent import Agent, AgentConfig
+    from blackreach.memory import SessionMemory
+
+    agent = Agent.__new__(Agent)
+    agent.config = AgentConfig(max_steps=3, download_dir=tmp_path / "downloads")
+    agent.session_memory = SessionMemory()
+    agent.persistent_memory = MagicMock()
+    agent.persistent_memory.get_stats.return_value = {"total_sessions": 0}
+    agent.persistent_memory.start_session.return_value = 7
+    agent.goal_engine = MagicMock()
+    agent.goal_engine.decompose.return_value = SimpleNamespace(subtasks=[])
+    agent.hand = hand
+    agent._router = None
+    agent.ensure_browser = MagicMock(return_value=True)
+    agent._emit = MagicMock()
+    agent._step = MagicMock(return_value={"done": True, "result": "read"})
+    monkeypatch.setattr("blackreach.agent.SessionLogger", lambda *a, **k: MagicMock())
+    monkeypatch.setattr("blackreach.agent.time.sleep", lambda _: None)
+    return agent
+
+
+def _run(agent):
+    return agent.run("read the page", quiet=True, start_url="https://8.8.8.8/page")
+
+
+def test_a_job_on_an_old_daemon_is_told_to_update_it_before_any_page_loads(tmp_path, monkeypatch):
+    session, daemon = OldDaemonSession(), OldDaemon()
+    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session, daemon=daemon))
+
+    result = _run(agent)
+
+    assert result["status"] == "error" and result["stop_reason"] == "permanent_error"
+    assert result["error"] == browser_starsearch.OLD_DAEMON
+    assert "daemon is older than the page-id feature" in result["error"]
+    assert "Update StarSearch" in result["error"]
+    assert "BLACKREACH_BROWSER_BACKEND=playwright" in result["error"]
+    assert "malformed" not in result["error"]
+    # Nothing was loaded or read, and the daemon was asked once.
+    assert session.navigations == [] and session.reads == []
+    assert daemon.status_calls == 1
+    agent._step.assert_not_called()
+
+
+def test_a_job_on_an_old_client_is_told_to_update_the_client(tmp_path, monkeypatch):
+    monkeypatch.setattr(browser_starsearch, "_CLIENT_HAS_DOCUMENT_IDS", False)
+    session, daemon = CountingSession(), FakeDaemon()
+    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session, daemon=daemon))
+
+    result = _run(agent)
+
+    assert result["status"] == "error" and result["stop_reason"] == "permanent_error"
+    assert result["error"] == browser_starsearch.OLD_CLIENT
+    assert "Python client installed here is older than the page-id feature" in result["error"]
+    assert "BLACKREACH_BROWSER_BACKEND=playwright" in result["error"]
+    assert session.navigations == [] and session.reads == []
+    assert daemon.status_calls == 0
+    agent._step.assert_not_called()
+
+
+def test_a_job_whose_daemon_gives_no_status_is_told_so(tmp_path, monkeypatch):
+    session, daemon = CountingSession(), FakeDaemon()
+    daemon.status = MagicMock(side_effect=StarSearchError("socket closed"))
+    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session, daemon=daemon))
+
+    result = _run(agent)
+
+    assert result["status"] == "error"
+    assert result["error"] == browser_starsearch.STATUS_NOT_READ
+    assert session.navigations == [] and session.reads == []
+
+
+def test_a_job_on_a_new_daemon_and_client_loads_its_page(tmp_path, monkeypatch):
+    session, daemon = CountingSession(), FakeDaemon()
+    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session, daemon=daemon))
+
+    result = _run(agent)
+
+    assert (result["status"], result["error"]) == ("success", None)
+    assert session.navigations == ["https://8.8.8.8/page"]
+    assert daemon.status_calls == 1
+    agent._step.assert_called_once()
+
+
+def test_a_resumed_job_on_an_old_daemon_keeps_its_progress(tmp_path, monkeypatch):
+    from blackreach.memory import SessionMemory
+
+    session = OldDaemonSession()
+    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session, daemon=OldDaemon()))
+    agent.persistent_memory.load_session_state.return_value = {
+        "session_id": 7, "goal": "read the page", "current_step": 1,
+        "session_memory": SessionMemory(), "start_url": "https://8.8.8.8/",
+        "max_steps": 3, "current_url": "https://8.8.8.8/page",
+    }
+
+    result = agent.resume(7, quiet=True)
+
+    assert result["status"] == "error" and result["stop_reason"] == "permanent_error"
+    assert result["error"] == browser_starsearch.OLD_DAEMON
+    assert result["resumable"] is True
+    assert session.navigations == [] and session.reads == []
+    agent.persistent_memory.end_session.assert_not_called()
+    agent._step.assert_not_called()
+
+
+def test_a_daemon_swapped_for_an_old_one_during_a_job_is_named_too(tmp_path, monkeypatch):
+    """The browser is restarted in a step, and the new session is on an old daemon."""
+    session = OldDaemonSession()
+    agent = _job(tmp_path, monkeypatch, _hand(tmp_path, session=session, daemon=OldDaemon()))
+    del agent._step
+    agent._recent_urls = ["https://8.8.8.8/page"]
+    agent.check_browser_health = MagicMock(return_value=False)
+    agent.restart_browser = MagicMock(return_value=True)
+
+    result = agent._step("read the page", 2, quiet=True)
+
+    assert result["fatal"] is True and result["error"] == browser_starsearch.OLD_DAEMON
+    assert session.navigations == [] and session.reads == [("evaluate", None)]
+
+
+@pytest.mark.parametrize("text", [
+    browser_starsearch.OLD_DAEMON, browser_starsearch.OLD_CLIENT, browser_starsearch.STATUS_NOT_READ,
+])
+def test_each_reason_is_two_sentences_with_both_ways_out(text):
+    assert text.count(". ") == 1 and text.endswith("playwright.")
+    assert "change 958" in text and "does not read through it" in text
+
+
+def test_the_reason_is_asked_again_for_a_new_session(tmp_path):
+    hand = _hand(tmp_path, daemon=OldDaemon())
+    assert hand.proves_read_document is False
+    assert hand.read_document_requirement == browser_starsearch.OLD_DAEMON
+
+    hand.sleep()
+    assert hand.read_document_requirement == browser_starsearch.DOCUMENT_ID_REQUIREMENT
+    hand._session, hand._browser = FakeSession(), FakeDaemon()
+    assert hand.proves_read_document is True
+    assert hand.read_document_requirement == browser_starsearch.DOCUMENT_ID_REQUIREMENT
 
 
 # ── rule 1: every agent read names the checked document ──

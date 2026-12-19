@@ -85,6 +85,26 @@ DOCUMENT_ID_REQUIREMENT = (
     "0.2.0 built with change 958 (task 999), whose status lists the "
     "document_id feature."
 )
+# What a job is told when its session cannot tie a read to a page: which
+# part is too old, and the two ways out.
+_OR_PLAYWRIGHT = "or set BLACKREACH_BROWSER_BACKEND=playwright."
+OLD_DAEMON = (
+    "The StarSearch daemon is older than the page-id feature (its status does "
+    "not list document_id), so the agent does not read through it. Update "
+    "StarSearch to a build with change 958 (task 999) and restart the daemon, "
+    + _OR_PLAYWRIGHT
+)
+OLD_CLIENT = (
+    "The StarSearch Python client installed here is older than the page-id "
+    "feature, so the agent does not read through it. Update the client to "
+    "StarSearch change 958 (task 999), " + _OR_PLAYWRIGHT
+)
+STATUS_NOT_READ = (
+    "The StarSearch daemon did not answer a status request, so the agent "
+    "cannot tell that it has the page-id feature and does not read through "
+    "it. Check that the daemon runs a build with change 958 (task 999), "
+    + _OR_PLAYWRIGHT
+)
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +146,6 @@ class Hand:
     """
 
     backend_name = "starsearch"
-    read_document_requirement = DOCUMENT_ID_REQUIREMENT
 
     def __init__(
         self,
@@ -164,6 +183,8 @@ class Hand:
         # daemon and client can tie a read to it (asked once per session).
         self._checked_document: Optional[str] = None
         self._document_ids: Optional[bool] = None
+        # Why this session cannot, once the daemon was asked.
+        self._document_gap = DOCUMENT_ID_REQUIREMENT
 
     @property
     def proves_read_document(self) -> bool:
@@ -176,18 +197,30 @@ class Hand:
         if self._session is None:
             return False
         if self._document_ids is None:
-            self._document_ids = self._daemon_has_document_ids()
+            gap = self._missing_document_ids()
+            self._document_ids = gap is None
+            self._document_gap = gap or DOCUMENT_ID_REQUIREMENT
         return self._document_ids
 
-    def _daemon_has_document_ids(self) -> bool:
-        if not _CLIENT_HAS_DOCUMENT_IDS or self._browser is None:
-            return False
+    @property
+    def read_document_requirement(self) -> str:
+        """Why the agent does not read through this session, and what fixes it."""
+        return self._document_gap
+
+    def _missing_document_ids(self) -> Optional[str]:
+        """The part that is too old to name a read's document, or None."""
+        if not _CLIENT_HAS_DOCUMENT_IDS:
+            return OLD_CLIENT
+        if self._browser is None:
+            return DOCUMENT_ID_REQUIREMENT
         try:
             features = self._browser.status().get("features")
         except (StarSearchError, OSError, AttributeError):
             logger.warning("Could not read the StarSearch daemon status", exc_info=True)
-            return False
-        return isinstance(features, list) and DOCUMENT_ID_FEATURE in features
+            return STATUS_NOT_READ
+        if isinstance(features, list) and DOCUMENT_ID_FEATURE in features:
+            return None
+        return OLD_DAEMON
 
     # ── lifecycle ──
 
@@ -298,6 +331,7 @@ class Hand:
         session, client = self._session, self._browser
         self._session = self._browser = self._current_proxy = None
         self._checked_document = self._document_ids = None
+        self._document_gap = DOCUMENT_ID_REQUIREMENT
         try:
             if session is not None:
                 session.close()
