@@ -300,3 +300,145 @@ def test_a_private_page_found_during_a_read_still_ends_the_run(tmp_path):
 
     assert result["success"] is False
     assert result["steps_taken"] == 1
+
+
+# ── a page that takes over during a read may still be loading ──
+
+
+class Clock:
+    """The hand's clock in a test: it moves forward with each sleep and each read."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.pauses = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.pauses.append(seconds)
+        self.now += seconds
+
+
+class LoadingSession(FakeSession):
+    """A page whose address cannot be read until *ready_at* on the clock.
+
+    Each location read takes *read_time(n)* seconds, n counting from 0.
+    *ready_at* None means the address never becomes readable.
+    """
+
+    def __init__(self, clock, ready_at, read_time=lambda n: 0.0):
+        super().__init__()
+        self.clock, self.ready_at, self.read_time = clock, ready_at, read_time
+        self.loading = False
+        self.location_reads = []  # clock time at the start of each location read
+
+    def evaluate_in_document(self, script, expected_document_id=None):
+        if self.loading and "location" in script and expected_document_id is None:
+            self.reads.append(("evaluate", None))
+            self.location_reads.append(self.clock.now)
+            self.clock.now += self.read_time(len(self.location_reads) - 1)
+            if self.ready_at is None or self.clock.now < self.ready_at:
+                raise DocumentUnknownError("the page has no document yet")
+            self.loading = False
+        return super().evaluate_in_document(script, expected_document_id)
+
+
+@pytest.fixture
+def clock():
+    clock = Clock()
+    with patch.object(browser_starsearch, "time", clock):
+        yield clock
+
+
+def _moved_while_loading(tmp_path, clock, ready_at, lands_on, read_time=lambda n: 0.0):
+    session = LoadingSession(clock, ready_at, read_time)
+    hand = _hand(tmp_path, session=session)
+    hand.refuse_private_landing()
+    session.move_to = lands_on
+    session.loading = True
+    session.reads.clear()
+    return hand, session
+
+
+def _no_read_after_the_limit(session, clock):
+    limit = browser_starsearch.MOVED_PAGE_WAIT_S
+    assert all(start < limit for start in session.location_reads), session.location_reads
+    assert all(pause > 0 for pause in clock.pauses), clock.pauses
+
+
+def test_a_page_that_loads_late_and_is_public_is_judged_then_read(tmp_path, clock):
+    hand, session = _moved_while_loading(tmp_path, clock, 0.5, ("https://8.8.4.4/slow", "doc-slow"))
+    with pytest.raises(PageMovedDuringReadError):
+        hand.get_html()
+    assert clock.pauses == [0.25, 0.5]
+    assert hand._checked_document == "doc-slow"
+    session.reads.clear()
+    assert hand.get_html() == "<p>https://8.8.4.4/slow</p>"
+    assert session.reads == [("get_content", "doc-slow")]
+
+
+def test_a_page_readable_at_four_seconds_is_judged_and_kept(tmp_path, clock):
+    hand, session = _moved_while_loading(tmp_path, clock, 4.0, ("https://8.8.4.4/slow", "doc-slow"))
+    with pytest.raises(PageMovedDuringReadError):
+        hand.get_html()
+    assert session.location_reads == [0.0, 0.25, 0.75, 1.75, 2.75, 3.75, 4.75]
+    assert hand._checked_document == "doc-slow"
+    _no_read_after_the_limit(session, clock)
+
+
+def test_a_page_that_loads_late_and_is_private_is_refused(tmp_path, clock):
+    hand, session = _moved_while_loading(tmp_path, clock, 0.5, ("http://127.0.0.1:9000/admin", "doc-private"))
+    with pytest.raises(PrivateNetworkError):
+        hand.get_html()
+    assert hand._checked_document is None
+
+
+def test_a_page_that_never_loads_is_dropped_and_not_read(tmp_path, clock):
+    hand, session = _moved_while_loading(tmp_path, clock, None, ("https://8.8.4.4/stuck", "doc-stuck"))
+    with pytest.raises(PageMovedDuringReadError) as dropped:
+        hand.get_html()
+    assert not isinstance(dropped.value, PrivateNetworkError)
+    assert "not readable" in str(dropped.value)
+    assert clock.now == browser_starsearch.MOVED_PAGE_WAIT_S
+    _no_read_after_the_limit(session, clock)
+    assert hand._checked_document is None
+    # Only the guarded read that was dropped, then location reads: no content.
+    assert session.reads[0] == ("get_content", "doc-1")
+    assert all(read == ("evaluate", None) for read in session.reads[1:])
+
+
+def test_a_slow_first_read_counts_against_the_wait(tmp_path, clock):
+    # The first read takes 4.9 s: only 0.1 s is left, so the hand sleeps
+    # that and reads nothing more.
+    slow_first = lambda n: 4.9 if n == 0 else 0.0
+    hand, session = _moved_while_loading(tmp_path, clock, None, ("https://8.8.4.4/stuck", "doc-stuck"), slow_first)
+    with pytest.raises(PageMovedDuringReadError):
+        hand.get_html()
+    assert session.location_reads == [0.0]
+    assert clock.pauses == [pytest.approx(0.1)]
+    assert hand._checked_document is None
+
+
+def test_a_read_longer_than_the_time_left_ends_the_wait(tmp_path, clock):
+    # The read that starts at 4.75 s takes 2 s: no read starts after it.
+    slow_last = lambda n: 2.0 if n == 6 else 0.0
+    hand, session = _moved_while_loading(tmp_path, clock, None, ("https://8.8.4.4/stuck", "doc-stuck"), slow_last)
+    with pytest.raises(PageMovedDuringReadError):
+        hand.get_html()
+    assert session.location_reads == [0.0, 0.25, 0.75, 1.75, 2.75, 3.75, 4.75]
+    assert clock.pauses == [0.25, 0.5, 1.0, 1.0, 1.0, 1.0]
+    assert clock.now == 6.75
+    assert hand._checked_document is None
+
+
+def test_a_late_read_that_brings_an_address_is_judged(tmp_path, clock):
+    # A read that ends after the limit with a known address: the address is
+    # judged, and no further read starts.
+    slow_first = lambda n: 6.0 if n == 0 else 0.0
+    hand, session = _moved_while_loading(tmp_path, clock, 1.0, ("https://8.8.4.4/slow", "doc-slow"), slow_first)
+    with pytest.raises(PageMovedDuringReadError):
+        hand.get_html()
+    assert session.location_reads == [0.0]
+    assert clock.pauses == []
+    assert hand._checked_document == "doc-slow"

@@ -111,6 +111,15 @@ _READINESS = r"""
 _sanitize_filename = sanitize_filename
 
 
+# How long a dropped read waits for the new page's address, and the pauses
+# between reads of it: short ones first, then MOVED_PAGE_LAST_PAUSE until
+# the time is over. With reads that answer at once, the address is read at
+# 0, 0.25, 0.75, 1.75, 2.75, 3.75 and 4.75 seconds.
+MOVED_PAGE_WAIT_S = 5.0
+MOVED_PAGE_PAUSES = (0.25, 0.5, 1.0)
+MOVED_PAGE_LAST_PAUSE = 1.0
+
+
 class Hand:
     """
     Drive the selected StarSearch session using the agent's browser interface.
@@ -374,7 +383,11 @@ class Hand:
         the reads that follow.
         """
         self._checked_document = None
-        landed, document = self._located_document()
+        return self._judge_landing(*self._located_document())
+
+    def _judge_landing(self, landed: str, document: Optional[str]) -> str:
+        """Keep a safe page's document, or leave a private page and raise."""
+        self._checked_document = None
         if not is_private_landing(landed, self._requested_url):
             self._checked_document = document
             return landed
@@ -429,9 +442,35 @@ class Hand:
         return self._checked_document
 
     def _dropped_read(self, exc: BaseException):
-        """Judge the page again and raise: the read came from another document."""
+        """Judge the page again and raise: the read came from another document.
+
+        The page that took over may still be loading, with no address to read
+        yet. Its address is read again until it is known or MOVED_PAGE_WAIT_S
+        are over, counted from before the first read. A page whose address
+        stays unknown is not judged private: the step is dropped, nothing is
+        read from it, and the next read judges the page again.
+
+        The StarSearch client has no time limit for one read, only the
+        connection's command timeout, so a slow read cannot be cut short.
+        Its time counts against the wait instead: no read starts once the
+        wait is over. An address that a late read did bring back is judged.
+        """
         logger.debug("Dropped a read from another document", exc_info=True)
-        self.refuse_private_landing()
+        self._checked_document = None
+        deadline = time.monotonic() + MOVED_PAGE_WAIT_S
+        landed, document = self._located_document()
+        pauses = iter(MOVED_PAGE_PAUSES)
+        while not landed:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(next(pauses, MOVED_PAGE_LAST_PAUSE), left))
+            if time.monotonic() >= deadline:
+                break
+            landed, document = self._located_document()
+        if not landed:
+            return PageMovedDuringReadError("the page moved and its new address is not readable yet")
+        self._judge_landing(landed, document)
         return PageMovedDuringReadError(str(exc) or type(exc).__name__)
 
     def _evaluate(self, script: str) -> Any:
