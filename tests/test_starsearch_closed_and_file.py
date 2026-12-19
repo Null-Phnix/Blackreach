@@ -382,17 +382,46 @@ def test_a_hand_that_was_closed_by_its_caller_still_has_no_page_to_trust(tmp_pat
         hand.refuse_private_landing()
 
 
-def test_a_page_that_was_private_stays_so_when_the_session_closes_on_the_way_out(tmp_path):
+class StuckSession(Session):
+    """A private page that going back does not leave."""
+
+    def go_back(self):
+        self._ask("go_back")
+
+
+# On the way out of a private page the hand asks: back, the address, a blank page.
+@pytest.mark.parametrize("answered", [1, 2, 3], ids=["at back", "at the address", "at the blank page"])
+def test_a_page_that_was_private_stays_so_when_the_session_closes_on_the_way_out(tmp_path, answered):
     # The address was read, and it was private. That the daemon then closes
     # the session does not make the page a safe one.
-    session = Session(url=PRIVATE, document="doc-private", closes_after=1)
+    session = StuckSession(url=PRIVATE, document="doc-private", closes_after=answered)
+    hand = _hand(tmp_path, session)
+
+    with pytest.raises(PrivateNetworkError) as raised:
+        hand.refuse_private_landing()
+
+    assert "127.0.0.1" in str(raised.value)
+    assert hand._session is None and session.close_calls == 1
+    # Nothing is asked of the session after it said it was closed.
+    asked = ["evaluate_in_document", "go_back", "evaluate_in_document", "navigate"]
+    assert session.commands == asked[:answered] + [f"{asked[answered]}: closed"]
+    # From here on it is a hand whose session the daemon closed.
+    with pytest.raises(BrowserSessionClosedError):
+        hand.refuse_private_landing()
+
+
+def test_a_private_page_that_cannot_be_left_for_another_reason_releases_the_session(tmp_path):
+    # Unchanged: a failed command on the way out is not a closed session.
+    session = StuckSession(url=PRIVATE, document="doc-private")
+    session.navigate = MagicMock(side_effect=StarSearchError("the tab did not answer"))
     hand = _hand(tmp_path, session)
 
     with pytest.raises(PrivateNetworkError):
         hand.refuse_private_landing()
 
     assert hand._session is None
-    assert session.commands == ["evaluate_in_document", "go_back: closed", "evaluate_in_document: closed"]
+    with pytest.raises(PrivateNetworkError):
+        hand.refuse_private_landing()
 
 
 def test_the_agent_goes_on_after_a_closed_session(tmp_path):

@@ -490,21 +490,34 @@ class Hand:
         if self._session is None:
             raise PrivateNetworkError(landed)
         try:
+            self._leave_blocked_page()
+        except BrowserSessionClosedError:
+            # The daemon closed the session on the way out. It is released,
+            # and the page it showed was private all the same.
+            logger.debug("The session closed while leaving the blocked page", exc_info=True)
+        raise PrivateNetworkError(landed)
+
+    @_ends_when_daemon_closed
+    def _leave_blocked_page(self) -> None:
+        """Go back from a private page, blank it, or release the session.
+
+        A session the daemon closes on the way is asked nothing more.
+        """
+        try:
             self._session.go_back()
+        except _SESSION_CLOSED_ERRORS:
+            raise
         except StarSearchError:
             logger.debug("Could not go back from the blocked page", exc_info=True)
         try:
             if is_private_landing(self._location(), self._requested_url):
                 self._session.navigate("about:blank", timeout=5)
-        except BrowserSessionClosedError:
-            # The daemon closed the session on the way out. It is released,
-            # and the page it showed was private all the same.
-            logger.debug("The session closed while leaving the blocked page", exc_info=True)
+        except _SESSION_CLOSED_ERRORS:
+            raise
         except StarSearchError:
             logger.debug("Could not leave the blocked page; releasing the session", exc_info=True)
             with suppress(StarSearchError, OSError):
                 self.sleep()
-        raise PrivateNetworkError(landed)
 
     def _location(self) -> str:
         return self._located_document()[0]
