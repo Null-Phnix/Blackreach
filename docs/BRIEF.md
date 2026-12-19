@@ -68,12 +68,19 @@ Two more checks follow for a claim whose quote holds:
 
 - Every number and month in the claim must be in its quote or its heading.
   `1,000` and `1000` count as the same number, `.5` as `0.5`, and
-  `1989-11-09` names November. A minus sign counts where it starts a
-  number, so `-5` is not `5`, but not inside a word or date: "carbon-14"
-  holds 14. A month name counts in any case ("JUNE 1931"). "May", "March"
-  and short forms such as "Sep" count only beside a number, so "it may
-  open" names no month. Nothing else is read as the same: `5,730` is not in
-  `5700±30`, and the word "four" is not the digit 4. A number or month that
+  `1989-11-09` names November. Every digit belongs to a number, so none is
+  passed over: `09.11.1990` and `1.2.3`, with two dots, hold their whole
+  numbers 9, 11, 1990 and 1, 2, 3. A hyphen, dash or minus sign before a
+  digit is a sign where it follows no letter or digit, so `-5` is not `5`
+  and `(4,-5)` holds -5, but "carbon-14" holds 14 and a date holds no
+  negative. A month word with a capital first letter is a month ("May",
+  "MAY", "Nov"), and so is a full name in any case ("june"). An
+  all-lower-case "may", "march" or short form such as "sep" counts only
+  beside a number, joined by a space, dot, comma, hyphen or slash, or by
+  "of": "1 may 1931", "09-nov-1989", "5th of may". So "it may open" names
+  no month. Only English month words and plain ASCII letters are read.
+  Nothing else is read as the same: `5,730` is not in `5700±30`, and the
+  word "four" is not the digit 4. A number or month that
   the question itself names is allowed, since it names the subject:
   "carbon-14" needs no 14 in the quote. This costs no model time.
 - The model is asked once more for each remaining claim, alone. It sees only
@@ -87,8 +94,11 @@ reason, since its quote is real page text. A claim whose quote is not on
 the page is only counted there. The command prints one line on stderr for
 every dropped claim, with its source, reason, claim and quote, one line for
 a dropped short answer, and one line for each support check with its time.
-Model and page text in the log is JSON-quoted, so it stays on one line and
-cannot send terminal control codes. That is the run's log.
+Model and page text in the log is one JSON string, cut to 600 characters
+before it is quoted, so it stays whole JSON on one line. Every character
+that does not print is written as a `\u` escape, so the log cannot send
+terminal control codes or turn the text direction. A dropped item that is
+not a claim is logged as the JSON text of it. That is the run's log.
 
 A kept claim names the heading of the passage its quote came from, so a date
 or a name that sits in a heading reaches the reader. When the same quote sits
@@ -169,7 +179,9 @@ says so and gives the first failure.
 ## What it does not prove
 
 The check proves that each quote is on the page as Huginn read it, and that
-each number and month in a claim is in its quote. Whether the quote supports
+each number and month in a claim is in its quote. It does not know which
+number goes with which word: "5 m and 10 ft" holds the same numbers as
+"10 m and 5 ft". Whether the quote supports
 the claim is the model's own judgment, made on the quote alone, and a small
 model can get it wrong. Nothing proves the page is right. Read the quotes,
 not only the claims.

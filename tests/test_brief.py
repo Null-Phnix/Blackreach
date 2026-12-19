@@ -798,9 +798,46 @@ def test_a_sentence_under_two_headings_names_neither(huginn):
     ("It may open in 1931.", "It opens in 1931.", []),
     ("It opened on 1989-11-09.", "11 people arrived on 9 December 1989.", ["1989-11-09"]),
     ("It opened on 1989-11-09.", "It opened on 9 November 1989.", []),
+    # A minus sign after a comma or a bracket is still a sign.
+    ("The point is (4,-5).", "The point is (4,5).", ["-5"]),
+    ("The lows were 3,-5 and 7.", "The lows were 3, 5 and 7.", ["-5"]),
+    ("It was \u20135°C.", "It was 5°C.", ["\u20135"]),
+    # No number is passed over after a dot.
+    ("It happened on 09.11.1990.", "It happened on 09.11.1989.", ["1990"]),
+    ("Version 1.2.3 shipped.", "Version 1.2.4 shipped.", ["3"]),
+    ("See pages 1..5.", "See pages 1..6.", ["5"]),
+    ("See p.5.", "See p.6.", ["5"]),
+    ("It is 3.14.", "It is 3.14 wide.", []),
+    # A month between numbers counts, whatever joins them.
+    ("It opened on 09-Nov-1989.", "It opened on 09-Dec-1989.", ["Nov"]),
+    ("It opened on 09-nov-1989.", "It opened on 09-dec-1989.", ["nov"]),
+    ("It opened on 09/nov/1989.", "It opened on 09/dec/1989.", ["nov"]),
+    ("It opened on 09Nov1989.", "It opened on 09Dec1989.", ["Nov"]),
+    ("It opened on the 5th of may.", "It opened on the 5th of June.", ["may"]),
+    # A month word with a capital is a month with no number beside it.
+    ("It opened in May.", "It opened in June.", ["May"]),
+    ("It opened in Nov.", "It opened in Dec.", ["Nov"]),
+    ("It may, in the end, open.", "It opens in the end.", []),
 ])
 def test_every_number_and_month_in_a_claim_must_be_in_its_quote(text, support, missing):
     assert brief._missing(text, support, "What is the half-life of carbon-14?") == missing
+
+
+@pytest.mark.parametrize("text", [
+    "09.11.1990", "1.2.3", "192.168.0.1", "(4,-5)", "1,000.5", "3.14.", "pages 1..5", "p.5", " .5",
+    "1989-11-09", "17:54:06", "5\u201310", "1,2345", "12,345,678.90", "v1.2.3,4", "7,.5",
+])
+def test_no_digit_can_change_without_changing_the_facts(text):
+    """Every digit belongs to a number, so none can be altered unseen. No sample repeats a number."""
+    for at, char in enumerate(text):
+        if char.isdigit():
+            changed = text[:at] + str((int(char) + 1) % 10) + text[at + 1:]
+            assert brief._facts(changed) != brief._facts(text), changed
+
+
+@pytest.mark.parametrize("text", ["It opened in APR\u0130L 1931.", "\u017feptember 5", "5 \u212aay 1931", "MA\u0130 5"])
+def test_a_letter_that_only_looks_like_a_month_letter_names_no_month_and_stops_nothing(text):
+    assert not [key for key in brief._facts(text) if key[0] == "month"]
 
 
 def test_a_number_the_quote_lacks_drops_the_claim_without_a_model_call(huginn):
@@ -905,7 +942,7 @@ def test_the_short_answer_gets_no_credit_for_numbers_in_the_question():
     lines = []
     result = brief.check_draft(json.dumps(reply), evidence, "Did it open in 1930 or 1931?", "fake", log=lines.append)
     assert result.claims and result.answer is None
-    assert lines == ['Dropped the short answer: ["1930"] not in the claims it rests on: "It opened in 1930."']
+    assert lines == ['Dropped the short answer: "1930" not in the claims it rests on: "It opened in 1930."']
 
 
 def test_a_short_answer_on_a_dropped_claim_is_logged(huginn):
@@ -920,7 +957,34 @@ def test_a_short_answer_on_a_dropped_claim_is_logged(huginn):
 def test_a_malformed_item_is_logged_too(huginn):
     FakeModel.reply = draft(GOOD, {"id": 2, "claim": None, "source": 1, "quote": "x"})
     output = run_brief()
-    assert 'Dropped item reason "missing claim text or quote" item {"id": 2, "claim": null' in output
+    assert 'Dropped item reason "missing claim text or quote" item "{\\"id\\": 2, \\"claim\\": null' in output
+
+
+def test_no_character_that_does_not_print_reaches_the_log(huginn):
+    # U+009B is the one-character form of ESC [. A terminal obeys it as it obeys \x1b[.
+    hidden = "\x9b2J \x7f \u202e"
+    FakeModel.reply = draft(GOOD, claim(2, 1, "It carries two lanes."))
+    FakeModel.verdict = lambda message: {"supports": "lanes" not in message, "reason": f"No. {hidden}"}
+    output = run_brief()
+    assert not [char for char in output if not char.isprintable() and char != "\n"]
+    assert 'reason "the quote does not support the claim: No. \\u009b2J \\u007f \\u202e"' in output
+
+
+@pytest.mark.parametrize("value", [
+    "a" * 599 + '"' * 5,  # The cut falls where the old slice split an escaped quote mark.
+    "a" * 598 + "\x1b" * 5,
+    {"id": 2, "claim": None, "padding": "x" * 700},
+    ["\x9b", "\ud800", "\U000e0001", "\u2028", "\xa0", "5700\u00b130"],
+])
+def test_a_logged_value_is_whole_json_however_long_it_is(value):
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    quoted = brief._quoted(value)
+    assert json.loads(quoted) == text[:600]
+    assert all(char.isprintable() for char in quoted)
+
+
+def test_text_that_prints_stays_readable_in_the_log():
+    assert brief._quoted("5700\u00b130 years, caf\u00e9") == '"5700\u00b130 years, caf\u00e9"'
 
 
 @pytest.mark.parametrize("answer, kept", [

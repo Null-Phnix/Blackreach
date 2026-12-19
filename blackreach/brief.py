@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -494,58 +494,98 @@ def squash(text: str) -> str:
 
 # ---------------------------------------------------------------- checking
 
-# A number with optional thousands commas and decimals: 1,000 and 1000 are the same number.
-# A minus sign counts only where it cannot join two words or numbers: -5 is not 5, but
-# carbon-14 holds 14 and 1989-11-09 holds 1989, 11 and 9.
-_NUMBER = re.compile(
-    r"(?P<sign>(?<![\w.,])[-\u2212](?=\.?\d))?"
-    r"(?P<digits>(?<![\d.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|(?<![\d.])\.\d+)(?!\d)"
-)
+# A run of digits with the dots and commas inside it. Every digit in a text is in one run, so
+# no number is passed over: 1,000.5, 09.11.1990 and the 4,5 of (4,5) are each one run.
+# A dot before the first digit is a decimal point only where it follows no letter, digit or
+# dot: " .5" is 0.5, but "p.5" and "1..5" hold 5.
+# A hyphen, a dash (U+2010 to U+2013) or a minus sign (U+2212) is a sign where it follows no
+# letter or digit: -5 and the -5 of (4,-5) are negative, but carbon-14 holds 14 and
+# 1989-11-09 holds 1989, 11 and 9.
+_RUN = re.compile(r"(?P<sign>(?<!\w)[-\u2010-\u2013\u2212])?(?P<digits>(?:(?<![\w.])\.)?\d+(?:[.,]\d+)*)")
+# Inside a run: a number with optional thousands commas and decimals. 1,000 and 1000 are
+# the same number. A comma that is not a thousands comma parts two numbers.
+_PLAIN_NUMBER = re.compile(r"(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?|\.\d+")
+_WHOLE_NUMBER = re.compile(r"\d+")
 _MONTH_NAMES = (
     "january", "february", "march", "april", "may", "june",
     "july", "august", "september", "october", "november", "december",
 )
 _SHORT_MONTHS = ("jan", "feb", "mar", "apr", "jun", "jul", "aug", "sept", "sep", "oct", "nov", "dec")
-# Month words that are also ordinary words, and short forms, count only beside a number.
+_MONTH_NUMBER = {
+    word: next(n for n, full in enumerate(_MONTH_NAMES, 1) if full.startswith(word))
+    for word in _MONTH_NAMES + _SHORT_MONTHS
+}
+# Month words that are also ordinary words, and short forms. Written all in lower case,
+# they count only beside a number.
 _ONLY_IN_DATES = {"may", "march", *_SHORT_MONTHS}
-_MONTH = re.compile(r"\b(" + "|".join(_MONTH_NAMES + _SHORT_MONTHS) + r")\b\.?", re.IGNORECASE)
-_NUMBER_AFTER = re.compile(r"\.?,?\s+\d")
-_NUMBER_BEFORE = re.compile(r"\d(?:st|nd|rd|th)?\s+$", re.IGNORECASE)
+
+
+def _any_case(word: str) -> str:
+    """A pattern for the word in any mix of ASCII capitals.
+
+    re.IGNORECASE would also match letters that only look alike, such as the
+    dotted capital I (U+0130), and those lower-case to no month name.
+    """
+    return "".join(f"[{letter.upper()}{letter}]" for letter in word)
+
+
+_LETTER = r"[^\W\d_]"
+_DATE_GAP = r"[\s.,/-]*"
+# A month word that is not part of a longer word, with the number before it when there is
+# one: "9 November", "5th of May", "09-Nov-1989".
+_MONTH = re.compile(
+    rf"(?P<before>\d(?:{'|'.join(_any_case(end) for end in ('st', 'nd', 'rd', 'th'))})?{_DATE_GAP}(?:{_any_case('of')}\s+)?)?"
+    rf"(?<!{_LETTER})(?P<word>{'|'.join(_any_case(word) for word in sorted(_MONTH_NUMBER, key=len, reverse=True))})"
+    rf"(?!{_LETTER})"
+)
+_NUMBER_AFTER = re.compile(rf"\.?{_DATE_GAP}\d")
 # 1989-11-09 names November as surely as "9 November 1989" does.
 _ISO_DATE = re.compile(r"(?<!\d)\d{4}-(\d{2})-\d{2}(?!\d)")
 
 
 def _month(match: re.Match[str]) -> int | None:
-    """The month a month word names, or None when it is not in a date.
+    """The month a month word names, or None when it is an ordinary word.
 
-    Full names are months in any case: "JUNE 1931" names June. "may", "march"
-    and short forms are months only beside a number, so "it may open" names none.
+    A word with a capital first letter is a month: "May", "MAY" and "Nov". So is
+    a full name that is no other word, in any case: "june". An all-lower-case
+    "may", "march" or short form is a month only beside a number, so "it may
+    open" names none, but "1 may 1931" and "09-nov-1989" do.
     """
-    word = match.group(1).lower()
-    if word in _ONLY_IN_DATES and not (
-        _NUMBER_AFTER.match(match.string, match.end(1)) or _NUMBER_BEFORE.search(match.string[: match.start()])
-    ):
+    word = match.group("word")
+    beside_a_number = match.group("before") or _NUMBER_AFTER.match(match.string, match.end())
+    if word.lower() in _ONLY_IN_DATES and not word[0].isupper() and not beside_a_number:
         return None
-    return next(i for i, full in enumerate(_MONTH_NAMES, 1) if full.startswith(word))
+    return _MONTH_NUMBER.get(word.lower())
+
+
+def _numbers(text: str) -> Iterator[tuple[tuple[int, int], Decimal, str]]:
+    """Each number in the text: where it stands, its value, and the text that named it."""
+    for run in _RUN.finditer(text):
+        digits, start = run.group("digits"), run.start("digits")
+        # Two dots make a date or a version, not a decimal: 09.11.1990 holds 9, 11 and 1990.
+        pattern = _WHOLE_NUMBER if digits.count(".") > 1 else _PLAIN_NUMBER
+        for position, part in enumerate(pattern.finditer(digits)):
+            # A sign belongs to the first number of its run.
+            sign = run.group("sign") if position == 0 and run.group("sign") else ""
+            value = Decimal(("-" if sign else "") + part.group().replace(",", ""))
+            yield (start + part.start(), start + part.end()), value, sign + part.group()
 
 
 def _facts(text: str) -> dict[tuple[str, Any], str]:
     """Each number and month named in the text, keyed by its value, with the text that named it."""
     found: dict[tuple[str, Any], str] = {}
+    iso_dates = [date for date in _ISO_DATE.finditer(text) if 1 <= int(date.group(1)) <= 12]
     # The month digits of an ISO date are checked as a month, not as a number.
-    iso_months = {m.span(1) for m in _ISO_DATE.finditer(text) if 1 <= int(m.group(1)) <= 12}
-    for match in _NUMBER.finditer(text):
-        if match.span("digits") in iso_months:
-            continue
-        value = (match.group("sign") and "-" or "") + match.group("digits").replace(",", "")
-        found.setdefault(("number", Decimal(value)), match.group())
+    iso_months = {date.span(1) for date in iso_dates}
+    for place, value, shown in _numbers(text):
+        if place not in iso_months:
+            found.setdefault(("number", value), shown)
     for match in _MONTH.finditer(text):
         month = _month(match)
         if month:
-            found.setdefault(("month", month), match.group(1))
-    for match in _ISO_DATE.finditer(text):
-        if match.span(1) in iso_months:
-            found.setdefault(("month", int(match.group(1))), match.group())
+            found.setdefault(("month", month), match.group("word"))
+    for date in iso_dates:
+        found.setdefault(("month", int(date.group(1))), date.group())
     return found
 
 
@@ -630,8 +670,16 @@ def _supports(question: str, claim: str, quote: str, heading: str, ask: Callable
 
 
 def _quoted(value: Any) -> str:
-    """Model or page text for the log: JSON quoting keeps it on one line and escapes control characters."""
-    return json.dumps(value, ensure_ascii=False)[:_LOGGED_CHARS]
+    """Model or page text for the log, as one JSON string that a terminal shows and cannot obey.
+
+    The text is cut before it is quoted, so the result is always whole JSON.
+    A value that is not text is logged as its JSON text. Every character
+    that does not print is written as a \\u escape: the ESC and CSI controls,
+    DEL, a line separator, a mark that turns the text direction, a no-break space.
+    """
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    quoted = json.dumps(text[:_LOGGED_CHARS], ensure_ascii=False)
+    return "".join(char if char.isprintable() else json.dumps(char)[1:-1] for char in quoted)
 
 
 def _log_drop(log: Callable[[str], None] | None, item: Rejected) -> None:
@@ -814,7 +862,7 @@ def _checked_answer(
     missing = _missing(squash(text), " ".join(kept[n - 1].text for n in claims))
     if missing:
         if log:
-            log(f"Dropped the short answer: {_quoted(missing)} not in the claims it rests on: {_quoted(squash(text))}")
+            log(f"Dropped the short answer: {_quoted(', '.join(missing))} not in the claims it rests on: {_quoted(squash(text))}")
         return None, []
     return squash(text), claims
 
