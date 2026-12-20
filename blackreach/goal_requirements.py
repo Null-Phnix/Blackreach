@@ -54,6 +54,12 @@ _NUMBER = re.compile(r"\b(?:\d{1,3}(?:,\d{3})+|\d+|" + "|".join(_WORDS) + r")\b"
 _AFTER_VERB = re.compile(r"\b(?:download|fetch|save|get|grab|need|want)\s+$")
 _BEFORE_NOUN = re.compile(r"\s+(" + _FILE_NOUN + r")\b")
 _RANGE = re.compile(r"\s*(?:[-–—]|to\b)\s*\d")
+_JOINED_OBJECT = re.compile(r"\b(?:and|plus)\b|,")
+_ALTERNATIVE = re.compile(r"\bor\b")
+_FOLLOW_UP = re.compile(
+    r"^\s*(?:please\s+)?(?:read|open|view|list|find|search|show|cite|"
+    r"summari[sz]e|compare|explain|inspect|visit|see|discuss)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -118,7 +124,25 @@ def _count(text: str) -> Optional[int]:
     # An identifier, range or vague quantity cannot authorize an automatic stop.
     if re.search(r"\b(?:\d|few\b|several\b|multiple\b|many\b|some\b)", text):
         return None
-    return 1
+    joined = _joined_download_count(text)
+    return joined if joined > 1 else 1
+
+
+def _joined_download_count(text: str) -> int:
+    """Count distinct download objects joined by and/plus/commas.
+
+    "Download the PDF and the EPUB" asks for two files. A later clause that
+    only reads or summarizes is not another file. "or" stays a single choice.
+    """
+    if _ALTERNATIVE.search(text):
+        return 1
+    count = 0
+    for part in _JOINED_OBJECT.split(text):
+        if _FOLLOW_UP.search(part):
+            continue
+        if re.search(_FILE_NOUN, part):
+            count += 1
+    return count
 
 
 def requested_clauses(goal: str) -> str:
