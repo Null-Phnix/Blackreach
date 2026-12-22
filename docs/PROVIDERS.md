@@ -49,6 +49,10 @@ environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`,
 the environment is never written to the file. If the file or keyring holds
 another key, unset the variable to use the saved one.
 
+If `config.yaml` has a YAML error, Blackreach runs on default settings and
+names the file and line. It refuses to save a setting until the file is fixed,
+so the keys in it are kept.
+
 This excerpt is not a replacement for your configuration. Keep credentials in
 an environment variable or the supported keyring workflow; do not paste them
 into diagnostics or public reports. Model choices shown here require account access.

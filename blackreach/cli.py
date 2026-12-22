@@ -38,7 +38,7 @@ from blackreach.config import (
     validate_config,
     validate_for_run,
 )
-from blackreach.exceptions import BlackreachError, SessionNotFoundError
+from blackreach.exceptions import BlackreachError, ConfigError, SessionNotFoundError
 from blackreach.job_cli import jobs
 from blackreach.requirement_cli import options_to_requirements, plan_command, requirement_options
 from blackreach.run_status import answer_text, describe_run
@@ -2164,7 +2164,11 @@ def serve(host: str, port: int):
 
 def main():
     """Entry point."""
-    cli()
+    try:
+        cli()
+    except ConfigError as exc:
+        console.print(Text(str(exc), style="red"))
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

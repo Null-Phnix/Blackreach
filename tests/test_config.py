@@ -4,6 +4,8 @@ Unit tests for blackreach/config.py
 Tests configuration loading, saving, and validation.
 """
 
+import os
+from unittest.mock import Mock
 
 import pytest
 
@@ -16,6 +18,7 @@ from blackreach.config import (
     ValidationResult,
     validate_config,
 )
+from blackreach.exceptions import ConfigError
 
 
 @pytest.fixture(autouse=True)
@@ -904,3 +907,65 @@ class TestKeysInTheEnvironment:
             result = CliRunner().invoke(cli.cli, ["config"], input="2\nopenai\nfixture-new-key\nq\n")
         assert "OPENAI_API_KEY is set" in result.output
         assert "fixture" not in result.output
+
+
+class TestSavingOverAFile:
+    """A save never destroys settings it did not load."""
+
+    BROKEN = "providers:\n  openai:\n    api_key: fixture-file-key\n   default_model: x\n"
+
+    @pytest.fixture
+    def config_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("blackreach.config.KEYRING_AVAILABLE", False)
+        monkeypatch.setattr("blackreach.config.CONFIG_DIR", tmp_path)
+        config_file = tmp_path / "config.yaml"
+        monkeypatch.setattr("blackreach.config.CONFIG_FILE", config_file)
+        return config_file
+
+    def test_a_file_with_a_yaml_error_is_kept_and_the_line_is_named(self, config_file, caplog):
+        config_file.write_text(self.BROKEN)
+        with pytest.raises(ConfigError) as refusal:
+            ConfigManager().set_default_provider("xai")
+        assert config_file.read_text() == self.BROKEN
+        assert f"{config_file} has a YAML error on line 4" in str(refusal.value)
+        assert "fixture-file-key" not in str(refusal.value) + caplog.text
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+    def test_a_file_that_cannot_be_read_is_kept(self, config_file):
+        config_file.write_text("default_provider: openai")
+        config_file.chmod(0)
+        with pytest.raises(ConfigError, match="could not be read"):
+            ConfigManager().set_default_provider("xai")
+        config_file.chmod(0o600)
+        assert config_file.read_text() == "default_provider: openai"
+
+    def test_the_command_line_shows_the_refusal_without_a_traceback(self, config_file, monkeypatch, capsys):
+        from blackreach import cli
+
+        config_file.write_text(self.BROKEN)
+        monkeypatch.setattr(cli, "config_manager", ConfigManager())
+        monkeypatch.setattr(cli, "cli", lambda: cli.config_manager.set_default_provider("xai"))
+        with pytest.raises(SystemExit) as stopped:
+            cli.main()
+        assert stopped.value.code == 1
+        assert "Settings not saved" in capsys.readouterr().out
+
+    def test_an_interrupted_save_keeps_the_old_file_and_leaves_no_other(self, config_file, monkeypatch):
+        config_file.write_text("default_provider: openai")
+        manager = ConfigManager()
+        manager.load()
+        monkeypatch.setattr("blackreach.config.yaml.dump", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            manager.save()
+        assert config_file.read_text() == "default_provider: openai"
+        assert list(config_file.parent.iterdir()) == [config_file]
+
+    def test_a_save_through_a_symlink_changes_the_file_it_points_to(self, config_file):
+        real = config_file.parent / "dotfiles" / "blackreach.yaml"
+        real.parent.mkdir()
+        real.write_text("default_provider: openai")
+        config_file.symlink_to("dotfiles/blackreach.yaml")
+        ConfigManager().set_default_provider("xai")
+        assert config_file.is_symlink()
+        assert "default_provider: xai" in real.read_text()
+        assert real.stat().st_mode & 0o777 == 0o600

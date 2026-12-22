@@ -11,13 +11,14 @@ Handles:
 import logging
 import os
 import re
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
 
-from blackreach.exceptions import InvalidConfigError
+from blackreach.exceptions import ConfigError, InvalidConfigError
 from blackreach.provider_support import settings_errors
 
 logger = logging.getLogger(__name__)
@@ -212,12 +213,24 @@ def _keyring_delete(provider: str) -> bool:
         return False
 
 
+def _load_problem(exc: Exception) -> str:
+    """Name the file and line at fault. The text of the line can hold a key, so it is left out."""
+    mark = getattr(exc, "problem_mark", None)
+    if mark is not None:
+        return f"{CONFIG_FILE} has a YAML error on line {mark.line + 1}, column {mark.column + 1}"
+    return f"{CONFIG_FILE} could not be read ({type(exc).__name__})"
+
+
 class ConfigManager:
     """Manages Blackreach configuration.
 
     API keys are stored securely using the system keyring when available.
     Falls back to plaintext YAML storage if keyring is not installed.
     """
+
+    # Set when the file exists and was not loaded. The defaults in use then
+    # must not be saved over it.
+    _load_error: Optional[str] = None
 
     def __init__(self, use_keyring: bool = True):
         """Initialize ConfigManager.
@@ -240,6 +253,8 @@ class ConfigManager:
         The result holds saved keys only: the system keyring's when it has one,
         else the file's. A key in the environment wins over both and is not in
         here. Use get_api_key() for the key to send.
+
+        A file that cannot be read gives the defaults, and save() then refuses.
         """
         if self._config:
             return self._config
@@ -250,7 +265,8 @@ class ConfigManager:
                     data = yaml.safe_load(f) or {}
                 self._config = self._dict_to_config(data)
             except (OSError, yaml.YAMLError) as e:
-                logger.warning("Could not load config: %s", e)
+                self._load_error = _load_problem(e)
+                logger.warning("%s. Using default settings.", self._load_error)
                 self._config = Config()
         else:
             self._config = Config()
@@ -302,27 +318,35 @@ class ConfigManager:
             pass  # Migration is best-effort; don't break startup
 
     def save(self):
-        """Save configuration to file.
+        """Replace the config file in one step, with mode 0600 for the keys it can hold.
 
-        Security: Sets file permissions to 0600 (owner read/write only)
-        to protect any API keys that may be stored in plaintext.
+        Raises:
+            ConfigError: If the file on disk was not loaded, because saving
+                would erase the settings and keys in it.
         """
+        if self._load_error:
+            raise ConfigError(
+                f"Settings not saved. {self._load_error}, and saving would erase the keys in it. "
+                "Fix or move that file, then start Blackreach again."
+            )
         if not self._config:
             self._config = Config()
 
         data = self._config_to_dict(self._config)
 
-        with open(CONFIG_FILE, 'w') as f:
-            yaml.dump(data, f, default_flow_style=False, sort_keys=False)
-
-        # P0-SEC: Set restrictive file permissions (0600 = owner read/write only)
-        # This protects API keys from being read by other users on the system
+        # Replace the file a symlink points to, not the link.
+        target = os.path.realpath(CONFIG_FILE)
+        # P0-SEC: mkstemp creates the file with mode 0600.
+        descriptor, temp_path = tempfile.mkstemp(prefix=".config-", dir=os.path.dirname(target))
         try:
-            os.chmod(CONFIG_FILE, 0o600)
-        except OSError as e:
-            # On some systems (e.g., Windows), chmod may not work as expected
-            # Continue anyway - the file is still created
-            logger.debug("Could not set config file permissions: %s", e)
+            with os.fdopen(descriptor, "w") as f:
+                yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, target)
+        except BaseException:
+            os.unlink(temp_path)
+            raise
 
     def _config_to_dict(self, config: Config) -> Dict[str, Any]:
         """Convert Config to dictionary for YAML.
