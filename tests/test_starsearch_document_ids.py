@@ -1,6 +1,6 @@
 """The StarSearch hand ties every agent read to the document it checked.
 
-A fake daemon stands in for StarSearch change 958: reads can name the
+A fake daemon stands in for a StarSearch with document ids: reads can name the
 document they expect, and status lists the document_id feature.
 """
 
@@ -175,7 +175,7 @@ def test_an_old_daemon_stops_the_agent_and_names_the_version_needed(tmp_path):
 
 
 class OldDaemon(FakeDaemon):
-    """A daemon from before change 958: its status has no `features` at all."""
+    """An older daemon: its status has no `features` at all."""
 
     def status(self):
         self.status_calls += 1
@@ -382,7 +382,7 @@ def test_the_fake_old_daemon_session_records_both_kinds_of_evaluate():
 ])
 def test_each_reason_is_two_sentences_with_both_ways_out(text):
     assert text.count(". ") == 1 and text.endswith("playwright.")
-    assert "change 958" in text and "does not read through it" in text
+    assert "`document_id`" in text and "does not read through it" in text
 
 
 def test_the_reason_is_asked_again_for_a_new_session(tmp_path):
@@ -637,7 +637,9 @@ def test_a_page_that_never_loads_is_dropped_and_not_read(tmp_path, clock):
 def test_a_slow_first_read_counts_against_the_wait(tmp_path, clock):
     # The first read takes 4.9 s: only 0.1 s is left, so the hand sleeps
     # that and reads nothing more.
-    slow_first = lambda n: 4.9 if n == 0 else 0.0
+    def slow_first(n):
+        return 4.9 if n == 0 else 0.0
+
     hand, session = _moved_while_loading(tmp_path, clock, None, ("https://8.8.4.4/stuck", "doc-stuck"), slow_first)
     with pytest.raises(PageMovedDuringReadError):
         hand.get_html()
@@ -648,7 +650,9 @@ def test_a_slow_first_read_counts_against_the_wait(tmp_path, clock):
 
 def test_a_read_longer_than_the_time_left_ends_the_wait(tmp_path, clock):
     # The read that starts at 4.75 s takes 2 s: no read starts after it.
-    slow_last = lambda n: 2.0 if n == 6 else 0.0
+    def slow_last(n):
+        return 2.0 if n == 6 else 0.0
+
     hand, session = _moved_while_loading(tmp_path, clock, None, ("https://8.8.4.4/stuck", "doc-stuck"), slow_last)
     with pytest.raises(PageMovedDuringReadError):
         hand.get_html()
@@ -661,7 +665,9 @@ def test_a_read_longer_than_the_time_left_ends_the_wait(tmp_path, clock):
 def test_a_late_read_that_brings_an_address_is_judged(tmp_path, clock):
     # A read that ends after the limit with a known address: the address is
     # judged, and no further read starts.
-    slow_first = lambda n: 6.0 if n == 0 else 0.0
+    def slow_first(n):
+        return 6.0 if n == 0 else 0.0
+
     hand, session = _moved_while_loading(tmp_path, clock, 1.0, ("https://8.8.4.4/slow", "doc-slow"), slow_first)
     with pytest.raises(PageMovedDuringReadError):
         hand.get_html()

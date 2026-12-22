@@ -13,7 +13,8 @@ current folder and prints how many claims were kept and dropped.
 
 ## What you need
 
-- A running Huginn that has the `POST /v1/evidence` endpoint. Set
+- A running [Huginn](https://github.com/Null-Phnix/Huginn) that has the
+  `POST /v1/evidence` endpoint. Set
   `HUGINN_URL` (default `http://127.0.0.1:7432`) and the key in
   `HUGINN_API_KEY` or `HUGINN_API_KEY_FILE`, the same settings Blackreach
   search uses.
@@ -151,17 +152,6 @@ The command exits 1 and writes nothing when:
 - The model's reply is not the agreed JSON.
 - The sources do not fit in the model's context even with one passage each.
   Use fewer `--sources`.
-
-When the reply is not the agreed JSON, is cut off at the output limit, or no
-claim survives the checks, the model gets one second try. The second prompt
-adds what went wrong, with the quotes that failed, and says that a quote
-must be a whole sentence or a whole heading. When a claim failed the number
-or support check, it also says the quote must state the claim with every
-number and date. Those quotes came from
-pages, so they sit between fresh random markers, marked as untrusted data,
-and the note is held to the 256 tokens kept for it. There is never more than one second try, and a reply
-with no claims at all gets none. If the second try fails too, the message
-says so and gives the first failure.
 - Huginn answers 404 for `/v1/evidence`. That Huginn is older than the
   endpoint: update it.
 - Huginn refuses the key, cannot be reached, cuts its answer short, or
@@ -177,6 +167,17 @@ says so and gives the first failure.
   looked up, for example in a folder without search permission. This is
   checked before Huginn or the model is asked, so nothing is spent.
 - More than 20 `--url` pages are given. This exits 2, as a usage error.
+
+When the reply is not the agreed JSON, is cut off at the output limit, or no
+claim survives the checks, the model gets one second try. The second prompt
+adds what went wrong, with the quotes that failed, and says that a quote
+must be a whole sentence or a whole heading. When a claim failed the number
+or support check, it also says the quote must state the claim with every
+number and date. Those quotes came from
+pages, so they sit between fresh random markers, marked as untrusted data,
+and the note is held to the 256 tokens kept for it. There is never more than one second try, and a reply
+with no claims at all gets none. If the second try fails too, the message
+says so and gives the first failure.
 
 ## What it does not prove
 

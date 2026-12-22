@@ -180,7 +180,7 @@ def run_first_time_setup():
     # Step 2: Choose provider
     console.print("\n[bold]Step 2/3: Choose AI Provider[/bold]")
     console.print("  [cyan]1[/cyan] - Ollama (local, free, private)")
-    console.print("  [cyan]2[/cyan] - xAI (cloud, Grok-2)")
+    console.print("  [cyan]2[/cyan] - xAI (cloud, Grok 4.7)")
     console.print("  [cyan]3[/cyan] - OpenAI (cloud, paid)")
     console.print("  [cyan]4[/cyan] - Anthropic (cloud, paid)")
     console.print("  [cyan]5[/cyan] - Google (cloud, Gemini 2.5)")

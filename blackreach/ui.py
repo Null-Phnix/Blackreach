@@ -615,7 +615,7 @@ def show_provider_menu(current_provider: str = None) -> Optional[str]:
 
     options = [
         ("ollama", "Ollama - Local, free, private"),
-        ("xai", "xAI - Grok-4, fast reasoning"),
+        ("xai", "xAI - Grok 4.7"),
         ("openai", "OpenAI - GPT-6 / GPT-5.6 and other API models"),
         ("anthropic", "Anthropic - Claude"),
         ("google", "Google - Gemini 2.5"),

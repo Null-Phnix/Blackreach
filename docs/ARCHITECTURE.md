@@ -9,9 +9,8 @@ test and package the agent without building the desktop application.
 > **Browser limits for agent runs.**
 > - The agent runs on StarSearch only when the daemon's `status` lists the
 >   `document_id` feature and the installed client can send
->   `expected_document_id`. That needs StarSearch 0.2.0 built with change
->   958. With an older daemon or client the job stops before it loads a
->   page, and its error names the part that is too old and how to fix it.
+>   `expected_document_id`. With an older daemon or client the job stops
+>   before it loads a page, and its error names the part that is too old and how to fix it.
 >   That includes `auto` when the StarSearch client and socket are installed.
 > - On a direct connection, Firefox and WebKit refuse every web page,
 >   because they report no server address. Use Chromium.
@@ -76,7 +75,8 @@ and `POST /v1/search` answers 503 with the same message.
 
 A redirect, a click or a script can take a page to a private address the
 agent did not ask for. The agent reads only through an adapter that can tie
-a read to the page it checked, which today is Playwright. It checks the page
+a read to the page it checked, which is Playwright with
+Chromium, or a StarSearch daemon that lists `document_id`. It checks the page
 before and after each read, and a refused page is blanked and its content
 dropped. A refused page stays refused until another document replaces it.
 
@@ -84,11 +84,11 @@ dropped. A refused page stays refused until another document replaces it.
 | --- | --- |
 | Playwright with Chromium | Every main-frame document since the last check, by its address and, on a direct connection, by the IP Chromium reports for the server that sent it. Documents and servers are joined by Chromium's loader id over a CDP session. |
 | Playwright with Firefox or WebKit | These browsers have no CDP, so no server address. On a direct connection every web page is refused. Use Chromium, or a proxy, where only the address is judged. |
-| StarSearch | The location after each navigation. The daemon's egress gateway refuses private addresses before it connects (StarSearch change 946). Each check also records the daemon's id for the document it judged. Every agent read (HTML, address, title, script) names that id, and the daemon refuses a read from any other document. A refused read is dropped and the page is judged again. A daemon whose `status` does not list `document_id` is not read at all. |
+| StarSearch | The location after each navigation. The daemon's egress gateway refuses private addresses before it connects. Each check also records the daemon's id for the document it judged. Every agent read (HTML, address, title, script) names that id, and the daemon refuses a read from any other document. A refused read is dropped and the page is judged again. A daemon whose `status` does not list `document_id` is not read at all. |
 
 Two answers of the StarSearch daemon end a step, and the run goes on. Both
-need the StarSearch client from change 991, which gives each an error of its
-own. With an older client they are failed commands like any other.
+need a StarSearch client that has an error of its own for each. With an older
+client they are failed commands like any other.
 
 - **The daemon closed the session.** The hand lets the session go and the
   step fails with "The browser daemon closed the session". The address of a

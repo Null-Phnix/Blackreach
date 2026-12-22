@@ -60,7 +60,7 @@ except ModuleNotFoundError as exc:
         pass
 
 try:
-    # StarSearch change 958 (task 999): a read can name the document it expects.
+    # A newer client: a read can name the document it expects.
     from starsearch.exceptions import (
         StarSearchDocumentChanged,
         StarSearchDocumentIdUnsupported,
@@ -80,8 +80,8 @@ else:
     )
 
 try:
-    # StarSearch change 991: two answers of the daemon have an error of their
-    # own. It closed the session itself, or the address is a file download.
+    # A newer client: two answers of the daemon have an error of their own. It
+    # closed the session itself, or the address is a file download.
     from starsearch.exceptions import (
         StarSearchAmbiguousDownload,
         StarSearchDownloadRefused,
@@ -103,28 +103,27 @@ else:
 DOCUMENT_ID_FEATURE = "document_id"
 DOCUMENT_ID_REQUIREMENT = (
     "The agent reads through StarSearch only when the daemon and the Python "
-    "client tie each read to the page that was checked. That needs StarSearch "
-    "0.2.0 built with change 958 (task 999), whose status lists the "
-    "document_id feature."
+    "client tie each read to the page that was checked. That needs a "
+    "StarSearch daemon whose status lists the `document_id` feature."
 )
 # What a job is told when its session cannot tie a read to a page: which
 # part is too old, and the two ways out.
 _OR_PLAYWRIGHT = "or set BLACKREACH_BROWSER_BACKEND=playwright."
 OLD_DAEMON = (
     "The StarSearch daemon is older than the page-id feature (its status does "
-    "not list document_id), so the agent does not read through it. Update "
-    "StarSearch to a build with change 958 (task 999) and restart the daemon, "
-    + _OR_PLAYWRIGHT
+    "not list `document_id`), so the agent does not read through it. Update "
+    "StarSearch and restart the daemon, " + _OR_PLAYWRIGHT
 )
 OLD_CLIENT = (
     "The StarSearch Python client installed here is older than the page-id "
-    "feature, so the agent does not read through it. Update the client to "
-    "StarSearch change 958 (task 999), " + _OR_PLAYWRIGHT
+    "feature, so the agent does not read through it. Update the "
+    "client to the one from the daemon's checkout (`document_id` support), "
+    + _OR_PLAYWRIGHT
 )
 STATUS_NOT_READ = (
     "The StarSearch daemon did not answer a status request, so the agent "
     "cannot tell that it has the page-id feature and does not read through "
-    "it. Check that the daemon runs a build with change 958 (task 999), "
+    "it. Check that the daemon runs and that its status lists `document_id`, "
     + _OR_PLAYWRIGHT
 )
 
@@ -470,10 +469,9 @@ class Hand:
 
         This judges the location only; the daemon reports no server address.
         What refuses private addresses in StarSearch is the daemon's egress
-        gateway, which checks every resolved address before it connects
-        (StarSearch change 946). With document ids (change 958) the address
-        and its document are read together, and a safe document is kept for
-        the reads that follow.
+        gateway, which checks every resolved address before it connects. With document ids the address and its document
+        are read together, and a safe document is kept for the reads that
+        follow.
         """
         self._checked_document = None
         if self._session is None and self._daemon_closed_session:

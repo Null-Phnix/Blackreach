@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY pyproject.toml README.md LICENSE /app/
 COPY blackreach/ /app/blackreach/
 COPY prompts/ /app/prompts/
+COPY mcp_server/ /app/mcp_server/
 RUN pip install --no-cache-dir '.[all]'
 
 # Install Playwright and Chromium browser
