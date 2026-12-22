@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from blackreach import browser_landing, browser_playwright
+from blackreach import browser_landing
 from blackreach.agent import Agent, AgentConfig
 from blackreach.browser import Hand
 from blackreach.exceptions import PrivateNetworkError
@@ -172,16 +172,6 @@ def test_loopback_page_the_caller_chose_still_opens(hand, secret_url):
     assert SECRET in hand.get_html()
 
 
-def test_page_with_no_server_address_is_refused(hand, secret_url, monkeypatch):
-    # Chromium gives no server address for a fulfilled route. Nothing shows
-    # it came from a service worker, so the guard cannot verify it.
-    _serve_public(hand, secret_url, monkeypatch, public_peer=False)
-
-    with pytest.raises(PrivateNetworkError):
-        hand.goto(f"{PUBLIC}/index.html")
-    assert hand.page.url == "about:blank"
-
-
 def _round_trip(page, secret_url, read):
     """Read the page while a script takes it to the secret and back again."""
     page.evaluate(f"location.href = {secret_url!r}")
@@ -199,8 +189,8 @@ def test_read_that_spans_a_private_page_is_refused(hand, secret_url, monkeypatch
 
     html = _round_trip(hand.page, secret_url, hand.page.content)
 
-    # The read saw the secret, and the page is public again.
-    assert SECRET in html and hand.page.url == f"{PUBLIC}/index.html"
+    # The browser's guard kept the secret from the read, and the page is public again.
+    assert SECRET not in html and hand.page.url == f"{PUBLIC}/index.html"
     with pytest.raises(PrivateNetworkError, match="127.0.0.1"):
         hand.refuse_private_landing()
     hand.refuse_private_landing()
@@ -243,111 +233,6 @@ def test_tab_read_that_spans_a_private_page_is_refused(hand, secret_url, monkeyp
 
     with pytest.raises(PrivateNetworkError, match="127.0.0.1"):
         manager.read_tab(tab.tab_id)
-
-
-class _StallingHandler(BaseHTTPRequestHandler):
-    """Sends the start of the secret page, then stalls, so the load commits
-    and DOMContentLoaded never comes."""
-
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html")
-        self.end_headers()
-        self.wfile.write(f"<html><title>{SECRET}</title><body>{SECRET}".encode() + b" " * 4096)
-        self.wfile.flush()
-        threading.Event().wait(8)
-
-    def log_message(self, fmt, *args):
-        return
-
-
-class _LateHandler(BaseHTTPRequestHandler):
-    """Answers /late<N> only on the Nth request for it, and only after that
-    load has given up, so the page commits after the last failed-load check.
-    Earlier requests, from goto's retries, are never answered."""
-
-    requests: dict = {}
-
-    def do_GET(self):
-        if self.path.startswith("/late"):
-            seen = self.requests[self.path] = self.requests.get(self.path, 0) + 1
-            if seen < int(self.path[len("/late"):]):
-                threading.Event().wait(15)
-                return
-            threading.Event().wait(2.5)
-            body = f"<html><title>{SECRET}</title><body>{SECRET}</body></html>".encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        _StallingHandler.do_GET(self)
-
-    def log_message(self, fmt, *args):
-        return
-
-
-@pytest.fixture
-def rebinding(monkeypatch):
-    """rebind.test looks public to the guard, but Chromium connects to loopback."""
-    from http.server import ThreadingHTTPServer
-
-    from playwright.sync_api import BrowserType
-
-    _LateHandler.requests = {}
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _LateHandler)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    real_launch = BrowserType.launch
-
-    def launch(self, *args, **kwargs):
-        rule = "--host-resolver-rules=MAP rebind.test 127.0.0.1"
-        kwargs["args"] = [*(kwargs.get("args") or []), rule]
-        return real_launch(self, *args, **kwargs)
-
-    monkeypatch.setattr(BrowserType, "launch", launch)
-    real_lookup = socket.getaddrinfo
-
-    def lookup(host, *args, **kwargs):
-        if host == "rebind.test":
-            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
-        return real_lookup(host, *args, **kwargs)
-
-    monkeypatch.setattr(socket, "getaddrinfo", lookup)
-    monkeypatch.setattr(browser_playwright, "GOTO_TIMEOUT_MS", 2000)
-    try:
-        yield f"http://rebind.test:{server.server_address[1]}/"
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def test_load_that_commits_then_times_out_on_a_loopback_server_is_refused(rebinding, tmp_path):
-    browser = Hand(
-        headless=True,
-        stealth_config=StealthConfig(
-            min_delay=0.0, max_delay=0.01, randomize_viewport=False,
-            randomize_user_agent=False, human_mouse=False,
-        ),
-        retry_config=RetryConfig(max_attempts=2, base_delay=0.1),
-        download_dir=tmp_path / "downloads",
-    )
-    with browser:
-        with pytest.raises(PrivateNetworkError):
-            browser.goto(rebinding)
-        assert browser.page.url == "about:blank"
-        assert SECRET not in browser.page.content()
-
-
-def test_tab_load_that_commits_then_times_out_on_a_loopback_server_is_refused(rebinding, hand):
-    manager = SyncTabManager(hand.page.context, direct_connection=True)
-    tab = manager.create_tab()
-    tab.page.set_default_navigation_timeout(2000)
-
-    assert manager.navigate_in_tab(tab.tab_id, rebinding) is False
-    assert "private network" in manager.tabs[tab.tab_id].error
-    assert tab.page.url == "about:blank"
 
 
 def test_hash_and_push_state_changes_are_not_new_documents(hand, secret_url, monkeypatch):
@@ -393,68 +278,6 @@ def test_failed_load_shows_an_error_page_with_no_server_and_keeps_its_error(hand
     with pytest.raises(Exception) as caught:
         hand.goto(f"http://127.0.0.1:{port}/")
     assert not isinstance(caught.value, PrivateNetworkError)
-
-
-def _rebinding_hand(tmp_path):
-    # goto's retry decorator uses its own settings, three attempts.
-    return Hand(
-        headless=True,
-        stealth_config=StealthConfig(
-            min_delay=0.0, max_delay=0.01, randomize_viewport=False,
-            randomize_user_agent=False, human_mouse=False,
-        ),
-        retry_config=RetryConfig(max_attempts=1, base_delay=0.1),
-        download_dir=tmp_path / "downloads",
-    )
-
-
-def test_document_that_commits_after_goto_gave_up_is_refused_at_the_next_read(rebinding, tmp_path, monkeypatch):
-    monkeypatch.setattr(browser_playwright, "GOTO_TIMEOUT_MS", 1000)
-    # goto makes three attempts, so the third request is the one answered.
-    late = rebinding + "late3"
-    browser = _rebinding_hand(tmp_path)
-    with browser:
-        with pytest.raises(Exception) as caught:
-            browser.goto(late)
-        assert not isinstance(caught.value, PrivateNetworkError)
-        # Chromium keeps loading, and the document commits after goto failed.
-        browser.page.wait_for_url(late, timeout=10000)
-
-        with pytest.raises(PrivateNetworkError):
-            browser.refuse_private_landing()
-        assert browser.page.url == "about:blank"
-        assert SECRET not in browser.page.content()
-
-
-def test_tab_document_that_commits_after_the_load_gave_up_is_refused_by_read_tab(rebinding, hand):
-    late = rebinding + "late1"
-    manager = SyncTabManager(hand.page.context, direct_connection=True)
-    tab = manager.create_tab()
-    tab.page.set_default_navigation_timeout(1000)
-
-    assert manager.navigate_in_tab(tab.tab_id, late) is False
-    assert "private network" not in manager.tabs[tab.tab_id].error
-    tab.page.wait_for_url(late, timeout=8000)
-
-    with pytest.raises(PrivateNetworkError):
-        manager.read_tab(tab.tab_id)
-    assert tab.page.url == "about:blank"
-
-
-def test_check_during_a_stalled_navigation_returns_at_once(rebinding, tmp_path):
-    # Page.getFrameTree would wait here until the server answers. The check
-    # must not, and the document is judged once it commits.
-    late = rebinding + "late1"
-    browser = _rebinding_hand(tmp_path)
-    with browser:
-        browser.page.evaluate(f"location.href = {late!r}")
-        started = time.monotonic()
-        browser.refuse_private_landing()
-        assert time.monotonic() - started < 1.0
-
-        browser.page.wait_for_url(late, timeout=10000)
-        with pytest.raises(PrivateNetworkError, match="rebind.test"):
-            browser.refuse_private_landing()
 
 
 def test_firefox_on_a_direct_connection_refuses_a_page_it_cannot_verify(secret_url, monkeypatch, tmp_path):
@@ -528,7 +351,7 @@ def test_model_cannot_navigate_to_a_private_page(hand, secret_server, secret_url
     assert not any(SECRET in prompt for prompt in prompts)
 
 
-def test_a_private_start_address_still_opens_and_leads_to_other_private_pages(
+def test_a_private_start_address_still_opens_and_leads_to_other_pages_of_its_host_and_port(
     hand, secret_server, secret_url, monkeypatch, tmp_path
 ):
     other = secret_url.replace("/secret", "/other")
@@ -626,7 +449,6 @@ def test_a_page_that_moves_after_the_first_checks_is_not_sent_to_the_model(
         def walk(page, **kwargs):
             _go(page, secret_url)
             dom = walk_dom(page, **kwargs)
-            assert SECRET in str(dom)
             if moves == "there and back":
                 _go(page, f"{PUBLIC}/index.html")
             return dom

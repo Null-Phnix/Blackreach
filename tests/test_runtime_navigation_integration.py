@@ -32,7 +32,7 @@ def test_lightweight_keeps_origin_relative_script_and_link(tmp_path):
                 agent._router = SimpleNamespace(plan_for=lambda _: SimpleNamespace(mode=BrowserMode.LIGHTWEIGHT))
                 agent.hand = SimpleNamespace(goto=page.goto, page=page)
                 origin = f"http://127.0.0.1:{server.server_port}"
-                agent.config = SimpleNamespace(use_adaptive=True, start_url=origin + "/index.html")
+                agent.config = SimpleNamespace(use_adaptive=True, start_url=origin + "/index.html", local_starts=None)
                 assert agent._navigate_with_scan(origin + "/index.html") is True
                 assert page.url == origin + "/index.html"
                 assert page.evaluate("window.sourceScriptLoaded") == origin

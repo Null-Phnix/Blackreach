@@ -286,3 +286,41 @@ def test_a_host_the_caller_passes_by_does_not_go_to_their_proxy(guard, own_proxy
     _proxy, setting = guard(upstream=upstream)
     assert _ask(setting, f"GET http://a.direct.example:{secret.server_address[1]}/straight HTTP/1.1").split()[1] == "200"
     assert (secret.hits, own_proxy.hits) == (["/straight"], [])
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("chromium_runtime")
+def test_a_name_that_would_lead_the_browser_to_loopback_is_dialed_where_it_was_judged(
+    secret, tmp_path, monkeypatch
+):
+    """DNS rebinding: the guard's lookup says public, and the browser's own would say loopback."""
+    from playwright.sync_api import BrowserType
+
+    from blackreach import guarded_proxy
+
+    real_launch, real_lookup = BrowserType.launch, socket.getaddrinfo
+    dialed = []
+
+    def launch(self, *args, **kwargs):
+        kwargs["args"] = [*(kwargs.get("args") or []), "--host-resolver-rules=MAP rebind.test 127.0.0.1"]
+        return real_launch(self, *args, **kwargs)
+
+    def lookup(host, *args, **kwargs):
+        if host == "rebind.test":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+        return real_lookup(host, *args, **kwargs)
+
+    async def no_network(addresses, port):
+        dialed.append((addresses, port))
+        raise ConnectionRefusedError("no network in a test")
+
+    monkeypatch.setattr(BrowserType, "launch", launch)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(guarded_proxy, "_open_first", no_network)
+    port = secret.server_address[1]
+    browser = Hand(headless=True, download_dir=tmp_path / "downloads")
+    with browser:
+        with pytest.raises(Exception) as failed:
+            browser.page.goto(f"http://rebind.test:{port}/secret", timeout=5000)
+    assert not isinstance(failed.value, PrivateNetworkError)
+    assert secret.hits == [] and dialed and set(map(str, dialed)) == {str((["93.184.216.34"], port))}
