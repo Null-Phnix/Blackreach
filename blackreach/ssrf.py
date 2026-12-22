@@ -14,24 +14,33 @@ import urllib.request
 
 from blackreach.exceptions import PrivateNetworkError
 
-_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+# IPv6 blocks that carry an IPv4 address in their low 32 bits. A machine or a
+# gateway that knows the form sends the connection to that IPv4 address:
+# NAT64, IPv4-compatible (``::127.0.0.1``) and IPv4-translated (``::ffff:0:7f00:1``).
+_CARRIES_IPV4 = tuple(
+    ipaddress.ip_network(block) for block in ("64:ff9b::/96", "::/96", "::ffff:0:0:0/96")
+)
+# Site-local addresses were withdrawn, but a network that still routes them is a private one.
+_SITE_LOCAL = ipaddress.ip_network("fec0::/10")
 
 
 def _ip_is_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True unless ``ip`` is a globally routable unicast address.
 
-    IPv4-mapped and NAT64 IPv6 addresses are classified by the embedded IPv4
-    address.
+    IPv4-mapped, IPv4-compatible, IPv4-translated and NAT64 IPv6 addresses
+    are classified by the embedded IPv4 address.
     Older Pythons classify the ``::ffff:0:0/96`` block as a whole, which would
     wrongly block public addresses written in mapped form.
     """
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         return _ip_is_blocked(mapped)
-    if ip.version == 6 and ip in _NAT64_WELL_KNOWN:
+    if ip.version == 6 and any(ip in block for block in _CARRIES_IPV4):
         # 64:ff9b::/96 counts as global, but a NAT64 gateway forwards it to
         # the IPv4 address in the low 32 bits, so judge that address instead.
         return _ip_is_blocked(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    if ip.version == 6 and ip in _SITE_LOCAL:
+        return True
     # ``is_global`` is False for every special-purpose range, including the
     # ones ``is_private`` misses: CGNAT 100.64.0.0/10 (Tailscale assigns
     # tailnet addresses from it), benchmarking, documentation and NAT64.
@@ -315,6 +324,9 @@ def _is_ssrf_safe(url: str) -> bool:
 
         if not hostname:
             raise ValueError("URL has no hostname")
+        # urllib follows a redirect to ftp:// by itself, past the guarded connection.
+        if parsed.scheme.lower() not in ("http", "https"):
+            raise ValueError(f"SSRF blocked: {parsed.scheme}: is not opened, only http: and https:")
 
         # Judge the host the client will connect to, not the encoded spelling.
         hostname = _decoded_connect_host(hostname)

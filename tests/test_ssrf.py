@@ -471,6 +471,50 @@ class TestRedirects:
         assert redirected.full_url == "https://example.com/file.png"
 
 
+class TestSmallerForms:
+    @pytest.mark.parametrize("url", [
+        "http://[::127.0.0.1]/", "http://[::7f00:1]/", "http://[::ffff:0:7f00:1]/", "http://[::ffff:0:10.0.0.5]/",
+        "http://[fec0::1]/", "http://[feff::1]/", "http://[::169.254.169.254]/",
+    ])
+    def test_ipv6_forms_of_a_private_address_are_refused(self, url):
+        with pytest.raises(ValueError, match="SSRF blocked"):
+            _is_ssrf_safe(url)
+
+    @pytest.mark.parametrize("url", ["http://[::8.8.8.8]/", "http://[::ffff:0:8.8.8.8]/"])
+    def test_ipv6_forms_of_a_public_address_are_allowed(self, url):
+        assert _is_ssrf_safe(url) is True
+
+    @pytest.mark.parametrize("url", ["ftp://8.8.8.8/file", "gopher://8.8.8.8/", "ws://8.8.8.8/"])
+    def test_an_address_that_is_not_http_is_refused(self, url):
+        with pytest.raises(ValueError, match="only http: and https:"):
+            _is_ssrf_safe(url)
+
+    def test_redirect_to_ftp_is_not_followed(self, monkeypatch):
+        class ToFtp(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", "ftp://8.8.8.8/file.txt")
+                self.end_headers()
+
+            def log_message(self, fmt, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), ToFtp)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        start = f"http://127.0.0.1:{server.server_address[1]}/a"
+        real_check = _is_ssrf_safe
+        monkeypatch.setattr("blackreach.ssrf._is_ssrf_safe", lambda url: url == start or real_check(url))
+        monkeypatch.setattr("blackreach.ssrf.peer_is_refused", lambda peer: False)
+        opened = []
+        monkeypatch.setattr(urllib.request.FTPHandler, "ftp_open", lambda _self, request: opened.append(request))
+        try:
+            with pytest.raises(ValueError, match="only http: and https:"):
+                urlopen_guarded(urllib.request.Request(start), timeout=3)
+        finally:
+            server.shutdown()
+        assert opened == []
+
+
 class TestPrivateLanding:
     """The browser has already loaded the page. Only its address is judged."""
 

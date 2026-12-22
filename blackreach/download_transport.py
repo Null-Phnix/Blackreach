@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import secrets
+import unicodedata
 import urllib.error
 import urllib.request
 from contextlib import ExitStack, contextmanager
@@ -36,11 +37,18 @@ _EXTENSIONS = {
 
 
 def sanitize_filename(filename: str) -> str:
-    """Keep a single filename, preserving ordinary Unicode and compound suffixes."""
+    """Keep a single filename, preserving ordinary Unicode and compound suffixes.
+
+    Characters that are not drawn, such as the right-to-left override, and a
+    leading ``-`` are removed.
+    """
     if not isinstance(filename, str):
         raise OSError("Invalid download filename")
     name = _PATH_TRAVERSAL.sub("", os.path.basename(filename))
-    return _UNSAFE_FILENAME_CHARS.sub("_", name).strip(". ") or "downloaded_file"
+    # Marks that are not drawn can show "exe.pdf" for a name that ends in "fdp.exe".
+    name = "".join(char for char in name if unicodedata.category(char) not in ("Cf", "Cc"))
+    # A name that starts with "-" is read as an option by a command it is given to.
+    return _UNSAFE_FILENAME_CHARS.sub("_", name).strip(". ").lstrip("-. ") or "downloaded_file"
 
 
 def download_byte_limit() -> int:

@@ -484,3 +484,18 @@ def test_collision_on_the_private_name_never_removes_a_stranger(backend, tmp_pat
     assert (
         list(tmp_path.iterdir()) == [prior] and prior.read_bytes() == b"belongs to another writer"
     )
+
+
+@pytest.mark.parametrize("given, kept", [
+    ("invoice\u202efdp.exe", "invoicefdp.exe"),
+    ("a\u200b\u2066b\u2069.pdf", "ab.pdf"),
+    ("-rf", "rf"),
+    ("--output=x.sh", "output=x.sh"),
+    (". -o.txt", "o.txt"),
+    ("\u202e", "downloaded_file"),
+    ("r\u00e9sum\u00e9-2024.tar.gz", "r\u00e9sum\u00e9-2024.tar.gz"),
+])
+def test_a_filename_keeps_no_hidden_mark_and_no_leading_dash(given, kept):
+    from blackreach.download_transport import sanitize_filename
+
+    assert sanitize_filename(given) == kept
