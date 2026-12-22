@@ -38,6 +38,8 @@ from typing import Dict, List, Optional
 
 import yaml
 
+from blackreach.private_files import private_folder, write_private
+
 SKILLS_DIR = Path("domain-skills")
 
 
@@ -68,7 +70,7 @@ class DomainSkillManager:
 
     def __init__(self, skills_dir: Optional[Path] = None):
         self.dir = skills_dir or SKILLS_DIR
-        self.dir.mkdir(parents=True, exist_ok=True)
+        private_folder(self.dir)
         self._skills: Dict[str, List[SiteSkill]] = {}  # host -> [skills]
         self._load_all()
 
@@ -192,7 +194,7 @@ class DomainSkillManager:
         }
         # Skip None values
         data = {k: v for k, v in data.items() if v is not None and v != "" and v != [] and v != {}}
-        path.write_text(yaml.dump(data, default_flow_style=False, sort_keys=False))
+        write_private(path, yaml.dump(data, default_flow_style=False, sort_keys=False))
 
 
 # ---------------------------------------------------------------------------

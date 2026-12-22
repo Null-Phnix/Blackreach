@@ -19,6 +19,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional
 
+from blackreach.private_files import private_database, private_folder
+
 logger = logging.getLogger(__name__)
 
 
@@ -84,7 +86,11 @@ class DownloadHistory:
             db_path = Path.home() / ".blackreach" / "download_history.db"
 
         self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if db_path == Path.home() / ".blackreach" / "download_history.db":
+            private_folder(db_path.parent)
+        else:
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+        private_database(db_path)
 
         self._lock = threading.Lock()
         self._init_db()

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from blackreach.exceptions import PrivateNetworkError
+from blackreach.private_files import write_private
 
 
 def save_screenshot(path: Optional[str], capture: Callable[[], bytes]) -> None:
@@ -22,4 +23,4 @@ def save_screenshot(path: Optional[str], capture: Callable[[], bytes]) -> None:
         raise
     if path and image:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_bytes(image)
+        write_private(path, image)

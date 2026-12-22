@@ -16,6 +16,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
+from blackreach.private_files import private_database
+
 
 class SessionStatus(Enum):
     """Status of a session."""
@@ -83,6 +85,7 @@ class SessionManager:
 
     def __init__(self, db_path: Path):
         self.db_path = db_path
+        private_database(db_path)
         self._init_db()
         self.current_session: Optional[SessionState] = None
         self.learning_data = LearningData()

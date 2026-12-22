@@ -19,6 +19,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Generic, Optional, TypeVar
 
+from blackreach.private_files import write_private
+
 logger = logging.getLogger(__name__)
 
 
@@ -217,7 +219,7 @@ class LRUCache(Generic[T]):
                 for key, entry in self._cache.items()
                 if not entry.is_expired()
             }
-            self.config.persist_path.write_text(json.dumps(data))
+            write_private(self.config.persist_path, json.dumps(data))
         except (OSError, TypeError, ValueError) as e:
             logger.debug("Failed to save cache to disk: %s", e)
 

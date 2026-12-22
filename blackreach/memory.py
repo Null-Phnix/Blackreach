@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from blackreach.checkpoint_guard import CheckpointBusyError, CheckpointChangedError, file_claim
+from blackreach.private_files import private_database
 
 # =============================================================================
 # SESSION MEMORY (RAM only - dies when program ends)
@@ -196,6 +197,7 @@ class PersistentMemory:
 
     def _init_db(self):
         """Create database tables if they don't exist."""
+        private_database(self.db_path)
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row  # Access columns by name
 

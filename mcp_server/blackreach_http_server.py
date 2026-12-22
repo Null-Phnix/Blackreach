@@ -37,6 +37,7 @@ from flask import Flask, jsonify, request, send_from_directory
 
 from blackreach.agent_format import RE_URL
 from blackreach.api import ApiConfig, BlackreachAPI, BrowseResult, safe_browse_error
+from blackreach.private_files import private_folder
 from blackreach.run_requirements import RunRequirements
 from blackreach.runtime_info import runtime_info
 from blackreach.server import (
@@ -124,12 +125,13 @@ DOWNLOAD_DIR = Path(
     os.environ.get("BLACKREACH_DOWNLOAD_DIR") or _PROJECT_ROOT / "downloads"
 ).expanduser().absolute()
 _MEMORY_DB = Path(os.environ.get("BLACKREACH_MEMORY_DB") or "./memory.db").expanduser()
-DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+# The files of every caller's jobs, so no other user of the machine reads them.
+private_folder(DOWNLOAD_DIR)
 
 # Per-job page screenshots, captured each step so clients (Mimir) can show a
 # live view of what the agent is doing.
 _SHOT_DIR = DOWNLOAD_DIR / "_shots"
-_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+private_folder(_SHOT_DIR)
 _JOB_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 _CHECKPOINT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _MAX_STEPS = 200
