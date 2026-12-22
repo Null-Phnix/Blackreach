@@ -24,6 +24,7 @@ from blackreach.logging import (
     get_logger,
     get_recent_logs,
     read_log,
+    redact_log_text,
     search_logs,
 )
 
@@ -1103,3 +1104,22 @@ class TestLogEntryAdvanced:
         )
         d = entry.to_dict()
         assert d["duration_ms"] == 50.0
+
+
+@pytest.mark.parametrize("text", [
+    "refused key xai-Fixture0Private0Value0",
+    "refused key AIzaFixture0Private0Value0",
+    "refused key AQ.Fixture0Private0Value0",
+    "refused key sk-ant-Fixture0Private0Value0",
+    "refused key sk-proj-Fixture0Private0Value0",
+    "GET https://example.test/v1/models?alt=sse&key=Fixture0Private0Value0 failed",
+    "proxy socks5://user:Fixture0Private0Value0@proxy.test:1080 refused",
+])
+def test_redaction_covers_each_kind_of_key(text):
+    redacted = redact_log_text(text)
+    assert "Private" not in redacted and "[REDACTED]" in redacted
+
+
+def test_redaction_keeps_names_that_only_look_like_a_key():
+    text = "see https://github.com/xai-org/grok?keyword=a and AIza"
+    assert redact_log_text(text) == text
