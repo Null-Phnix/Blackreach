@@ -13,6 +13,7 @@ import hashlib
 import io
 import re
 import struct
+import time
 import unicodedata
 import zipfile
 from contextlib import suppress
@@ -89,6 +90,64 @@ def _unreadable_archive(kind: FileType) -> VerificationResult:
         detected_type=FileType.ZIP,
         message=f"{kind.value.upper()} archive is damaged, encrypted or uses unsupported compression",
     )
+
+
+# What one archive may cost to check. A small file can unpack to gigabytes or
+# list hundreds of thousands of entries, and a web page chose the file.
+_MAX_ARCHIVE_ENTRIES = 10_000
+_MAX_UNPACKED_BYTES = 512 * 1024 * 1024
+_MAX_CHECK_SECONDS = 5.0
+_READ_BYTES = 1024 * 1024
+_END_OF_DIRECTORY = b"PK\x05\x06"
+
+
+class _ArchiveNotCheckedError(Exception):
+    """The archive is over a bound, so nothing is known about its content."""
+
+
+def _unchecked_archive(kind: FileType, reason: object) -> VerificationResult:
+    """Not checked is not good: every caller takes only VALID as good."""
+    return VerificationResult(
+        status=VerificationStatus.UNKNOWN,
+        file_type=kind,
+        detected_type=FileType.ZIP,
+        message=f"{kind.value.upper()} archive was not checked: {reason}",
+    )
+
+
+def _open_archive(data: bytes) -> zipfile.ZipFile:
+    """Open an archive whose list of entries is small enough to read.
+
+    zipfile reads the whole list when it opens the file, so the size the file
+    declares for it is judged first. Raises _ArchiveNotCheckedError over the bound.
+    """
+    end = data.rfind(_END_OF_DIRECTORY)
+    if end != -1 and len(data) >= end + 16:
+        entries, directory_bytes = struct.unpack_from("<HL", data, end + 10)
+        # The largest values stand for "see the ZIP64 record", which holds more than the bound.
+        if entries == 0xFFFF or directory_bytes == 0xFFFFFFFF or entries > _MAX_ARCHIVE_ENTRIES:
+            raise _ArchiveNotCheckedError(f"it lists more than {_MAX_ARCHIVE_ENTRIES} entries")
+        if directory_bytes > _MAX_ARCHIVE_ENTRIES * 512:
+            raise _ArchiveNotCheckedError("its list of entries is too large")
+    return zipfile.ZipFile(io.BytesIO(data))
+
+
+def _is_damaged(archive: zipfile.ZipFile) -> bool:
+    """Read every entry once, as testzip() does, within the bounds. True for one that does not read.
+
+    Raises _ArchiveNotCheckedError when the entries unpack to too much or take too long.
+    """
+    entries = archive.infolist()
+    if sum(entry.file_size for entry in entries) > _MAX_UNPACKED_BYTES:
+        raise _ArchiveNotCheckedError(f"it unpacks to more than {_MAX_UNPACKED_BYTES // (1024 * 1024)} MB")
+    # zipfile gives no more of an entry than the size it declares, so the sum above holds.
+    end = time.monotonic() + _MAX_CHECK_SECONDS
+    for entry in entries:
+        with archive.open(entry) as member:
+            while member.read(_READ_BYTES):
+                if time.monotonic() > end:
+                    raise _ArchiveNotCheckedError(f"reading it took more than {_MAX_CHECK_SECONDS:g} seconds")
+    return False
 
 
 def _epub_mimetype(archive: zipfile.ZipFile) -> bool:
@@ -340,10 +399,10 @@ class ContentVerifier:
         # Check for EPUB (ZIP file with mimetype as first file)
         if data[:2] == b'PK':
             try:
-                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                with _open_archive(data) as archive:
                     if "mimetype" in archive.namelist() and _epub_mimetype(archive):
                         return FileType.EPUB
-            except _ARCHIVE_ERRORS:
+            except (*_ARCHIVE_ERRORS, _ArchiveNotCheckedError):
                 # Detection is tentative. Full verification rejects unreadable archives.
                 pass
             return FileType.ZIP
@@ -586,7 +645,7 @@ class ContentVerifier:
     def _verify_epub(self, data: bytes, expected_type: FileType) -> VerificationResult:
         """Verify EPUB file integrity."""
         try:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            with _open_archive(data) as archive:
                 namelist = archive.namelist()
                 if "mimetype" not in namelist:
                     return VerificationResult(
@@ -604,8 +663,10 @@ class ContentVerifier:
                         message="ZIP file does not have EPUB mimetype",
                     )
                 # Member names alone cannot establish that a chapter is readable.
-                if archive.testzip() is not None:
+                if _is_damaged(archive):
                     return _unreadable_archive(FileType.EPUB)
+        except _ArchiveNotCheckedError as not_checked:
+            return _unchecked_archive(FileType.EPUB, not_checked)
         except _ARCHIVE_ERRORS:
             return _unreadable_archive(FileType.EPUB)
 
@@ -640,9 +701,11 @@ class ContentVerifier:
     def _verify_zip(self, data: bytes, expected_type: FileType) -> VerificationResult:
         """Verify ZIP file integrity."""
         try:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                if archive.testzip() is not None:
+            with _open_archive(data) as archive:
+                if _is_damaged(archive):
                     return _unreadable_archive(FileType.ZIP)
+        except _ArchiveNotCheckedError as not_checked:
+            return _unchecked_archive(FileType.ZIP, not_checked)
         except _ARCHIVE_ERRORS:
             return _unreadable_archive(FileType.ZIP)
 
