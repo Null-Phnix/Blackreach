@@ -73,16 +73,43 @@ and `POST /v1/search` answers 503 with the same message.
 
 ### Pages on a private network
 
-The agent may read a private-network page only when the caller's own start
-address is private. The start address is the `start_url` of the run, an
-address in the goal, or the search page the planner chose. The model, page
-text and a checkpoint cannot add to it.
+The agent may read a private-network page only on the host and port of the
+caller's own start address, when that address is private. The start address
+is the `start_url` of the run, an address in the goal, or the search page the
+planner chose. The model, page text and a checkpoint cannot add to it. A start
+at `http://127.0.0.1:8080/` opens `127.0.0.1:8080` and nothing else: another
+port, `localhost:8080` and every other private address stay refused.
+
+At the command line the person who types the start address chooses it. A
+caller of the job gateway or the REST server is not that person, so both
+refuse a private start, also one named in the goal or kept in a job that is
+resumed. The gateway answers 400 with `code: "private_start_refused"`. The
+operator can name hosts and ports that may be started on:
+`BLACKREACH_LOCAL_STARTS=127.0.0.1:8080,localhost:3000`. An entry that is not
+a private host with a port stops the start of the service.
 
 **Before a visit.** Every visit of the agent goes through `Agent._goto`. Any
 address other than the start address is looked up first, and a private one or
 one that does not resolve fails the step before the browser connects. The
 model is told why and the run goes on. A resumed run whose saved page is
 refused goes on from its start page.
+
+**Every connection of the browser.** A public page can ask for a private
+address in a frame, an image, a script, a worker, a WebSocket or a redirect,
+and none of these is a visit of the agent. The Chromium that Blackreach starts
+therefore reaches the network only through a small proxy on loopback
+(`blackreach/guarded_proxy.py`). It looks each name up once, refuses a private
+address and one that is not http or https, and connects to the address it
+judged, so a name that answers differently the second time (DNS rebinding)
+changes nothing. Only the host and port of a private start address pass
+unjudged. Your own proxy, when one is set, comes after it: the name is judged
+on this machine and the connection then goes to your proxy, which looks it up
+again. WebRTC may not send UDP past the proxy. A plain HTTP request opens its
+own connection through the guard. An HTTPS connection is judged once.
+
+The guard does not stand before a Chrome that Blackreach attaches to over CDP,
+or before Firefox and WebKit. The StarSearch gateway refuses the address
+before it connects.
 
 **After a visit.** A redirect, a click or a script can still take a page to a
 private address. The request has then been sent, and the check stops the
@@ -106,7 +133,7 @@ judged by the name of its final address, not by the IP that served it.
 
 | Adapter | What is judged |
 | --- | --- |
-| Playwright with Chromium | Every main-frame document since the last check, by its address and, on a direct connection, by the IP Chromium reports for the server that sent it. Documents and servers are joined by Chromium's loader id over a CDP session. |
+| Playwright with Chromium | Every connection, by the guard described above, before it is made. Every main-frame document since the last check, by its address. Documents are told apart by Chromium's loader id over a CDP session. |
 | Playwright with Firefox or WebKit | These browsers have no CDP, so no server address. On a direct connection every web page is refused. Use Chromium, or a proxy, where only the address is judged. |
 | StarSearch | The location after each navigation. One that cannot be read is asked for again for up to five seconds and then counts as private. The daemon's egress gateway refuses private addresses before it connects. Each check also records the daemon's id for the document it judged. Every agent read (HTML, address, title, script) names that id, and the daemon refuses a read from any other document. A refused read is dropped and the page is judged again. A daemon whose `status` does not list `document_id` is not read at all. |
 
@@ -124,10 +151,9 @@ failed connection, which every client reports.
   showed, that page is judged as before the visit, and the step fails with a
   text that says the address is a file and that the download action gets it.
 
-Behind a proxy the server address is the proxy's, so only the address is
-judged. A start page on a private address, such as a local test page, is
-allowed, and so are private pages it leads to. Once the run is on a public
-page, a redirect or a click from there to a private page is refused again.
+A start page on a private address, such as a local test page, is allowed,
+and so are other pages on its host and port. A redirect or a click from there
+to another private address is refused, and so is one from a public page.
 
 See [setup and live browser checks](START_HERE.md) to verify a particular
 installation. Two launchers can point to different checkouts even when their

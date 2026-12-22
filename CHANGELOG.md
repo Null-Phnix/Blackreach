@@ -41,6 +41,13 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- **The job gateway and the REST server refuse a private start address**, such as `http://127.0.0.1:8080/`, in `start_url` or in the goal, also for a job that is resumed. `POST /browse` answers 400 with `code: "private_start_refused"`. A job could read a service on the machine of the gateway. To allow one, set `BLACKREACH_LOCAL_STARTS=127.0.0.1:8080` before the start.
+- **A private start address opens only its own host and port.** `blackreach run` with a start on `127.0.0.1:8080` could go on to every other private address. Another port and another private host are now refused.
+- **No part of a page reaches a private address.** A frame, an image, a script, a worker, a WebSocket or a redirect of a public page could ask a service on this machine or in the local network. The Chromium that Blackreach starts now connects only through a guard that refuses such an address, and a name that changes its address between the check and the connection gains nothing. Not guarded: a Chrome that Blackreach attaches to over CDP.
+- The memory database and every screenshot can be read by their owner only (`0600`), and the gateway's download folder and `_shots` are closed to other users (`0700`), also when they exist. The route cache and the saved site skills are closed too.
+- `::127.0.0.1`, `::ffff:0:7f00:1` and the site-local addresses `fec0::/10` are refused as private. A redirect to `ftp://` is not followed, and only `http:` and `https:` addresses pass the guard.
+- A downloaded file keeps no character that is not drawn, such as the right-to-left override that shows `exe.pdf` for a name ending in `fdp.exe`, and no `-` at its start.
+- Page text cannot pose as a heading of the agent's prompt. Each heading carries a random token that the page cannot know.
 - The agent opens a private-network address only when the caller's own start address is private. An address the model picks is refused before the visit, and the run goes on.
 - A resumed run no longer reopens a saved private page its start address does not allow. It goes on from the start page.
 - The page is judged again after the last read of a step and after each action, so a page that moved to a private address is not sent to the model or kept.
