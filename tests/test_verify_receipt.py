@@ -113,7 +113,8 @@ def test_mixed_formats_are_each_met_by_their_own_files(tmp_path, files):
     report = invoke(tmp_path, files, data, code=2)
     assert report["integrity"] == "verified" and report["distinct_verified"] == 2
     assert report["minimum_met"] is False
-    items[1]["types"] = ["pdf", "epub"]
+    plan["items"] = [items[0], {"minimum": 1, "types": ["pdf", "epub"]}]
+    data["completion_plan"] = plan
     assert invoke(tmp_path, files, data)["minimum_met"] is True
 
 
