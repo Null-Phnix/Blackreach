@@ -378,6 +378,27 @@ def test_limit_checked_before_read_even_with_a_matching_digest(monkeypatch, tmp_
     assert report["files"][0]["verdict"] == "too_large"
 
 
+def test_file_that_grows_past_the_limit_after_its_check_is_not_read_again(monkeypatch, files):
+    monkeypatch.setenv("BLACKREACH_MAX_DOWNLOAD_BYTES", str(len(PDF)))
+    items = [{"minimum": 1, "types": ["pdf"]}, {"minimum": 1, "types": ["epub"]}]
+    plan = {"minimum_files": 2, "expected_type": None, "sha256": None, "items": items}
+    check_file = receipts._check_file
+
+    def grow_after_check(*args):
+        verdict = check_file(*args)
+        with (files / NAME).open("ab") as grown:
+            grown.write(b" ")
+        monkeypatch.setattr(
+            receipts, "verify_open_download", lambda *_args: pytest.fail("read oversized file")
+        )
+        return verdict
+
+    monkeypatch.setattr(receipts, "_check_file", grow_after_check)
+    report = verify_receipt(receipt(completion_plan=plan), files)
+    assert report["files"][0]["verdict"] == "verified"
+    assert report["minimum_met"] is False
+
+
 def test_limit_accepts_exact_size_and_rejects_bad_settings(monkeypatch, files):
     monkeypatch.setenv("BLACKREACH_MAX_DOWNLOAD_BYTES", str(len(PDF)))
     assert verify_receipt(receipt(), files)["integrity"] == "verified"

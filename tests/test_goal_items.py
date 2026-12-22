@@ -179,9 +179,11 @@ def test_bare_number_before_of_repeats_the_noun(goal, items, count):
         ("Download 5 papers, two from arXiv and two from Nature", 5),
         ("Download 4 PDFs, one about bees", 4),
         ("Download 5 files, 3 PDFs", 5),
+        # More parts than the total: the parts ask for 4 files, and never for 3 and 4 together.
+        ("Download 3 PDFs, 2 about bees and 2 about ants", 4),
     ],
 )
-def test_parts_that_do_not_add_up_never_raise_the_total(goal, minimum):
+def test_total_and_described_parts_are_never_added_together(goal, minimum):
     requirements = requirements_for(goal)
     assert (requirements.minimum_files, requirements.file_count) == (minimum, OPEN)
 
