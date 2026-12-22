@@ -43,6 +43,7 @@ from blackreach.exceptions import (
     BrowserError,
     BrowserSessionClosedError,
     ElementNotFoundError,
+    InvalidActionArgsError,
     LLMError,
     NavigationError,
     NetworkError,
@@ -240,6 +241,8 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         self.prompts = self._load_prompts()
 
         # Cache for parsed page data (avoids re-parsing between observe and act)
+        # The random tokens of the prompts of this agent. None of them is ever typed or sent.
+        self._heading_tokens: set = set()
         self._page_cache = {
             "url": None,
             "html": None,
@@ -1753,8 +1756,10 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         # A page can write "== GOAL ==" in its text. It cannot guess the token
         # of this one prompt, so it cannot pose as a heading.
+        token = secrets.token_hex(8)
+        self._heading_tokens.add(token)
         prompt = self.prompts["react"].format(
-            token=secrets.token_hex(8),
+            token=token,
             goal=goal,
             url=url,
             title=title,
@@ -1980,9 +1985,9 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             e, page_title = self._judge_failed_action(e)
             # A browser error can echo all or part of the submitted value.
             # Keep the original exception in the live recovery path only.
-            error_msg = (
-                f"Input action failed ({type(e).__name__})" if is_input else redact_log_text(str(e))
-            )
+            # A refusal of the arguments is the agent's own text, and tells the model what to change.
+            echoes = is_input and not isinstance(e, InvalidActionArgsError)
+            error_msg = f"Input action failed ({type(e).__name__})" if echoes else redact_log_text(str(e))
             self._record_failure(url, action, error_msg)
             self._consecutive_failures += 1
 
