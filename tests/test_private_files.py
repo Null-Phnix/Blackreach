@@ -2,6 +2,7 @@
 
 import importlib
 import os
+import shlex
 import sqlite3
 import stat
 
@@ -283,6 +284,24 @@ def test_a_folder_that_everybody_may_write_to_is_refused_whatever_its_owner_and_
     assert _accepted(shared) is False
     plain = _folder(tmp_path, "plain", 0o777)
     assert _accepted(plain) is False
+
+
+@pytest.mark.parametrize("name, mode, owner, advised", [
+    ("two words", 0o777, "the user", True),
+    ("sticky", 0o1777, "the user", False),
+    ("of the system", 0o777, "root", False),
+])
+def test_only_an_ordinary_folder_of_the_user_is_to_be_closed_and_the_command_can_be_pasted(
+    tmp_path, folders, name, mode, owner, advised
+):
+    """Closing /tmp would break other programs, so the message does not advise it."""
+    folder = _folder(tmp_path, name, mode)
+    if owner == "root":
+        folders.owned_by(folder, 0)
+    with pytest.raises(NotPrivateError) as refusal:
+        private_database(folder / "memory.db")
+    assert str(refusal.value).endswith(f"chmod g-w,o-w {shlex.quote(str(folder))}") is advised
+    assert ("chmod" in str(refusal.value)) is advised
 
 
 def test_a_folder_of_another_user_is_refused_also_when_nobody_else_may_write_to_it(tmp_path, folders):

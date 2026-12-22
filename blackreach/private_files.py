@@ -19,6 +19,7 @@ import functools
 import logging
 import os
 import secrets
+import shlex
 import stat
 from pathlib import Path
 from typing import Union
@@ -124,9 +125,12 @@ def _refuse_folder(folder: str, may_be_sticky: bool) -> None:
             "private below it. Use a folder of your own"
         )
     if _others_may_write(info) and not (may_be_sticky and info.st_mode & stat.S_ISVTX):
+        # Folders of the system and those with the sticky bit, such as /tmp, are open on purpose.
+        is_meant_to_be_shared = info.st_uid != os.geteuid() or info.st_mode & stat.S_ISVTX
+        advice = "" if is_meant_to_be_shared else f", or close this one with: chmod g-w,o-w {shlex.quote(folder)}"
         raise NotPrivateError(
             f"Other users can write to {folder} and replace what is in it, so Blackreach stores nothing "
-            f"private there. Close it with: chmod g-w,o-w {folder}  (or use a folder of your own)"
+            f"private there. Use a folder of your own{advice}"
         )
 
 

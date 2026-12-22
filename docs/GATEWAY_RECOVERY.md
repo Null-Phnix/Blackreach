@@ -120,8 +120,9 @@ decides it (`trusted_folder` in `blackreach/private_files.py`):
   other account has it as its main group. A folder with mode 0775 and your own
   private group, as a umask of 002 makes it, is accepted.
 
-A refusal names the folder at fault and the command that closes it, such as
-`chmod g-w,o-w /srv/shared`. It is the error of the job, of `blackreach run`
+A refusal names the folder at fault. For a folder of yours it also names the
+command that closes it, such as `chmod g-w,o-w /srv/shared`, and not for a
+folder that is meant to be shared, such as `/tmp`. It is the error of the job, of `blackreach run`
 and of the MCP tool, not a traceback. `./memory.db` in `/tmp`, or in any other
 folder that everybody can write to, is therefore refused: start the gateway
 in a folder of your own, or set `BLACKREACH_MEMORY_DB`.
