@@ -1,5 +1,7 @@
 """REST wrapper tests for forwarding caller-controlled options."""
 
+import io
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -632,3 +634,36 @@ async def test_api_refuses_a_chunked_body_over_the_limit(keyless_app):
         )
     assert response.status_code == 413
     assert "262144" in response.json()["detail"]
+
+
+async def _search_with_starsearch_down(app_client, monkeypatch, huginn_answer):
+    """Search while Huginn gives ``huginn_answer`` and StarSearch has no socket."""
+    def urlopen(request, timeout):
+        if isinstance(huginn_answer, Exception):
+            raise huginn_answer
+        return io.BytesIO(json.dumps(huginn_answer).encode())
+
+    monkeypatch.setattr("blackreach.api.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("blackreach.starsearch_search.starsearch_socket", lambda: None)
+    monkeypatch.setattr("blackreach.starsearch_search.time.sleep", lambda seconds: None)
+    async with app_client as client:
+        return await client.post("/v1/search", json={"query": "test"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("huginn_answer", [
+    OSError("connection refused"),
+    {"success": False, "error_code": "engine_unavailable", "data": []},
+])
+async def test_search_is_503_when_nothing_could_search(keyless_app, monkeypatch, huginn_answer):
+    response = await _search_with_starsearch_down(keyless_app, monkeypatch, huginn_answer)
+    assert response.status_code == 503
+    assert "Huginn" in response.json()["detail"] and "StarSearch" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_search_that_found_nothing_is_a_success(keyless_app, monkeypatch):
+    answer = {"success": True, "data": []}
+    response = await _search_with_starsearch_down(keyless_app, monkeypatch, answer)
+    assert response.status_code == 200
+    assert response.json()["success"] is True and response.json()["data"]["results"] == []

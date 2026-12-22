@@ -498,7 +498,14 @@ class BlackreachAPI:
             query: Search query
             source: label kept for API compatibility (unused)
             max_results: Maximum results to return
+
+        Raises:
+            SearchUnavailableError: If neither Huginn nor StarSearch could search.
+                An empty result list means a search ran and found nothing.
         """
+        from blackreach.exceptions import SearchUnavailableError
+
+        huginn_failure = None
         # Primary: centralize search policy, result normalization, and future
         # engine fallback in Huginn instead of maintaining two competing paths.
         try:
@@ -518,6 +525,8 @@ class BlackreachAPI:
             )
             with urllib.request.urlopen(req, timeout=45) as resp:
                 payload = json.loads(resp.read().decode())
+            if payload.get("success") is False:
+                raise RuntimeError(f"Huginn reported {payload.get('error_code') or 'a failed search'}")
             results = []
             for item in (payload.get("data") or []):
                 meta = item.get("metadata") or {}
@@ -539,6 +548,7 @@ class BlackreachAPI:
                     total_found=len(results[:max_results]),
                 )
         except Exception as exc:
+            huginn_failure = type(exc).__name__
             logger.warning("Huginn search unavailable; using direct StarSearch: %s", exc)
 
         try:
@@ -550,10 +560,14 @@ class BlackreachAPI:
                 source="starsearch-bing",
                 total_found=len(rows),
             )
-        except Exception as exc:
-            logger.warning("Direct StarSearch search failed: %s", exc)
+        except SearchUnavailableError as exc:
+            if huginn_failure:
+                raise SearchUnavailableError(
+                    f"Web search is unavailable. Huginn failed ({huginn_failure}). {exc}"
+                ) from exc
+            # Huginn did search, and found nothing.
             return SearchResult(
-                query=query, results=[], source="unavailable", total_found=0
+                query=query, results=[], source="huginn-starsearch", total_found=0
             )
 
     def get_page(self, url: str) -> Dict:

@@ -9,6 +9,9 @@ import time
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from blackreach.exceptions import SearchUnavailableError
 from blackreach.multi_tab import TabInfo, TabStatus
 from blackreach.parallel_ops import (
     ParallelDownloader,
@@ -1402,6 +1405,7 @@ class TestParallelSearcherSearchMultipleSources:
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.return_value = mock_tab
         searcher.tab_manager.navigate_in_tab.return_value = True
+        searcher.tab_manager.read_tab.return_value = {"html": "<html></html>"}
 
         results = searcher.search_multiple_sources(
             "test",
@@ -1423,6 +1427,7 @@ class TestParallelSearcherSearchMultipleSources:
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.return_value = mock_tab
         searcher.tab_manager.navigate_in_tab.return_value = True
+        searcher.tab_manager.read_tab.return_value = {"html": "<html></html>"}
 
         sources = [
             "https://google.com?q={query}",
@@ -1444,6 +1449,7 @@ class TestParallelSearcherSearchMultipleSources:
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.return_value = mock_tab
         searcher.tab_manager.navigate_in_tab.return_value = True
+        searcher.tab_manager.read_tab.return_value = {"html": "<html></html>"}
 
         callback_results = []
 
@@ -1458,22 +1464,29 @@ class TestParallelSearcherSearchMultipleSources:
 
         assert len(callback_results) == 1
 
-    def test_search_handles_exceptions(self):
-        """search_multiple_sources handles exceptions gracefully."""
+    def test_search_with_every_source_failing_is_an_error(self):
+        """No readable source is not the same as no results."""
         mock_context = MagicMock()
 
         searcher = ParallelSearcher(mock_context, direct_connection=False)
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.side_effect = Exception("Tab error")
 
-        results = searcher.search_multiple_sources(
-            "test",
-            ["https://search.example.com?q={query}"]
-        )
+        with pytest.raises(SearchUnavailableError, match="search.example.com"):
+            searcher.search_multiple_sources("test", ["https://search.example.com?q={query}"])
 
-        # Should return empty results for failed source
-        assert "https://search.example.com?q={query}" in results
-        assert results["https://search.example.com?q={query}"] == []
+    def test_one_failed_source_keeps_the_results_of_the_others(self):
+        searcher = ParallelSearcher(MagicMock(), direct_connection=False, max_parallel=1)
+        searcher.tab_manager = MagicMock()
+        searcher.tab_manager.get_tab.side_effect = [Exception("Tab error"), MagicMock()]
+        searcher.tab_manager.read_tab.return_value = {
+            "html": '<a href="https://example.org/page">A result with a long title</a>'
+        }
+
+        results = searcher.search_multiple_sources("test", ["https://down.test", "https://up.test"])
+
+        assert results["https://down.test"] == []
+        assert len(results["https://up.test"]) == 1
 
     def test_search_url_encoding(self):
         """search_multiple_sources properly encodes query in URL."""
@@ -1487,6 +1500,7 @@ class TestParallelSearcherSearchMultipleSources:
         searcher.tab_manager = MagicMock()
         searcher.tab_manager.get_tab.return_value = mock_tab
         searcher.tab_manager.navigate_in_tab.return_value = True
+        searcher.tab_manager.read_tab.return_value = {"html": "<html></html>"}
 
         # Query with spaces should be encoded
         searcher.search_multiple_sources(

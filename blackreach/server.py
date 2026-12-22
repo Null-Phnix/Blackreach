@@ -40,6 +40,7 @@ from blackreach.api import (
     safe_browse_error,
     search,
 )
+from blackreach.exceptions import SearchUnavailableError
 from blackreach.run_requirements import RunRequirements, plan
 from blackreach.runtime_info import runtime_info
 
@@ -352,6 +353,8 @@ def create_app() -> FastAPI:
                 },
                 elapsed_ms=elapsed,
             )
+        except SearchUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 

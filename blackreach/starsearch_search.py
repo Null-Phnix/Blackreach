@@ -14,6 +14,7 @@ from typing import Dict, List
 from bs4 import BeautifulSoup
 
 from blackreach.browser_config import starsearch_socket
+from blackreach.exceptions import SearchUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -143,21 +144,22 @@ def _parse_bing(html: str, limit: int) -> List[Dict[str, str]]:
 
 
 def search(query: str, limit: int = 10, retries: int = 3) -> List[Dict[str, str]]:
-    """Search Bing via StarSearch. Returns [{title,url,description}], or [] on failure.
+    """Search Bing via StarSearch. Returns [{title,url,description}], or [] for no results.
 
     Retries transient failures (CapacityExceeded under load, a crashed session,
-    a dropped connection) with backoff before giving up so the caller falls back.
+    a dropped connection) with backoff, then raises SearchUnavailableError.
     """
     url = "https://www.bing.com/search?q=" + urllib.parse.quote_plus(query)
-    for attempt in range(retries):
+    attempt = 1
+    while True:
         try:
             return _parse_bing(_fetch_html(url), limit)
         except Exception as exc:
-            if attempt == retries - 1:
+            if attempt >= retries:
                 logger.warning("StarSearch search failed (%s)", type(exc).__name__)
-                return []
-            time.sleep(0.4 * (attempt + 1))
-    return []
+                raise SearchUnavailableError(f"StarSearch failed ({type(exc).__name__}).") from exc
+            time.sleep(0.4 * attempt)
+            attempt += 1
 
 
 def demo() -> None:

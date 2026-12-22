@@ -68,6 +68,10 @@ failed launch. When connected to an existing browser, it closes only
 tabs or contexts it created. The direct search helper uses a short-lived socket and can run
 without the Python client.
 
+`search()` asks Huginn first and StarSearch second. An empty list means a
+search ran and found nothing. When both fail it raises `SearchUnavailableError`,
+and `POST /v1/search` answers 503 with the same message.
+
 ### Pages on a private network
 
 A redirect, a click or a script can take a page to a private address the

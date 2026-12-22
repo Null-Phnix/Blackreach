@@ -12,8 +12,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - `GET /health` on the job gateway answers 503 with `status: "degraded"` while new jobs are refused. It answered 200 and `ok`.
-
 - Both servers answer 413 for a goal or query over 20,000 characters and for a request body over 256 KB.
+- `POST /v1/search` answers 503 and names Huginn and StarSearch when both are down. It answered 200 with no results. In Python, `search()` and `ParallelSearcher` raise `SearchUnavailableError`.
 
 ### Fixed
 

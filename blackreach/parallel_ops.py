@@ -8,6 +8,7 @@ Provides parallel browsing and download capabilities:
 - Progress aggregation and reporting
 """
 
+import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -16,10 +17,13 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from blackreach.exceptions import SearchUnavailableError
 from blackreach.multi_tab import SyncTabManager, TabPoolConfig
 from blackreach.rate_limiter import RateLimiter, get_rate_limiter
 from blackreach.ssrf import _is_ssrf_safe, assert_download_url_safe
 from blackreach.timeout_manager import TimeoutManager, get_timeout_manager
+
+logger = logging.getLogger(__name__)
 
 
 class ParallelTaskType(Enum):
@@ -455,10 +459,15 @@ class ParallelSearcher:
 
         Returns:
             Dict mapping source to list of results
+
+        Raises:
+            SearchUnavailableError: If every source failed. One failed source
+                among others is logged and has an empty list.
         """
         from urllib.parse import quote
 
         all_results = {}
+        failed = []
         lock = threading.Lock()
 
         def search_single(source: str) -> Tuple[str, List[Dict]]:
@@ -475,7 +484,9 @@ class ParallelSearcher:
                 self.tab_manager.release_tab(tab.tab_id)
                 return (source, results)
 
-            except Exception:  # Search task may raise any error type (browser, network, parse, etc.)
+            except Exception as exc:  # Search task may raise any error type (browser, network, parse, etc.)
+                logger.warning("Search source %s failed (%s)", source, type(exc).__name__)
+                failed.append(source)
                 return (source, [])
 
         # P0-PERF: Use ThreadPoolExecutor for parallel search
@@ -489,6 +500,8 @@ class ParallelSearcher:
                 if on_results:
                     on_results(source, results)
 
+        if failed and len(failed) == len(sources):
+            raise SearchUnavailableError(f"No search source could be read: {', '.join(failed)}")
         return all_results
 
     def _extract_search_results(self, html: str, source: str) -> List[Dict]:

@@ -470,6 +470,10 @@ class ConnectionError(NetworkError):
         super().__init__(message, url=url)
 
 
+class SearchUnavailableError(NetworkError):
+    """No search source could be read, which is not the same as no results."""
+
+
 class SSLError(NetworkError):
     """SSL/TLS certificate error."""
 
