@@ -22,6 +22,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `get_page` and `POST /v1/page` return the page's visible text, its links with whole absolute addresses, and its images with alt text. They returned empty fields before, and on Playwright the browser was never started. A page that shows nothing is now an error, and a page that looks like a bot check has `challenge` set.
 - File counts written as words, ranges and numbers with separators are read correctly in download goals.
 - Downloads saved under a linked parent folder can be verified, and a text file that quotes an "unavailable" error is no longer rejected.
 - Model replies with null fields, leading text or a plain string action are accepted.

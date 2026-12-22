@@ -10,6 +10,8 @@ IDs (data-br-id) for reliable re-targeting.
 import logging
 from typing import Dict, Optional
 
+from blackreach.exceptions import BrowserError
+
 logger = logging.getLogger(__name__)
 
 
@@ -367,6 +369,68 @@ def walk_dom(page, context_size: str = "large", max_elements: Optional[int] = No
     except Exception as e:
         logger.error("DOM walk failed: %s", e)
         return _empty_result(page, error=str(e))
+
+
+# The whole page for a program, where DOM_WALK_JS is cut to fit a model's prompt.
+# An expression, not a function: StarSearch does not call a function for us.
+PAGE_CONTENT_JS = r"""
+(() => {
+    const shown = el => el.checkVisibility({visibilityProperty: true});
+    const clean = text => (text || '').replace(/\s+/g, ' ').trim();
+    const absolute = address => {
+        try {
+            return new URL(address, document.baseURI).href;
+        } catch (e) {
+            return '';
+        }
+    };
+
+    const links = [];
+    for (const el of document.querySelectorAll('a[href]')) {
+        const target = el.getAttribute('href').trim();
+        const href = absolute(target);
+        if (!shown(el) || !target || target === '#' || !href || href.startsWith('javascript:')) continue;
+        // A link in an SVG has no innerText.
+        const text = clean(el.innerText ?? el.textContent) || clean(el.getAttribute('aria-label'));
+        links.push({text: text, href: href});
+    }
+
+    const images = [];
+    for (const el of document.querySelectorAll('img')) {
+        const src = el.currentSrc || el.src;
+        if (shown(el) && src) images.push({src: src, alt: clean(el.alt)});
+    }
+
+    // An XML document has no body. innerText of a body that is not rendered
+    // would be its scripts and styles.
+    const body = document.body;
+    const text = !body ? document.documentElement.textContent
+        : body.checkVisibility() ? body.innerText : '';
+    return {text: text.trim(), links: links, images: images};
+})()
+"""
+
+
+def read_page_content(page) -> Dict:
+    """Read the text, links and images a page shows, without the walk's caps.
+
+    Works on a Playwright page and on StarSearch's page shim. Frames and shadow
+    roots are not read.
+
+    Returns:
+        Dict with:
+            - text: The rendered text, with its line breaks
+            - links: List of {text, href}, href whole and absolute
+            - images: List of {src, alt}, src whole and absolute
+
+    Raises:
+        BrowserError: If the page shows no text, no links and no images. A
+            failed read raises the browser's own error.
+    """
+    content = page.evaluate(PAGE_CONTENT_JS)
+    if not isinstance(content, dict) or not any(content.values()):
+        raise BrowserError("Nothing could be read: the page shows no text, links or images")
+    return content
 
 
 def _empty_result(page=None, error: str = "") -> Dict:
