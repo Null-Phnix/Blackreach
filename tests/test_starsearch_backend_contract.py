@@ -370,7 +370,7 @@ def test_agent_does_not_read_through_a_backend_that_cannot_prove_the_document(tm
         with patch.object(agent.llm, "generate") as generate:
             result = agent._step("test goal", 1, quiet=True)
 
-    assert result["fatal"] is True and "change 958" in result["error"]
+    assert result["fatal"] is True and "`document_id`" in result["error"]
     assert session.reads == 0
     generate.assert_not_called()
 

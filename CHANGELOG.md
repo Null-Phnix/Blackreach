@@ -9,6 +9,29 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`blackreach brief QUESTION`**: reads pages through Huginn, writes a short cited brief and checks every quote against the page text. A claim whose quote, number or date does not match its source is dropped and named. See [docs/BRIEF.md](docs/BRIEF.md).
+- **xAI settings**: the configured `reasoning_effort` now reaches xAI, for the Grok models that take one. `service_tier: priority` asks for xAI's faster lane at twice the token price and is off by default. New xAI configs use `grok-4.7`.
+- **`num_gpu_layers`** for Ollama. Left empty, Ollama decides how much of a model fits on the GPU.
+
+### Changed
+
+- With StarSearch, an agent job needs a daemon that has the `document_id` feature. An older daemon is refused before the first page opens, with a message that says what to update.
+- When StarSearch closes the session, or an address turns out to be a file, the step ends with a clear error and the run goes on.
+
+### Fixed
+
+- File counts written as words, ranges and numbers with separators are read correctly in download goals.
+- Downloads saved under a linked parent folder can be verified, and a text file that quotes an "unavailable" error is no longer rejected.
+- Model replies with null fields, leading text or a plain string action are accepted.
+
+### Security
+
+- A page on a private network is now also refused when a redirect, a click or a script leads there. More checks of this kind follow in the next update.
+- The servers that run without a key reject requests from other sites.
+- Locked packages with known vulnerabilities are raised to fixed versions.
+
 ### 5.0.0-beta.3 local engine candidate, October 8, 2026
 
 - Keep interactive navigation at its real origin, including lightweight routing.
@@ -30,7 +53,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 - **MCP server package**: `mcp_server/` is now a proper Python package with `__init__.py`
 - **`blackreach-server` console script**: `pip install blackreach[server]` adds a `blackreach-server` CLI entry point that starts the Flask async job server on port 7432
-- **Regression test for mixin imports**: `tests/test_mixin_imports.py` verifies `SearchEngine` and `get_search_fallback_url` are importable from `agent_actions` in isolation — catches the exact bug that caused Josii's hantavirus session failure
+- **Regression test for mixin imports**: `tests/test_mixin_imports.py` verifies `SearchEngine` and `get_search_fallback_url` are importable from `agent_actions` in isolation — catches the exact bug that failed a real research session
 
 ### Changed
 

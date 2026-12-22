@@ -6,12 +6,10 @@ These standalone scripts demonstrate how to use Blackreach programmatically. Eac
 
 ## Prerequisites
 
-1. Install Blackreach with dev extras (or standard install):
+1. Install Blackreach with dev extras:
 
    ```bash
    pip install -e ".[dev]"
-   # or
-   pip install blackreach
    ```
 
 2. Install the Playwright browser:

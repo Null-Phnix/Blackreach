@@ -409,7 +409,7 @@ After fixing the hang, I ran both test suites and found:
 
 ### What I noticed / The bug
 
-Josii pasted a Blackreach session log showing 10 failures across 24 steps. The repeating error was `NameError: name 'SearchEngine' is not defined`, triggered whenever the LLM attempted to navigate directly to a search results URL (e.g. Google, DuckDuckGo). The agent kept looping: type query → click wrong element → try navigate fallback → crash → repeat.
+A user pasted a Blackreach session log showing 10 failures across 24 steps. The repeating error was `NameError: name 'SearchEngine' is not defined`, triggered whenever the LLM attempted to navigate directly to a search results URL (e.g. Google, DuckDuckGo). The agent kept looping: type query → click wrong element → try navigate fallback → crash → repeat.
 
 ### Root cause
 
@@ -449,7 +449,7 @@ Verified: `python -c "from blackreach.agent_actions import AgentActionsMixin"` s
 
 ### What I noticed / The bug
 
-After fixing the SearchEngine import, the agent successfully completed the "summarize the hantavirus outbreak" task in 13 steps. But Josii reported: "it didnt actually summarize like i said it should pop up a box and have the summary." The success banner showed ✓ Goal completed, stats, and downloads — but zero summary text.
+After fixing the SearchEngine import, the agent successfully completed the "summarize the hantavirus outbreak" task in 13 steps. But the user reported: "it didnt actually summarize like i said it should pop up a box and have the summary." The success banner showed ✓ Goal completed, stats, and downloads — but zero summary text.
 
 ### Root cause
 
@@ -505,7 +505,7 @@ Three related integration issues found while wiring the MCP server to the main p
 
 Added `tests/test_mixin_imports.py` with two tests:
 1. `test_agent_actions_has_searchengine_import` — verifies `agent_actions` module can be imported in isolation with both `SearchEngine` and `get_search_fallback_url` available
-2. `test_agent_actions_navigate_references_searchengine` — verifies the navigate handler references `DEFAULT_SEARCH_ENGINE` and `get_search_fallback_url` (the exact code path that caused Josii's bug)
+2. `test_agent_actions_navigate_references_searchengine` — verifies the navigate handler references `DEFAULT_SEARCH_ENGINE` and `get_search_fallback_url` (the exact code path that caused the reported bug)
 
 ### Pitfalls
 - Adding `[project.scripts]` requires reinstalling the package (`pip install -e .`) for the console script to actually appear in PATH
