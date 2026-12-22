@@ -59,11 +59,11 @@ def guard():
         proxy.close()
 
 
-def _ask(setting, first_line, login=True):
+def _ask(setting, first_line, login=True, host="x"):
     """Send one request to the proxy and return the status line of its answer."""
     port = int(setting["server"].rsplit(":", 1)[1])
     token = base64.b64encode(f"{setting['username']}:{setting['password']}".encode()).decode()
-    lines = [first_line, "Host: x"] + ([f"Proxy-Authorization: Basic {token}"] if login else [])
+    lines = [first_line, f"Host: {host}"] + ([f"Proxy-Authorization: Basic {token}"] if login else [])
     with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
         client.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
         return client.recv(4096).split(b"\r\n", 1)[0].decode()
@@ -226,11 +226,16 @@ def test_a_refused_page_over_https_is_named_as_private(hand, monkeypatch):
 
 # ── The caller's own proxy ────────────────────────────────────────────────────
 
+APPROVED = "93.184.216.34"
+
+
 class _OwnProxy(BaseHTTPRequestHandler):
     """Stands for the caller's HTTP proxy. It notes what it was asked and answers itself."""
 
     def _note(self):
-        self.server.hits.append((self.command, self.path, self.headers.get("Proxy-Authorization")))
+        self.server.hits.append(
+            (self.command, self.path, self.headers.get("Host"), self.headers.get("Proxy-Authorization"))
+        )
 
     def do_GET(self):
         self._note()
@@ -241,7 +246,7 @@ class _OwnProxy(BaseHTTPRequestHandler):
 
     def do_CONNECT(self):
         self._note()
-        self.send_response(200)
+        self.send_response(self.server.connect_answer)
         self.end_headers()
 
     def log_message(self, fmt, *args):
@@ -250,26 +255,30 @@ class _OwnProxy(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def own_proxy(monkeypatch):
+    """The caller's proxy. The guard's lookup gives every .example name one approved address."""
+
+    def lookup(host):
+        if host.endswith(".example"):
+            return [APPROVED]
+        raise ValueError(f"SSRF blocked: {host}")
+
     server = _serve(_OwnProxy)
-    monkeypatch.setattr(ssrf, "public_addresses", lambda host: ssrf_public(host))
+    server.connect_answer = 200
+    monkeypatch.setattr(ssrf, "public_addresses", lookup)
     yield server
     server.shutdown()
     server.server_close()
 
 
-def ssrf_public(host):
-    if host.endswith(".example"):
-        return ["93.184.216.34"]
-    raise ValueError(f"SSRF blocked: {host}")
-
-
-def test_a_public_address_goes_on_to_the_callers_proxy_with_its_login(guard, own_proxy):
+def test_the_callers_proxy_gets_the_approved_address_and_never_the_name_to_look_up(guard, own_proxy):
+    """So a proxy whose own lookup would answer differently has nothing to look up."""
     login = "Basic " + base64.b64encode(b"me:pass word").decode()
     _proxy, setting = guard(upstream={"server": f"http://me:pass%20word@127.0.0.1:{own_proxy.server_address[1]}"})
-    assert _ask(setting, "GET http://site.example/page?q=1 HTTP/1.1").split()[1] == "200"
+    assert _ask(setting, "GET http://site.example/page?q=1 HTTP/1.1", host="site.example").split()[1] == "200"
     assert _ask(setting, "CONNECT site.example:443 HTTP/1.1").split()[1] == "200"
     assert own_proxy.hits == [
-        ("GET", "http://site.example/page?q=1", login), ("CONNECT", "site.example:443", login),
+        ("GET", f"http://{APPROVED}:80/page?q=1", "site.example", login),
+        ("CONNECT", f"{APPROVED}:443", f"{APPROVED}:443", login),
     ]
 
 
@@ -288,42 +297,78 @@ def test_a_host_the_caller_passes_by_does_not_go_to_their_proxy(guard, own_proxy
     assert (secret.hits, own_proxy.hits) == (["/straight"], [])
 
 
-@pytest.mark.integration
-@pytest.mark.usefixtures("chromium_runtime")
-def test_a_name_that_would_lead_the_browser_to_loopback_is_dialed_where_it_was_judged(
-    secret, tmp_path, monkeypatch
-):
-    """DNS rebinding: the guard's lookup says public, and the browser's own would say loopback."""
-    from playwright.sync_api import BrowserType
+def test_the_local_start_never_gets_the_login_of_the_callers_proxy(guard, own_proxy):
+    seen = []
 
-    from blackreach import guarded_proxy
+    class Local(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Proxy-Authorization")))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
-    real_launch, real_lookup = BrowserType.launch, socket.getaddrinfo
-    dialed = []
+        def log_message(self, fmt, *args):
+            return
 
-    def launch(self, *args, **kwargs):
-        kwargs["args"] = [*(kwargs.get("args") or []), "--host-resolver-rules=MAP rebind.test 127.0.0.1"]
-        return real_launch(self, *args, **kwargs)
+    local = _serve(Local)
+    try:
+        port = local.server_address[1]
+        _proxy, setting = guard(
+            upstream={"server": f"http://me:secret@127.0.0.1:{own_proxy.server_address[1]}"},
+            local_start=lambda: f"127.0.0.1:{port}",
+        )
+        assert _ask(setting, f"GET http://127.0.0.1:{port}/own HTTP/1.1").split()[1] == "200"
+        assert seen == [("/own", None)] and own_proxy.hits == []
+    finally:
+        local.shutdown()
+        local.server_close()
 
-    def lookup(host, *args, **kwargs):
-        if host == "rebind.test":
-            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
-        return real_lookup(host, *args, **kwargs)
 
-    async def no_network(addresses, port):
-        dialed.append((addresses, port))
-        raise ConnectionRefusedError("no network in a test")
+def test_a_proxy_that_does_not_open_the_approved_address_is_an_error_that_says_so(guard, own_proxy, caplog):
+    own_proxy.connect_answer = 403
+    _proxy, setting = guard(upstream={"server": f"127.0.0.1:{own_proxy.server_address[1]}"})
+    with caplog.at_level("WARNING"):
+        assert _ask(setting, "CONNECT site.example:443 HTTP/1.1").split()[1] == "502"
+    assert f"did not open a connection to {APPROVED}:443, the address Blackreach approved for site.example" in caplog.text
 
-    monkeypatch.setattr(BrowserType, "launch", launch)
-    monkeypatch.setattr(socket, "getaddrinfo", lookup)
-    monkeypatch.setattr(guarded_proxy, "_open_first", no_network)
-    port = secret.server_address[1]
-    browser = Hand(headless=True, download_dir=tmp_path / "downloads")
-    with browser:
-        with pytest.raises(Exception) as failed:
-            browser.page.goto(f"http://rebind.test:{port}/secret", timeout=5000)
-    assert not isinstance(failed.value, PrivateNetworkError)
-    assert secret.hits == [] and dialed and set(map(str, dialed)) == {str((["93.184.216.34"], port))}
+
+@pytest.mark.parametrize("approved, kind", [("93.184.216.34", 1), ("2606:2800:220:1:248:1893:25c8:1946", 4)])
+def test_a_socks_proxy_gets_the_approved_address_as_a_number(guard, monkeypatch, approved, kind):
+    import ipaddress
+
+    asked = []
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def socks_server():
+        client, _ = listener.accept()
+        with client:
+            client.recv(3)
+            client.sendall(b"\x05\x00")
+            request = client.recv(64)
+            asked.append(request)
+            client.sendall(b"\x05\x00\x00\x01" + bytes(6))
+            client.recv(4096)
+            client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    threading.Thread(target=socks_server, daemon=True).start()
+    monkeypatch.setattr(ssrf, "public_addresses", lambda host: [approved])
+    _proxy, setting = guard(upstream={"server": f"socks5://127.0.0.1:{listener.getsockname()[1]}"})
+    try:
+        assert _ask(setting, "GET http://site.example:8080/x HTTP/1.1").split()[1] == "200"
+    finally:
+        listener.close()
+    packed = ipaddress.ip_address(approved).packed
+    assert asked == [b"\x05\x01\x00" + bytes([kind]) + packed + (8080).to_bytes(2, "big")]
+    assert b"site.example" not in asked[0]
+
+
+def test_a_request_whose_body_has_no_stated_length_is_refused_before_it_is_passed_on(guard, secret):
+    _proxy, setting = guard(local_start=lambda: f"127.0.0.1:{secret.server_address[1]}")
+    line = f"POST http://127.0.0.1:{secret.server_address[1]}/upload HTTP/1.1\r\nTransfer-Encoding: chunked"
+    assert _ask(setting, line).split()[1] == "411"
+    assert secret.hits == []
 
 
 # ── Browsers whose guard was never proven ─────────────────────────────────────
@@ -345,22 +390,38 @@ def test_a_browser_the_operator_allows_starts_behind_the_guard(tmp_path, monkeyp
     from playwright.sync_api import BrowserType
 
     monkeypatch.setenv("BLACKREACH_UNPROVEN_BROWSERS", "firefox, webkit")
-    launched = []
+    launched, contexts, settings = [], [], []
 
     class LaunchedError(Exception):
         pass
 
+    class Browser:
+        def new_context(self, **options):
+            contexts.append(options["proxy"])
+            raise LaunchedError()
+
+        def close(self):
+            pass
+
     def launch(self, **options):
         launched.append((self.name, options))
-        raise LaunchedError()
+        return Browser()
+
+    real_start = GuardedProxy.start
+
+    def start(guard):
+        settings.append(real_start(guard))
+        return settings[-1]
 
     monkeypatch.setattr(BrowserType, "launch", launch)
+    monkeypatch.setattr(GuardedProxy, "start", start)
     browser = Hand(headless=True, browser_type=browser_type, download_dir=tmp_path / "downloads")
-    guards = []
-    real_start = GuardedProxy.start
-    monkeypatch.setattr(GuardedProxy, "start", lambda self: guards.append(self) or real_start(self))
     with pytest.raises(LaunchedError):
         browser.wake()
-    assert [name for name, _ in launched] == [browser_type] and len(guards) == 1
+    assert [name for name, _ in launched] == [browser_type]
+    # Not only started: the browser is given exactly this guard, with its login, for loopback too.
+    assert len(settings) == 1 and contexts == settings
+    assert settings[0]["server"].startswith("http://127.0.0.1:") and settings[0]["bypass"] == "<-loopback>"
+    assert settings[0]["username"] and settings[0]["password"]
     if browser_type == "firefox":
         assert launched[0][1]["firefox_user_prefs"]["network.proxy.allow_hijacking_localhost"] is True
