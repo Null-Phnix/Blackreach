@@ -6,6 +6,7 @@ document they expect, and status lists the document_id feature.
 
 from __future__ import annotations
 
+import base64
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -668,3 +669,94 @@ def test_a_late_read_that_brings_an_address_is_judged(tmp_path, clock):
     assert session.location_reads == [0.0]
     assert clock.pauses == []
     assert hand._checked_document == "doc-slow"
+
+
+def test_a_check_right_after_a_click_waits_for_the_page_on_its_way(tmp_path, clock):
+    # The click began a visit to a public page. Its address cannot be read
+    # yet, which is no reason to call it private and go back.
+    session = LoadingSession(clock, 0.5, lambda n: 0.0)
+    hand = _hand(tmp_path, session=session)
+    session.show("https://8.8.4.4/slow", "doc-slow")
+    session.loading = True
+    session.go_back = MagicMock()
+
+    assert hand.refuse_private_landing() == "https://8.8.4.4/slow"
+    session.go_back.assert_not_called()
+
+
+# ── a screenshot is judged like a read ──
+
+
+class CameraSession(FakeSession):
+    def __init__(self, during=None, **kwargs):
+        super().__init__(**kwargs)
+        self.during = during  # (url, document) the page shows once the image is taken
+
+    def screenshot(self):
+        self.reads.append(("screenshot", None))
+        if self.during is not None:
+            self.show(*self.during)
+        return base64.b64encode(b"image").decode()
+
+
+def test_a_screenshot_of_a_public_page_is_saved(tmp_path):
+    hand = _hand(tmp_path, session=CameraSession())
+    shot = tmp_path / "shot.png"
+    assert hand.screenshot(str(shot)) == {"action": "screenshot", "path": str(shot)}
+    assert shot.read_bytes() == b"image"
+
+
+def test_a_screenshot_of_a_private_page_is_not_taken(tmp_path):
+    session = CameraSession(url="http://127.0.0.1:9000/admin", document="doc-private")
+    hand = _hand(tmp_path, session=session)
+    hand._requested_url = "https://8.8.8.8/page"
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"older image")
+    with pytest.raises(PrivateNetworkError):
+        hand.screenshot(str(shot))
+    assert ("screenshot", None) not in session.reads
+    assert not shot.exists()
+
+
+def test_a_page_that_goes_private_during_the_capture_is_not_saved(tmp_path):
+    session = CameraSession(during=("http://127.0.0.1:9000/admin", "doc-private"))
+    hand = _hand(tmp_path, session=session)
+    hand._requested_url = "https://8.8.8.8/page"
+    shot = tmp_path / "shot.png"
+    with pytest.raises(PrivateNetworkError):
+        hand.screenshot(str(shot))
+    assert ("screenshot", None) in session.reads and not shot.exists()
+
+
+def test_a_page_that_changes_during_the_capture_is_not_saved(tmp_path):
+    # The page after the capture is public. The one in the image is not known.
+    session = CameraSession(during=("https://8.8.4.4/next", "doc-2"))
+    shot = tmp_path / "shot.png"
+    with pytest.raises(PageMovedDuringReadError):
+        _hand(tmp_path, session=session).screenshot(str(shot))
+    assert not shot.exists()
+
+
+# ── the agent's step: judged again after its last read ──
+
+
+def test_a_step_whose_page_goes_private_after_the_last_read_sends_nothing(tmp_path, monkeypatch):
+    session = FakeSession()
+    hand = _hand(tmp_path, session=session)
+    hand._requested_url = "https://8.8.8.8/page"
+    from blackreach.agent import Agent, AgentConfig
+
+    agent = Agent(agent_config=AgentConfig(memory_db=tmp_path / "agent.db"))
+    agent._current_goal, agent.hand = "read the page", hand
+
+    def walk(page, **kwargs):
+        session.show("http://127.0.0.1:9000/admin", "doc-private")
+        return {"elements": [{"id": 1}], "text_preview": "text", "url": "https://8.8.8.8/page"}
+
+    monkeypatch.setattr("blackreach.agent.walk_dom", walk)
+    with patch.object(agent, "check_browser_health", return_value=True):
+        with patch.object(agent.llm, "generate") as generate:
+            result = agent._step("read the page", 1, quiet=True)
+
+    assert result["recoverable"] is True and "private network" in result["error"]
+    generate.assert_not_called()

@@ -555,6 +555,59 @@ def test_the_agent_can_go_on_after_either_error(error):
     assert handled.should_skip is False
 
 
+# ── a connection that failed ──
+
+
+@pytest.fixture
+def lost_connection(monkeypatch):
+    """Every command of a client whose connection failed raises the client's own error."""
+    error = browser_starsearch.StarSearchConnectionError
+    assert error in INSTALLED_CLOSED
+    monkeypatch.setattr(browser_starsearch, "_SESSION_CLOSED_ERRORS", INSTALLED_CLOSED)
+
+    def ask(self, command):
+        if self.closes_after is not None and len(self.commands) >= self.closes_after:
+            self.commands.append(f"{command}: lost")
+            raise error("Daemon closed connection unexpectedly.")
+        self.commands.append(command)
+
+    monkeypatch.setattr(Session, "_ask", ask)
+    return error
+
+
+@pytest.mark.parametrize("answered", range(6))
+def test_a_connection_lost_at_any_point_of_a_visit_is_never_a_private_page(tmp_path, lost_connection, answered):
+    session = Session(closes_after=answered)
+    hand = _hand(tmp_path, session)
+
+    with pytest.raises(BrowserSessionClosedError) as raised:
+        hand.goto("https://8.8.4.4/next")
+
+    _closed(raised, hand, session)
+    assert len(session.commands) == answered + 1
+
+
+@pytest.mark.parametrize("read", READS.values(), ids=READS.keys())
+def test_a_read_on_a_lost_connection_is_never_a_private_page(tmp_path, lost_connection, read):
+    session = Session(closes_after=0)
+    hand = _hand(tmp_path, session)
+
+    with pytest.raises(BrowserSessionClosedError) as raised:
+        read(hand)
+
+    _closed(raised, hand, session)
+
+
+def test_a_session_that_cannot_open_keeps_its_own_error(tmp_path, monkeypatch, lost_connection):
+    # No session was lost, and the text says what is wrong with the daemon.
+    daemon = _next_session(monkeypatch, None)
+    daemon.new_session.side_effect = lost_connection("Cannot connect to daemon")
+    hand = Hand(download_dir=tmp_path)
+
+    with pytest.raises(lost_connection, match="Cannot connect"):
+        hand.click("#go")
+
+
 # ── an older client ──
 
 
@@ -576,10 +629,11 @@ def test_with_an_older_client_both_answers_are_passed_on_as_they_came(tmp_path, 
 def test_the_installed_client_gives_its_own_errors_when_it_has_them():
     exceptions = pytest.importorskip("starsearch.exceptions")
     closed = getattr(exceptions, "StarSearchSessionClosed", None)
+    lost = exceptions.StarSearchConnectionError
     if closed is None:
-        assert INSTALLED_CLOSED == () and INSTALLED_FILE == ()
+        assert INSTALLED_CLOSED == (lost,) and INSTALLED_FILE == ()
         return
-    assert INSTALLED_CLOSED == (closed,)
+    assert INSTALLED_CLOSED == (closed, lost)
     assert INSTALLED_FILE == (exceptions.StarSearchDownloadRefused, exceptions.StarSearchAmbiguousDownload)
 
 
@@ -588,6 +642,8 @@ CLIENT_BEFORE_991 = {
     "starsearch/session.py": "class StarSearchSession:\n    pass\n",
     "starsearch/exceptions.py": """
         class StarSearchError(Exception):
+            pass
+        class StarSearchConnectionError(StarSearchError):
             pass
         class StarSearchElementNotFound(StarSearchError):
             pass
@@ -640,11 +696,12 @@ def _imported_with(tmp_path, client):
     return run.stdout.strip()
 
 
-def test_a_client_from_before_991_imports_with_no_errors_of_its_own(tmp_path):
-    assert _imported_with(tmp_path, CLIENT_BEFORE_991) == "[] [] True"
+def test_a_client_from_before_991_knows_only_the_lost_connection(tmp_path):
+    assert _imported_with(tmp_path, CLIENT_BEFORE_991) == "['StarSearchConnectionError'] [] True"
 
 
-def test_a_client_from_991_gives_the_three_errors(tmp_path):
+def test_a_client_from_991_gives_all_its_errors(tmp_path):
     assert _imported_with(tmp_path, CLIENT_FROM_991) == (
-        "['StarSearchSessionClosed'] ['StarSearchDownloadRefused', 'StarSearchAmbiguousDownload'] True"
+        "['StarSearchSessionClosed', 'StarSearchConnectionError'] "
+        "['StarSearchDownloadRefused', 'StarSearchAmbiguousDownload'] True"
     )

@@ -5,11 +5,12 @@ for the guard's lookup, so no internet is needed. It redirects or links to a
 loopback server that holds a secret.
 """
 
+import json
 import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -29,6 +30,7 @@ PUBLIC = "http://public.test"
 
 class _SecretHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        self.server.hits.append(self.path)
         body = f"<html><title>{SECRET}</title><body>{SECRET}</body></html>".encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -41,15 +43,21 @@ class _SecretHandler(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def secret_url():
+def secret_server():
     server = HTTPServer(("127.0.0.1", 0), _SecretHandler)
+    server.hits = []
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}/secret"
+        yield server
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def secret_url(secret_server):
+    return f"http://127.0.0.1:{secret_server.server_address[1]}/secret"
 
 
 @pytest.fixture
@@ -473,3 +481,254 @@ def test_firefox_on_a_direct_connection_refuses_a_page_it_cannot_verify(secret_u
             browser.goto(f"{PUBLIC}/index.html")
     finally:
         browser.sleep()
+
+
+# ── the agent's own steps: an address the model, a page or a checkpoint picked ──
+
+
+def _agent(hand, tmp_path, monkeypatch, *decisions):
+    """An agent whose model gives ``decisions`` in turn. Returns it and the prompts."""
+    agent = Agent(agent_config=AgentConfig(
+        max_steps=len(decisions) or 1, memory_db=tmp_path / "agent.db",
+        download_dir=tmp_path / "downloads", use_adaptive=False,
+    ))
+    agent.hand = hand
+    prompts = []
+    answers = iter(decisions)
+
+    def generate(system_prompt, prompt):
+        prompts.append(prompt)
+        return json.dumps({"thought": "next", **next(answers)})
+
+    monkeypatch.setattr(agent.llm, "generate", generate)
+    agent.error_recovery.handle = MagicMock(return_value=MagicMock(
+        wait_seconds=0, should_skip=False, new_context={},
+    ))
+    monkeypatch.setattr("blackreach.agent.ErrorRecovery", lambda: agent.error_recovery)
+    return agent, prompts
+
+
+DONE = {"action": "done", "args": {"reason": "read", "result": "the page is read"}}
+
+
+def _navigate(url):
+    return {"action": "navigate", "args": {"url": url}}
+
+
+def test_model_cannot_navigate_to_a_private_page(hand, secret_server, secret_url, monkeypatch, tmp_path):
+    _serve_public(hand, secret_url, monkeypatch)
+    agent, prompts = _agent(hand, tmp_path, monkeypatch, _navigate(secret_url), DONE)
+
+    result = agent.run("read the page", quiet=True, start_url=f"{PUBLIC}/index.html")
+
+    assert secret_server.hits == []
+    # The model went on, was told why, and still had the public page.
+    assert result["status"] == "success"
+    assert "public page" in prompts[1] and "SSRF blocked" in prompts[1]
+    assert not any(SECRET in prompt for prompt in prompts)
+
+
+def test_a_private_start_address_still_opens_and_leads_to_other_private_pages(
+    hand, secret_server, secret_url, monkeypatch, tmp_path
+):
+    other = secret_url.replace("/secret", "/other")
+    agent, prompts = _agent(hand, tmp_path, monkeypatch, _navigate(other), DONE)
+
+    result = agent.run("read the page", quiet=True, start_url=secret_url)
+
+    assert result["status"] == "success"
+    assert SECRET in prompts[0] and other in prompts[1]
+    assert "/other" in secret_server.hits
+
+
+def test_a_resumed_run_does_not_reopen_a_private_page(hand, secret_server, secret_url, monkeypatch, tmp_path):
+    _serve_public(hand, secret_url, monkeypatch)
+    agent, prompts = _agent(hand, tmp_path, monkeypatch, DONE)
+    session = agent.persistent_memory.start_session("read the page")
+    agent.persistent_memory.save_session_state(
+        session_id=session, goal="read the page", current_step=1, current_url=secret_url,
+        session_memory=agent.session_memory, start_url=f"{PUBLIC}/index.html", max_steps=5,
+    )
+
+    result = agent.resume(session, quiet=True)
+
+    assert secret_server.hits == []
+    # It went on from the caller's start page instead.
+    assert result["status"] == "success"
+    assert "public page" in prompts[0] and "SSRF blocked" in prompts[0]
+
+
+def test_a_resumed_run_with_a_private_start_reopens_its_page(hand, secret_url, monkeypatch, tmp_path):
+    agent, prompts = _agent(hand, tmp_path, monkeypatch, DONE)
+    session = agent.persistent_memory.start_session("read the page")
+    agent.persistent_memory.save_session_state(
+        session_id=session, goal="read the page", current_step=1, current_url=secret_url,
+        session_memory=agent.session_memory, start_url=secret_url.replace("/secret", "/"), max_steps=5,
+    )
+
+    assert agent.resume(session, quiet=True)["status"] == "success"
+    assert SECRET in prompts[0]
+
+
+def test_model_cannot_download_from_a_rebinding_name(hand, secret_server, secret_url, monkeypatch, tmp_path):
+    """The guard's lookup says public, the connection's own lookup says loopback."""
+    _serve_public(hand, secret_url, monkeypatch)
+    lookup = socket.getaddrinfo
+
+    def rebind(host, port, *args, **kwargs):
+        if host == "rebind.test":
+            address = "93.184.216.34" if port is None else "127.0.0.1"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 0))]
+        return lookup(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", rebind)
+    port = secret_server.server_address[1]
+    download = {"action": "download", "args": {"url": f"http://rebind.test:{port}/pixel.png"}}
+    agent, prompts = _agent(hand, tmp_path, monkeypatch, download, DONE)
+
+    result = agent.run("read the page", quiet=True, start_url=f"{PUBLIC}/index.html")
+
+    assert secret_server.hits == []
+    assert result["status"] == "success" and result["downloads"] == []
+    assert "SSRF blocked" in prompts[1]
+    assert list((tmp_path / "downloads").iterdir()) == []
+
+
+def _go(page, url):
+    page.evaluate(f"location.href = {url!r}")
+    page.wait_for_url(url)
+
+
+@pytest.mark.parametrize("moves", ["during the challenge wait", "before the last read", "there and back"])
+def test_a_page_that_moves_after_the_first_checks_is_not_sent_to_the_model(
+    hand, secret_url, monkeypatch, tmp_path, moves
+):
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
+    agent, prompts = _agent(hand, tmp_path, monkeypatch, DONE)
+    agent._current_goal = "read the page"
+    observed = []
+    agent.callbacks.on_observe = observed.append
+
+    if moves == "during the challenge wait":
+        answers = iter([True])
+
+        def detect(html):
+            if not next(answers, False):
+                return MagicMock(detected=False)
+            _go(hand.page, secret_url)
+            return MagicMock(detected=True, details="a challenge")
+
+        monkeypatch.setattr(agent.detector, "detect_challenge", detect)
+    else:
+        from blackreach.agent import walk_dom
+
+        def walk(page, **kwargs):
+            _go(page, secret_url)
+            dom = walk_dom(page, **kwargs)
+            assert SECRET in str(dom)
+            if moves == "there and back":
+                _go(page, f"{PUBLIC}/index.html")
+            return dom
+
+        monkeypatch.setattr("blackreach.agent.walk_dom", walk)
+
+    result = agent._step("read the page", 1, quiet=True)
+
+    assert result["recoverable"] is True and "private network" in result["error"]
+    assert prompts == [] and observed == []
+    # Nothing the read returned is kept for a later prompt either.
+    assert agent._page_evidence == {} and agent._page_cache["html"] is None
+
+
+def test_a_click_that_lands_on_a_private_page_keeps_nothing_of_it(hand, secret_url, monkeypatch, tmp_path):
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
+    agent, _ = _agent(hand, tmp_path, monkeypatch, {"action": "click", "args": {"selector": "#same"}})
+    agent._current_goal = "read the page"
+    click = hand.click
+    monkeypatch.setattr(hand, "click", lambda sel: (click(sel), hand.page.wait_for_url(secret_url)))
+    shot = tmp_path / "job.png"
+    # What the gateway does after each action.
+    seen = []
+
+    def grab(*args):
+        seen.append(hand.page.url)
+        hand.screenshot(path=str(shot))
+
+    agent.callbacks.on_action = grab
+    agent.action_tracker.record = MagicMock()
+
+    result = agent._step("read the page", 1, quiet=True)
+
+    assert result["recoverable"] is True and "private network" in result["error"]
+    assert secret_url not in seen and not shot.exists()
+    assert SECRET not in str(agent.action_tracker.record.call_args)
+
+
+def test_a_failed_click_does_not_quote_a_private_page(hand, secret_url, monkeypatch, tmp_path):
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
+    agent, _ = _agent(hand, tmp_path, monkeypatch, {"action": "click", "args": {"selector": "#same"}})
+    agent._current_goal = "read the page"
+    agent._skill_manager = MagicMock()
+
+    def click(selector):
+        _go(hand.page, secret_url)
+        raise RuntimeError(f"<div>{hand.page.title()}</div> intercepts pointer events")
+
+    monkeypatch.setattr(hand, "click", click)
+
+    result = agent._step("read the page", 1, quiet=True)
+
+    assert "private network" in result["error"] and SECRET not in result["error"]
+    assert SECRET not in str(agent.session_memory.failures)
+    assert SECRET not in str(agent._skill_manager.mock_calls)
+
+
+# ── a screenshot ──
+
+
+def test_screenshot_of_a_private_page_is_refused_and_leaves_no_file(hand, secret_url, monkeypatch, tmp_path):
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
+    shot = tmp_path / "shot.png"
+    hand.screenshot(str(shot))
+    assert shot.read_bytes().startswith(b"\x89PNG")
+
+    hand.page.click("#same")
+    hand.page.wait_for_url(secret_url)
+    with pytest.raises(PrivateNetworkError):
+        hand.screenshot(str(shot))
+
+    assert not shot.exists()
+    assert hand.page.url == "about:blank"
+
+
+def test_screenshot_of_a_page_that_moves_during_the_capture_is_never_written(
+    hand, secret_url, monkeypatch, tmp_path
+):
+    _serve_public(hand, secret_url, monkeypatch)
+    hand.goto(f"{PUBLIC}/index.html")
+    shot = tmp_path / "shot.png"
+    capture = hand.page.screenshot
+    written = []
+
+    def moving_capture(**kwargs):
+        _go(hand.page, secret_url)
+        image = capture(**kwargs)
+        written.append(shot.exists())
+        return image
+
+    monkeypatch.setattr(hand.page, "screenshot", moving_capture)
+
+    with pytest.raises(PrivateNetworkError):
+        hand.screenshot(str(shot))
+
+    assert written == [False] and not shot.exists()
+
+
+def test_screenshot_of_a_private_page_the_caller_chose_is_saved(hand, secret_url, tmp_path):
+    hand.goto(secret_url)
+    hand.screenshot(str(tmp_path / "own.jpg"))
+    assert (tmp_path / "own.jpg").read_bytes().startswith(b"\xff\xd8")

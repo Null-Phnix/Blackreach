@@ -52,6 +52,7 @@ from blackreach.resilience import (
     WaitConditions,
     retry_with_backoff,
 )
+from blackreach.screenshot import save_screenshot
 from blackreach.ssrf import (
     _is_ssrf_safe,
     assert_download_url_safe,
@@ -172,7 +173,8 @@ class Hand:
         # State tracking
         self._mouse_pos = (0, 0)
         # The last address goto() was asked for. A private one is the caller's
-        # choice; any other private page reached from it is refused.
+        # choice; any other private page reached from it is refused. The agent
+        # judges an address the model picked before it calls goto().
         self._requested_url = ""
         self._landings = LandingLog()
         self._current_proxy: Optional[ProxyConfig] = None  # Currently active proxy
@@ -1388,9 +1390,16 @@ class Hand:
                 pass  # Navigation may still be usable
 
     def screenshot(self, path: str = "screenshot.png", full_page: bool = False) -> dict:
-        """Take a screenshot."""
-        self.page.screenshot(path=path, full_page=full_page)
+        """Take a screenshot. A private page the caller did not ask for is refused."""
+        save_screenshot(path, lambda: self._judged_image(path, full_page))
         return {"action": "screenshot", "path": path}
+
+    def _judged_image(self, path: Optional[str], full_page: bool) -> bytes:
+        jpeg = Path(path or "").suffix.lower() in (".jpg", ".jpeg")
+        self.refuse_private_landing()
+        image = self.page.screenshot(type="jpeg" if jpeg else "png", full_page=full_page)
+        self.refuse_private_landing()
+        return image
 
     # === Downloads ===
 

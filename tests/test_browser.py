@@ -2267,14 +2267,15 @@ class TestHandExecuteCommands:
 
         assert result["action"] == "hover"
 
-    def test_execute_screenshot(self):
+    def test_execute_screenshot(self, tmp_path):
         """execute routes screenshot command."""
         hand = Hand()
-        hand._page = MagicMock()
+        hand._page = MagicMock(url="about:blank")
+        hand._page.screenshot.return_value = b"image"
 
         result = hand.execute({
             "action": "screenshot",
-            "path": "test.png"
+            "path": str(tmp_path / "test.png")
         })
 
         assert result["action"] == "screenshot"
@@ -2720,25 +2721,19 @@ class TestHandGetHtml:
 class TestHandScreenshot:
     """Tests for Hand.screenshot method."""
 
-    def test_screenshot_basic(self):
-        """screenshot takes basic screenshot."""
+    @pytest.mark.parametrize("name,kind", [("test.png", "png"), ("test.jpg", "jpeg"), ("test.JPEG", "jpeg")])
+    @pytest.mark.parametrize("full_page", [False, True])
+    def test_screenshot_writes_the_image_in_the_format_of_its_name(self, tmp_path, name, kind, full_page):
         hand = Hand()
-        hand._page = MagicMock()
+        hand._page = MagicMock(url="about:blank")
+        hand._page.screenshot.return_value = b"image"
+        path = tmp_path / "new" / name
 
-        result = hand.screenshot("test.png")
+        result = hand.screenshot(str(path), full_page=full_page)
 
-        hand._page.screenshot.assert_called_once_with(path="test.png", full_page=False)
-        assert result["action"] == "screenshot"
-        assert result["path"] == "test.png"
-
-    def test_screenshot_full_page(self):
-        """screenshot can take full page screenshot."""
-        hand = Hand()
-        hand._page = MagicMock()
-
-        hand.screenshot("full.png", full_page=True)
-
-        hand._page.screenshot.assert_called_once_with(path="full.png", full_page=True)
+        hand._page.screenshot.assert_called_once_with(type=kind, full_page=full_page)
+        assert result == {"action": "screenshot", "path": str(path)}
+        assert path.read_bytes() == b"image"
 
 
 # ============================================================================

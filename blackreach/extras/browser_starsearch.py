@@ -5,6 +5,7 @@ A Hand owns one session and its client connection, never the daemon.
 """
 from __future__ import annotations
 
+import base64
 import functools
 import hashlib
 import json
@@ -31,11 +32,13 @@ from blackreach.exceptions import (
     PrivateNetworkError,
     UnknownActionError,
 )
+from blackreach.screenshot import save_screenshot
 from blackreach.ssrf import _is_ssrf_safe, is_private_landing, urlopen_guarded
 
 try:
     from starsearch import StarSearch
     from starsearch.exceptions import (
+        StarSearchConnectionError,
         StarSearchElementNotFound,
         StarSearchError,
         StarSearchTimeoutError,
@@ -51,6 +54,9 @@ except ModuleNotFoundError as exc:
     StarSearchSession = Any
 
     class StarSearchError(Exception):
+        pass
+
+    class StarSearchConnectionError(StarSearchError):
         pass
 
     class StarSearchElementNotFound(StarSearchError):  # noqa: N818 - public name
@@ -79,6 +85,9 @@ else:
         StarSearchDocumentUnknown,
     )
 
+# A client whose connection failed raises StarSearchConnectionError for every
+# command after it. The session went with the connection, so that counts as a
+# closed session and never as an address that cannot be read.
 try:
     # StarSearch change 991: two answers of the daemon have an error of their
     # own. It closed the session itself, or the address is a file download.
@@ -90,10 +99,10 @@ try:
 except ImportError:
     # An older client raises its general session error for both, and the hand
     # treats that as it does any other failed command.
-    _SESSION_CLOSED_ERRORS: tuple = ()
+    _SESSION_CLOSED_ERRORS: tuple = (StarSearchConnectionError,)
     _FILE_DOWNLOAD_ERRORS: tuple = ()
 else:
-    _SESSION_CLOSED_ERRORS = (StarSearchSessionClosed,)
+    _SESSION_CLOSED_ERRORS = (StarSearchSessionClosed, StarSearchConnectionError)
     # A session of this hand keeps no downloads, so both say the same thing
     # here: the address is a file, and the tab still shows the page before it.
     _FILE_DOWNLOAD_ERRORS = (StarSearchDownloadRefused, StarSearchAmbiguousDownload)
@@ -153,7 +162,7 @@ _READINESS = r"""
 _sanitize_filename = sanitize_filename
 
 
-# How long a dropped read waits for the new page's address, and the pauses
+# How long a check waits for the address of a page on its way, and the pauses
 # between reads of it: short ones first, then MOVED_PAGE_LAST_PAUSE until
 # the time is over. With reads that answer at once, the address is read at
 # 0, 0.25, 0.75, 1.75, 2.75, 3.75 and 4.75 seconds.
@@ -165,8 +174,9 @@ MOVED_PAGE_LAST_PAUSE = 1.0
 def _ends_when_daemon_closed(method):
     """Mark a Hand method that talks to the session.
 
-    When the daemon answers that it closed the session, the session is let go
-    and the method raises BrowserSessionClosedError.
+    When the daemon closed the session, or the connection to it failed, the
+    session is let go and the method raises BrowserSessionClosedError. A
+    session that could not be opened was never lost, so that error stays.
     """
 
     @functools.wraps(method)
@@ -174,6 +184,8 @@ def _ends_when_daemon_closed(method):
         try:
             return method(self, *args, **kwargs)
         except _SESSION_CLOSED_ERRORS as exc:
+            if self._session is None:
+                raise
             raise self._closed_by_daemon() from exc
 
     return call
@@ -216,7 +228,8 @@ class Hand:
         self._consecutive_errors = 0
         self._download_callback: Optional[Callable] = None
         # The last address goto() was asked for. A private one is the caller's
-        # choice; any other private page reached from it is refused.
+        # choice; any other private page reached from it is refused. The agent
+        # judges an address the model picked before it calls goto().
         self._requested_url = ""
         # The document the last check found safe, and whether this session's
         # daemon and client can tie a read to it (asked once per session).
@@ -462,7 +475,7 @@ class Hand:
     def refuse_private_landing(self) -> str:
         """Return the checked location, or leave a private page and raise.
 
-        An address that cannot be read counts as private. A session that cannot
+        An address that stays unreadable counts as private. A session that cannot
         leave the page is released, so no later read can see it. A session the
         daemon closed is not judged: it is released, and this raises
         BrowserSessionClosedError, also when it is asked again before a new
@@ -479,7 +492,7 @@ class Hand:
         if self._session is None and self._daemon_closed_session:
             # No session and no page, and not because a page was private.
             raise BrowserSessionClosedError()
-        return self._judge_landing(*self._located_document())
+        return self._judge_landing(*self._settled_document())
 
     def _judge_landing(self, landed: str, document: Optional[str]) -> str:
         """Keep a safe page's document, or leave a private page and raise."""
@@ -553,7 +566,7 @@ class Hand:
         The next action wakes a new session. sleep() forgets the checked
         document, so the new session's page is judged before its first read.
         """
-        logger.warning("The StarSearch daemon closed the session; letting it go")
+        logger.warning("The StarSearch session is closed or its connection failed; letting it go")
         with suppress(StarSearchError, OSError):
             self.sleep()
         self._daemon_closed_session = True
@@ -575,23 +588,34 @@ class Hand:
     def _dropped_read(self, exc: BaseException):
         """Judge the page again and raise: the read came from another document.
 
-        The page that took over may still be loading, with no address to read
-        yet. Its address is read again until it is known or MOVED_PAGE_WAIT_S
-        are over, counted from before the first read. A page whose address
-        stays unknown is not judged private: the step is dropped, nothing is
-        read from it, and the next read judges the page again.
+        A page whose address stays unknown is not judged private: the step is
+        dropped, nothing is read from it, and the next read judges the page
+        again.
+        """
+        logger.debug("Dropped a read from another document", exc_info=True)
+        self._checked_document = None
+        landed, document = self._settled_document()
+        if not landed:
+            return PageMovedDuringReadError("the page moved and its new address is not readable yet")
+        self._judge_landing(landed, document)
+        return PageMovedDuringReadError(str(exc) or type(exc).__name__)
+
+    def _settled_document(self) -> tuple[str, Optional[str]]:
+        """The current address and document, waiting while the page is on its way.
+
+        A click can start a navigation, and the address of a page that is
+        only arriving cannot be read. The wait ends after MOVED_PAGE_WAIT_S,
+        counted from before the first read.
 
         The StarSearch client has no time limit for one read, only the
         connection's command timeout, so a slow read cannot be cut short.
         Its time counts against the wait instead: no read starts once the
         wait is over. An address that a late read did bring back is judged.
         """
-        logger.debug("Dropped a read from another document", exc_info=True)
-        self._checked_document = None
         deadline = time.monotonic() + MOVED_PAGE_WAIT_S
         landed, document = self._located_document()
         pauses = iter(MOVED_PAGE_PAUSES)
-        while not landed:
+        while not landed and self._session is not None:
             left = deadline - time.monotonic()
             if left <= 0:
                 break
@@ -599,10 +623,7 @@ class Hand:
             if time.monotonic() >= deadline:
                 break
             landed, document = self._located_document()
-        if not landed:
-            return PageMovedDuringReadError("the page moved and its new address is not readable yet")
-        self._judge_landing(landed, document)
-        return PageMovedDuringReadError(str(exc) or type(exc).__name__)
+        return landed, document
 
     @_ends_when_daemon_closed
     def _evaluate(self, script: str) -> Any:
@@ -760,14 +781,20 @@ class Hand:
 
     @_ends_when_daemon_closed
     def screenshot(self, path: str = "screenshot.png", full_page: bool = False) -> dict:
+        """Take a screenshot. A private page the caller did not ask for is refused."""
         self._ensure_session()
-        import base64
-        data = self._session.screenshot()
-        if path and data:
-            img_bytes = base64.b64decode(data) if isinstance(data, str) else data
-            with open(path, "wb") as f:
-                f.write(img_bytes)
+        save_screenshot(path, self._judged_image)
         return {"action": "screenshot", "path": path}
+
+    def _judged_image(self) -> bytes:
+        self.refuse_private_landing()
+        checked = self._checked_document
+        data = self._session.screenshot()
+        self.refuse_private_landing()
+        if self._checked_document != checked:
+            # The image can show a page that came and went between the checks.
+            raise PageMovedDuringReadError()
+        return base64.b64decode(data) if isinstance(data, str) else data
 
     def force_render(self) -> bool:
         self._ensure_session()
