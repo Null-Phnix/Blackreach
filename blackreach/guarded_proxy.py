@@ -22,6 +22,7 @@ import re
 import secrets
 import ssl
 import threading
+from dataclasses import dataclass
 from typing import Callable, Optional
 from urllib.parse import unquote, urlsplit
 
@@ -42,21 +43,35 @@ _NO_WAY = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r
 _Streams = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 
 
-def _upstream_server(upstream: dict[str, str]) -> str:
-    """The address of the caller's proxy with its scheme. ValueError when it names no usable host."""
-    server = upstream["server"] if "://" in upstream["server"] else f"http://{upstream['server']}"
-    parts = urlsplit(server)
-    if parts.scheme not in ("http", "https", "socks5") or not parts.hostname:
-        raise ValueError("The proxy needs an address such as http://host:port, https://host:port or socks5://host:port")
-    return server
+@dataclass(frozen=True)
+class _Upstream:
+    """The caller's own proxy, read once from its setting. ``kind`` is "http", "https" or "socks5"."""
 
+    kind: str
+    host: str
+    port: int
+    username: str
+    password: str
 
-def _with_login(upstream: dict[str, str]) -> dict[str, str]:
-    """The caller's proxy with a user name and password that stand in its address taken out of it."""
-    parts = urlsplit(_upstream_server(upstream))
-    place = parts.netloc.rpartition("@")[2]
-    login = {"username": unquote(parts.username), "password": unquote(parts.password or "")} if parts.username else {}
-    return {**login, **upstream, "server": f"{parts.scheme}://{place}"}
+    @classmethod
+    def read(cls, setting: dict[str, str]) -> "_Upstream":
+        """ValueError when the setting names no usable proxy."""
+        server = setting["server"] if "://" in setting["server"] else f"http://{setting['server']}"
+        parts = urlsplit(server)
+        kind = parts.scheme.lower()
+        if kind not in ("http", "https", "socks5") or not parts.hostname:
+            raise ValueError(
+                "The proxy needs an address such as http://host:port, https://host:port or socks5://host:port"
+            )
+        # A user name and password may stand in the address or beside it.
+        return cls(
+            kind=kind, host=parts.hostname, port=parts.port or {"http": 80, "https": 443, "socks5": 1080}[kind],
+            username=setting.get("username") or unquote(parts.username or ""),
+            password=setting.get("password") or unquote(parts.password or ""),
+        )
+
+    def login(self) -> list[bytes]:
+        return [_login_line(self.username, self.password)] if self.username else []
 
 
 class GuardedProxy:
@@ -70,7 +85,7 @@ class GuardedProxy:
     """
 
     def __init__(self, upstream: Optional[dict[str, str]] = None, local_start: Callable[[], str] = lambda: ""):
-        self._upstream = _with_login(upstream) if upstream else None
+        self._upstream = _Upstream.read(upstream) if upstream else None
         # Hosts the caller told their proxy to pass by, as "example.com" for "*.example.com" and ".example.com" too.
         self._direct_hosts = [
             host.strip().lower().lstrip("*.") for host in (upstream or {}).get("bypass", "").split(",") if host.strip()
@@ -151,9 +166,7 @@ class GuardedProxy:
             return
         url = f"https://{target}" if is_tunnel else target
         try:
-            remote_reader, remote_writer, forwarded_to = await asyncio.wait_for(
-                self._open(url, is_tunnel), _CONNECT_SECONDS
-            )
+            remote_reader, remote_writer = await asyncio.wait_for(self._open(url), _CONNECT_SECONDS)
         except _UpstreamRefusedError as refused:
             logger.warning("%s", refused)
             writer.write(_NO_WAY)
@@ -170,7 +183,7 @@ class GuardedProxy:
             if is_tunnel:
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             else:
-                remote_writer.write(self._request_head(head, method, target, forwarded_to))
+                remote_writer.write(self._request_head(head, method, target))
             there = _copy(reader, remote_writer) if is_tunnel else _copy_body(head, reader, remote_writer)
             back = _copy(remote_reader, writer) if is_tunnel else _copy_answer(remote_reader, writer)
             ways = [asyncio.ensure_future(there), asyncio.ensure_future(back)]
@@ -199,30 +212,19 @@ class GuardedProxy:
             host == direct or host.endswith("." + direct) for direct in self._direct_hosts
         )
 
-    def _request_head(self, head: bytes, method: str, target: str, forwarded_to: Optional[str]) -> bytes:
-        """The request for the next server, for one connection that serves nothing else.
+    def _request_head(self, head: bytes, method: str, target: str) -> bytes:
+        """The request for the site itself, for one connection that serves nothing else.
 
-        ``forwarded_to`` is the approved address when the next server is the
-        caller's HTTP proxy, which takes a plain request whole. Its login goes
-        only there. Any other way leads to the site itself.
+        Every way ends at the site: directly, or through a tunnel of the
+        caller's proxy. So the request never names a proxy and never carries a login.
         """
         lines = [line for line in head.split(b"\r\n")[1:] if line and not line.lower().startswith(_HOP_HEADERS)]
         parts = urlsplit(target)
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-        if forwarded_to:
-            # The address and not the name, so the proxy cannot look the name up again. Host keeps the name.
-            path = f"http://{forwarded_to}{path}"
-            lines += self._login()
         return b"\r\n".join([f"{method} {path} HTTP/1.1".encode("latin-1"), *lines, b"Connection: close", b"", b""])
 
-    def _login(self) -> list[bytes]:
-        name = (self._upstream or {}).get("username")
-        if not name:
-            return []
-        return [_login_line(name, self._upstream.get("password") or "")]
-
-    async def _open(self, url: str, is_tunnel: bool) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, Optional[str]]:
-        """A connection for ``url``, and the address to name in a plain request when a proxy forwards it.
+    async def _open(self, url: str) -> _Streams:
+        """A connection that ends at the site of ``url``.
 
         Raises _RefusedError when it leads to an address that is not public.
         """
@@ -232,7 +234,7 @@ class GuardedProxy:
             raise _RefusedError(f"not a web address: {site.scheme}", "")
         local_start = self._local_start()
         if local_start and local_start == ssrf.local_endpoint(_as_http(host, port)):
-            return (*await asyncio.open_connection(host, port), None)
+            return await asyncio.open_connection(host, port)
         loop = asyncio.get_running_loop()
         try:
             addresses = await loop.run_in_executor(None, ssrf.public_addresses, host)
@@ -241,24 +243,22 @@ class GuardedProxy:
         except ValueError as exc:
             raise _RefusedError(str(exc), f"{host}:{port}") from exc
         if not self._goes_upstream(url):
-            return (*await _open_first(addresses, port), None)
-        # The caller's proxy gets the address that was judged, never the name:
+            return await _open_first(addresses, port)
+        # The caller's proxy opens a tunnel to the address that was judged, never to the name:
         # it would look the name up again, and could get another answer.
-        place = f"[{addresses[0]}]:{port}" if ":" in addresses[0] else f"{addresses[0]}:{port}"
-        reader, writer = await self._open_upstream(addresses[0], port, place, host, is_tunnel)
-        takes_plain_requests = not is_tunnel and not self._upstream["server"].startswith("socks")
-        return reader, writer, place if takes_plain_requests else None
+        return await self._open_upstream(addresses[0], port, host)
 
-    async def _open_upstream(self, address: str, port: int, place: str, host: str, is_tunnel: bool) -> _Streams:
-        proxy = urlsplit(self._upstream["server"])
-        tls = ssl.create_default_context() if proxy.scheme == "https" else None
-        default = 1080 if proxy.scheme.startswith("socks") else 443 if tls else 80
-        reader, writer = await asyncio.open_connection(proxy.hostname, proxy.port or default, ssl=tls)
+    async def _open_upstream(self, address: str, port: int, host: str) -> _Streams:
+        """A tunnel through the caller's proxy to ``address``. What comes out of it is the site."""
+        proxy = self._upstream
+        tls = ssl.create_default_context() if proxy.kind == "https" else None
+        reader, writer = await asyncio.open_connection(proxy.host, proxy.port, ssl=tls)
         try:
-            if proxy.scheme.startswith("socks"):
+            if proxy.kind == "socks5":
                 await self._enter_socks(reader, writer, address, port, host)
-            elif is_tunnel:
-                lines = [f"CONNECT {place} HTTP/1.1".encode(), f"Host: {place}".encode(), *self._login(), b"", b""]
+            else:
+                place = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+                lines = [f"CONNECT {place} HTTP/1.1".encode(), f"Host: {place}".encode(), *proxy.login(), b"", b""]
                 writer.write(b"\r\n".join(lines))
                 answer = await reader.readuntil(b"\r\n\r\n")
                 if answer.split(b" ", 2)[1:2] != [b"200"]:
@@ -272,8 +272,7 @@ class GuardedProxy:
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, address: str, port: int, host: str
     ) -> None:
         """SOCKS5 as in RFC 1928, to an address and not a name, with the login of RFC 1929 when one is set."""
-        name = (self._upstream.get("username") or "").encode()
-        password = (self._upstream.get("password") or "").encode()
+        name, password = self._upstream.username.encode(), self._upstream.password.encode()
         method = 2 if name else 0
         writer.write(bytes([5, 1, method]))
         if await reader.readexactly(2) != bytes([5, method]):
@@ -297,8 +296,9 @@ class _UpstreamRefusedError(OSError):
     def __init__(self, place: str, host: str):
         super().__init__(
             f"Your proxy did not open a connection to {place}, the address Blackreach approved for {host}. "
-            "Blackreach gives a proxy the address and not the name, so that the name cannot lead somewhere "
-            "else on the way. A proxy that takes only names cannot be used"
+            "Blackreach asks a proxy for a tunnel (CONNECT, or a SOCKS5 connection) to the address and not "
+            "to the name, also for plain http, so that the name cannot lead somewhere else on the way. "
+            "A proxy that opens no such tunnel cannot be used"
         )
 
 

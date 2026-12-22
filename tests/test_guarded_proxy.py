@@ -226,117 +226,160 @@ def test_a_refused_page_over_https_is_named_as_private(hand, monkeypatch):
 
 # ── The caller's own proxy ────────────────────────────────────────────────────
 
-APPROVED = "93.184.216.34"
+class _Forwarding(threading.Thread):
+    """Stands for the caller's HTTP proxy, and really forwards: it opens the tunnel a CONNECT asks for.
+
+    It can reach numbers only. A name would have to be looked up by it, and its lookup knows none.
+    """
+
+    def __init__(self, answer=200):
+        super().__init__(daemon=True)
+        self.asked, self.answer = [], answer
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(8)
+        self.port = self.listener.getsockname()[1]
+        self.start()
+
+    def run(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(client,), daemon=True).start()
+
+    def _serve(self, client):
+        with client:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += client.recv(4096)
+            lines = head.decode().split("\r\n")
+            method, target, _ = lines[0].split(" ")
+            login = next((line.split(": ", 1)[1] for line in lines if line.lower().startswith("proxy-authorization")), None)
+            self.asked.append((method, target, login))
+            host, _, port = target.rpartition(":")
+            if method != "CONNECT" or self.answer != 200 or not host.replace(".", "").isdigit():
+                client.sendall(b"HTTP/1.1 %d No\r\nContent-Length: 0\r\n\r\n" % (403 if self.answer == 200 else self.answer))
+                return
+            with socket.create_connection((host, int(port)), timeout=5) as site:
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                site.sendall(client.recv(65536))
+                while data := site.recv(65536):
+                    client.sendall(data)
 
 
-class _OwnProxy(BaseHTTPRequestHandler):
-    """Stands for the caller's HTTP proxy. It notes what it was asked and answers itself."""
-
-    def _note(self):
-        self.server.hits.append(
-            (self.command, self.path, self.headers.get("Host"), self.headers.get("Proxy-Authorization"))
-        )
+class _Origin(BaseHTTPRequestHandler):
+    """The site. It notes what reached it."""
 
     def do_GET(self):
-        self._note()
+        self.server.hits.append((self.path, self.headers.get("Host"), self.headers.get("Proxy-Authorization")))
         self.send_response(200)
         self.send_header("Content-Length", "2")
         self.end_headers()
         self.wfile.write(b"ok")
-
-    def do_CONNECT(self):
-        self._note()
-        self.send_response(self.server.connect_answer)
-        self.end_headers()
 
     def log_message(self, fmt, *args):
         return
 
 
 @pytest.fixture
-def own_proxy(monkeypatch):
-    """The caller's proxy. The guard's lookup gives every .example name one approved address."""
+def origin(monkeypatch):
+    """A site on this machine. The guard's lookup gives every .example name its address, as approved."""
 
     def lookup(host):
         if host.endswith(".example"):
-            return [APPROVED]
+            return ["127.0.0.1"]
         raise ValueError(f"SSRF blocked: {host}")
 
-    server = _serve(_OwnProxy)
-    server.connect_answer = 200
+    server = _serve(_Origin)
     monkeypatch.setattr(ssrf, "public_addresses", lookup)
     yield server
     server.shutdown()
     server.server_close()
 
 
-def test_the_callers_proxy_gets_the_approved_address_and_never_the_name_to_look_up(guard, own_proxy):
-    """So a proxy whose own lookup would answer differently has nothing to look up."""
+@pytest.fixture
+def own_proxy():
+    proxy = _Forwarding()
+    yield proxy
+    proxy.listener.close()
+
+
+@pytest.mark.parametrize("scheme", ["http", "HTTP"])
+def test_a_plain_request_goes_through_a_tunnel_to_the_approved_address_and_keeps_its_host(
+    guard, own_proxy, origin, scheme
+):
+    port = origin.server_address[1]
     login = "Basic " + base64.b64encode(b"me:pass word").decode()
-    _proxy, setting = guard(upstream={"server": f"http://me:pass%20word@127.0.0.1:{own_proxy.server_address[1]}"})
-    assert _ask(setting, "GET http://site.example/page?q=1 HTTP/1.1", host="site.example").split()[1] == "200"
-    assert _ask(setting, "CONNECT site.example:443 HTTP/1.1").split()[1] == "200"
-    assert own_proxy.hits == [
-        ("GET", f"http://{APPROVED}:80/page?q=1", "site.example", login),
-        ("CONNECT", f"{APPROVED}:443", f"{APPROVED}:443", login),
-    ]
+    _proxy, setting = guard(upstream={"server": f"{scheme}://me:pass%20word@127.0.0.1:{own_proxy.port}"})
+    line = f"GET http://site.example:{port}/page?q=1 HTTP/1.1"
+    assert _ask(setting, line, host=f"site.example:{port}").split()[1] == "200"
+    # The proxy was asked for the number, with its login. The site got the name, and no login.
+    assert own_proxy.asked == [("CONNECT", f"127.0.0.1:{port}", login)]
+    assert origin.hits == [("/page?q=1", f"site.example:{port}", None)]
 
 
-def test_a_private_address_never_reaches_the_callers_proxy(guard, own_proxy):
-    _proxy, setting = guard(upstream={"server": f"127.0.0.1:{own_proxy.server_address[1]}"})
+def test_a_tunnel_of_the_browser_goes_to_the_approved_address_too(guard, own_proxy, origin):
+    port = origin.server_address[1]
+    _proxy, setting = guard(upstream={"server": f"127.0.0.1:{own_proxy.port}"})
+    assert _ask(setting, f"CONNECT site.example:{port} HTTP/1.1").split()[1] == "200"
+    assert own_proxy.asked == [("CONNECT", f"127.0.0.1:{port}", None)]
+
+
+def test_a_private_address_never_reaches_the_callers_proxy(guard, own_proxy, origin):
+    _proxy, setting = guard(upstream={"server": f"127.0.0.1:{own_proxy.port}"})
     assert _ask(setting, "GET http://10.0.0.5/admin HTTP/1.1").split()[1] == "403"
     assert _ask(setting, "CONNECT intranet.corp:443 HTTP/1.1").split()[1] == "403"
-    assert own_proxy.hits == []
+    assert own_proxy.asked == [] and origin.hits == []
 
 
-def test_a_host_the_caller_passes_by_does_not_go_to_their_proxy(guard, own_proxy, secret, monkeypatch):
-    monkeypatch.setattr(ssrf, "public_addresses", lambda host: ["127.0.0.1"])  # Stands for a public address.
-    upstream = {"server": f"127.0.0.1:{own_proxy.server_address[1]}", "bypass": "*.direct.example, other.example"}
+def test_a_host_the_caller_passes_by_does_not_go_to_their_proxy(guard, own_proxy, origin):
+    upstream = {"server": f"127.0.0.1:{own_proxy.port}", "bypass": "*.direct.example, other.example"}
     _proxy, setting = guard(upstream=upstream)
-    assert _ask(setting, f"GET http://a.direct.example:{secret.server_address[1]}/straight HTTP/1.1").split()[1] == "200"
-    assert (secret.hits, own_proxy.hits) == (["/straight"], [])
+    line = f"GET http://a.direct.example:{origin.server_address[1]}/straight HTTP/1.1"
+    assert _ask(setting, line).split()[1] == "200"
+    assert [hit[0] for hit in origin.hits] == ["/straight"] and own_proxy.asked == []
 
 
-def test_the_local_start_never_gets_the_login_of_the_callers_proxy(guard, own_proxy):
-    seen = []
+def test_the_local_start_never_gets_the_login_of_the_callers_proxy(guard, own_proxy, origin):
+    port = origin.server_address[1]
+    _proxy, setting = guard(
+        upstream={"server": f"http://me:secret@127.0.0.1:{own_proxy.port}"}, local_start=lambda: f"127.0.0.1:{port}",
+    )
+    assert _ask(setting, f"GET http://127.0.0.1:{port}/own HTTP/1.1").split()[1] == "200"
+    assert origin.hits == [("/own", "x", None)] and own_proxy.asked == []
 
-    class Local(BaseHTTPRequestHandler):
-        def do_GET(self):
-            seen.append((self.path, self.headers.get("Proxy-Authorization")))
-            self.send_response(200)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
 
-        def log_message(self, fmt, *args):
-            return
-
-    local = _serve(Local)
+def test_a_proxy_that_opens_no_tunnel_to_the_approved_address_is_an_error_that_says_so(guard, origin, caplog):
+    refusing = _Forwarding(answer=403)
     try:
-        port = local.server_address[1]
-        _proxy, setting = guard(
-            upstream={"server": f"http://me:secret@127.0.0.1:{own_proxy.server_address[1]}"},
-            local_start=lambda: f"127.0.0.1:{port}",
-        )
-        assert _ask(setting, f"GET http://127.0.0.1:{port}/own HTTP/1.1").split()[1] == "200"
-        assert seen == [("/own", None)] and own_proxy.hits == []
+        port = origin.server_address[1]
+        _proxy, setting = guard(upstream={"server": f"127.0.0.1:{refusing.port}"})
+        with caplog.at_level("WARNING"):
+            assert _ask(setting, f"GET http://site.example:{port}/ HTTP/1.1").split()[1] == "502"
+            assert _ask(setting, f"CONNECT site.example:{port} HTTP/1.1").split()[1] == "502"
     finally:
-        local.shutdown()
-        local.server_close()
+        refusing.listener.close()
+    assert f"did not open a connection to 127.0.0.1:{port}, the address Blackreach approved for site.example" in caplog.text
+    assert "asks a proxy for a tunnel" in caplog.text and origin.hits == []
 
 
-def test_a_proxy_that_does_not_open_the_approved_address_is_an_error_that_says_so(guard, own_proxy, caplog):
-    own_proxy.connect_answer = 403
-    _proxy, setting = guard(upstream={"server": f"127.0.0.1:{own_proxy.server_address[1]}"})
-    with caplog.at_level("WARNING"):
-        assert _ask(setting, "CONNECT site.example:443 HTTP/1.1").split()[1] == "502"
-    assert f"did not open a connection to {APPROVED}:443, the address Blackreach approved for site.example" in caplog.text
+def _exactly(client, count):
+    data = b""
+    while len(data) < count:
+        data += client.recv(count - len(data))
+    return data
 
 
+@pytest.mark.parametrize("scheme", ["socks5", "SOCKS5"])
 @pytest.mark.parametrize("approved, kind", [("93.184.216.34", 1), ("2606:2800:220:1:248:1893:25c8:1946", 4)])
-def test_a_socks_proxy_gets_the_approved_address_as_a_number(guard, monkeypatch, approved, kind):
+def test_a_socks_proxy_gets_the_approved_address_as_a_number_and_the_site_gets_no_login(
+    guard, monkeypatch, approved, kind, scheme
+):
     import ipaddress
 
-    asked = []
+    asked, sent_on = [], []
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
@@ -344,24 +387,28 @@ def test_a_socks_proxy_gets_the_approved_address_as_a_number(guard, monkeypatch,
     def socks_server():
         client, _ = listener.accept()
         with client:
-            client.recv(3)
-            client.sendall(b"\x05\x00")
-            request = client.recv(64)
-            asked.append(request)
+            _exactly(client, 3)  # The greeting: version, one method, user name and password.
+            client.sendall(b"\x05\x02")
+            version, name_length = _exactly(client, 2)
+            name = _exactly(client, name_length)
+            password = _exactly(client, _exactly(client, 1)[0])
+            client.sendall(b"\x01\x00")
+            start = _exactly(client, 4)
+            asked.append((name, password, start + _exactly(client, (4 if start[3] == 1 else 16) + 2)))
             client.sendall(b"\x05\x00\x00\x01" + bytes(6))
-            client.recv(4096)
+            sent_on.append(client.recv(4096))
             client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 
     threading.Thread(target=socks_server, daemon=True).start()
     monkeypatch.setattr(ssrf, "public_addresses", lambda host: [approved])
-    _proxy, setting = guard(upstream={"server": f"socks5://127.0.0.1:{listener.getsockname()[1]}"})
+    _proxy, setting = guard(upstream={"server": f"{scheme}://me:secret@127.0.0.1:{listener.getsockname()[1]}"})
     try:
         assert _ask(setting, "GET http://site.example:8080/x HTTP/1.1").split()[1] == "200"
     finally:
         listener.close()
     packed = ipaddress.ip_address(approved).packed
-    assert asked == [b"\x05\x01\x00" + bytes([kind]) + packed + (8080).to_bytes(2, "big")]
-    assert b"site.example" not in asked[0]
+    assert asked == [(b"me", b"secret", b"\x05\x01\x00" + bytes([kind]) + packed + (8080).to_bytes(2, "big"))]
+    assert sent_on[0].startswith(b"GET /x HTTP/1.1") and b"authorization" not in sent_on[0].lower()
 
 
 def test_a_request_whose_body_has_no_stated_length_is_refused_before_it_is_passed_on(guard, secret):
