@@ -488,6 +488,36 @@ def test_a_folder_that_is_named_by_dots_is_the_one_the_system_reaches(tmp_path, 
         private_folder(f"{tmp_path}/file/..")
 
 
+@pytest.mark.parametrize("make", [private_folder, user_data_folder])
+@pytest.mark.parametrize("path", ["", "/", "//", "/.", "/.."])
+def test_a_path_that_names_no_folder_of_its_own_changes_nothing(tmp_path, folders, monkeypatch, make, path):
+    work = _folder(tmp_path, "work", 0o755)
+    monkeypatch.chdir(work)
+    closed = []
+    monkeypatch.setattr(os, "fchmod", lambda *args: closed.append(args))
+    with pytest.raises(NotPrivateError, match="names no folder"):
+        make(path)
+    assert closed == [] and _mode(work) == 0o755 and os.listdir(work) == []
+
+
+@pytest.mark.parametrize("make", [private_folder, user_data_folder])
+def test_a_link_that_cannot_be_looked_at_does_not_lead_to_the_folder_it_is_in(tmp_path, folders, monkeypatch, make):
+    """link/.. is the folder above the target. Without the link it would be the folder of the link."""
+    work, outer = _folder(tmp_path, "work", 0o755), _folder(tmp_path, "outer", 0o755)
+    os.symlink(_folder(outer, "inner", 0o755), work / "link")
+    look = os.lstat
+
+    def broken(path, *args, **kwargs):
+        if os.fspath(path) == str(work / "link"):
+            raise OSError(5, "Input/output error")
+        return look(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", broken)
+    with pytest.raises(OSError):
+        make(f"{work}/link/..")
+    assert (_mode(work), _mode(outer)) == (0o755, 0o755)
+
+
 def test_a_destination_that_cannot_be_looked_at_is_not_replaced(tmp_path, folders, monkeypatch):
     shot = tmp_path / "shot.png"
     shot.write_bytes(b"old")

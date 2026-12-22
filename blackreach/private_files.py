@@ -138,6 +138,17 @@ def _refuse_folder(folder: str, may_be_sticky: bool) -> None:
         )
 
 
+def _resolved(folder: str) -> str:
+    """``folder`` with every link resolved. Raises an OSError when that does not lead where the system goes.
+
+    A part that cannot be looked at must not be skipped, and ``file/..`` leads nowhere.
+    """
+    place = os.path.realpath(folder, strict=True)
+    if not os.path.samestat(os.stat(folder), os.lstat(place)):
+        raise NotPrivateError(f"{folder} was replaced while Blackreach looked at it, so nothing is stored there")
+    return place
+
+
 def trusted_folder(path: _Path) -> str:
     """The folder that the file ``path`` is in, with every link resolved, when no other user can change a name on the way.
 
@@ -159,11 +170,7 @@ def trusted_folder(path: _Path) -> str:
     Raises NotPrivateError, which names the folder at fault. Without owners
     and rights, as on Windows, only the links are resolved.
     """
-    given = os.path.dirname(path) or "."
-    folder = os.path.realpath(given)
-    # The system has to reach the same folder. It does not for "file/..", which realpath takes for a folder.
-    if not os.path.samestat(os.stat(given), os.lstat(folder)):
-        raise NotPrivateError(f"{given} was replaced while Blackreach looked at it, so nothing is stored there")
+    folder = _resolved(os.path.dirname(path) or ".")
     if not _HAS_RIGHTS:
         return folder
     # From the root down: once a folder is found safe, nobody can replace the one below it any more.
@@ -205,6 +212,8 @@ def _ending_in_its_name(path: _Path) -> str:
 
     With a separator or ``/.`` at the end, the system follows the link before
     it. ``..`` names no folder that could be a link, so that one is resolved.
+    Raises NotPrivateError for an empty path and for the root of a drive:
+    neither names a folder of Blackreach's own.
     """
     text = os.fspath(path)
     above, name = os.path.split(text)
@@ -212,8 +221,9 @@ def _ending_in_its_name(path: _Path) -> str:
         text = above
         above, name = os.path.split(text)
     if name in (".", ".."):
-        os.stat(text)  # Raises for "file/..", which realpath takes for a folder.
-        return os.path.realpath(text)
+        text = _resolved(text)
+    if not os.path.basename(text):
+        raise NotPrivateError(f"{str(path)!r} names no folder that Blackreach could keep private data in")
     return text
 
 
