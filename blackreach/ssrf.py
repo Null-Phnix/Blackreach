@@ -283,9 +283,9 @@ def refuse_private_visit(url: str, start_url: str, local_starts: frozenset[str] 
     """
     start = local_endpoint(start_url)
     is_named = local_starts is None or start in local_starts
-    # The start relaxes which address may be opened, never which protocol.
-    is_web = isinstance(url, str) and urllib.parse.urlsplit(url).scheme.lower() in ("http", "https")
-    if start and start == _endpoint(url) and is_named and is_web:
+    # _endpoint() is "" for any scheme but http and https, and for an address
+    # it cannot read: the start relaxes which address may be opened, never which protocol.
+    if start and start == _endpoint(url) and is_named:
         return
     try:
         _is_ssrf_safe(url)

@@ -144,3 +144,10 @@ def test_a_local_start_opens_its_host_and_port_for_http_only(url):
 def test_a_landing_whose_address_cannot_be_read_is_refused_from_a_public_start(landed):
     assert is_private_landing(landed, "https://8.8.8.8/start") is True
     assert is_private_landing(landed, "") is True
+
+
+@pytest.mark.parametrize("start", [START, "https://8.8.8.8/", ""])
+@pytest.mark.parametrize("url", ["http://[::1/", "http://127.0.0.1:99999/x", "http://[fe80::1%25/"])
+def test_an_address_that_cannot_be_read_is_refused_as_a_visit_and_not_an_error_of_its_own(url, start):
+    with pytest.raises(PrivateNetworkError):
+        refuse_private_visit(url, start)
