@@ -31,6 +31,8 @@ browser. Record the strict result against the same revision separately.
 
 ## Check an installed StarSearch engine
 
+StarSearch is not public yet. Without it, use the Playwright backend above.
+
 Use the client from the checkout that supplies the running daemon. Set
 `STARSEARCH_ROOT` to that checkout before installing the client. Install it
 after `uv sync`, which may remove packages outside the lockfile.

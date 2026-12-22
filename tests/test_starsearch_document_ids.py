@@ -1,6 +1,6 @@
 """The StarSearch hand ties every agent read to the document it checked.
 
-A fake daemon stands in for StarSearch change 958: reads can name the
+A fake daemon stands in for a StarSearch with document ids: reads can name the
 document they expect, and status lists the document_id feature.
 """
 
@@ -176,7 +176,7 @@ def test_an_old_daemon_stops_the_agent_and_names_the_version_needed(tmp_path):
 
 
 class OldDaemon(FakeDaemon):
-    """A daemon from before change 958: its status has no `features` at all."""
+    """An older daemon: its status has no `features` at all."""
 
     def status(self):
         self.status_calls += 1
@@ -383,7 +383,7 @@ def test_the_fake_old_daemon_session_records_both_kinds_of_evaluate():
 ])
 def test_each_reason_is_two_sentences_with_both_ways_out(text):
     assert text.count(". ") == 1 and text.endswith("playwright.")
-    assert "change 958" in text and "does not read through it" in text
+    assert "`document_id`" in text and "does not read through it" in text
 
 
 def test_the_reason_is_asked_again_for_a_new_session(tmp_path):

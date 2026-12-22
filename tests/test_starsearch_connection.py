@@ -7,6 +7,7 @@ import pytest
 
 from blackreach import starsearch_search as search
 from blackreach.browser_config import starsearch_socket
+from blackreach.exceptions import SearchUnavailableError
 
 
 def test_discovery_prefers_explicit_socket_and_recovers_from_stale_pointer(tmp_path, monkeypatch):
@@ -52,8 +53,12 @@ def test_search_releases_resources_at_every_stage(stage, caplog):
         patch.object(search, "starsearch_socket", return_value="fixture"),
         patch.object(search.socket, "socket", return_value=sock),
     ):
-        results = search.search("fixture", retries=1)
-    assert bool(results) == (stage == "success")
+        if stage == "success":
+            assert search.search("fixture", retries=1)
+        else:
+            with pytest.raises(SearchUnavailableError, match="StarSearch failed") as failure:
+                search.search("fixture", retries=1)
+            assert "private detail" not in str(failure.value)
     sock.close.assert_called_once()
     if stage != "connect":
         stream.close.assert_called_once()

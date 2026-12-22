@@ -1,6 +1,9 @@
 """Tests for the adaptive browser router and bulk fetcher."""
 
 import io
+import socket
+import threading
+import time
 import urllib.request
 
 import pytest
@@ -13,6 +16,8 @@ from blackreach.adaptive_browser import (
     scan_url,
 )
 from blackreach.exceptions import NavigationError
+
+real_urlopen = urllib.request.urlopen
 
 
 @pytest.fixture(autouse=True)
@@ -139,3 +144,52 @@ class TestBulkFetcherImport:
         from blackreach.bulk_fetcher import FetchResult
         r = FetchResult(url="https://example.com", status=200, html="<html><head><title>Foo</title></head></html>")
         assert r.extract_title() == "Foo"
+
+
+class TestRobotsLimits:
+    """A site's robots.txt cannot hold the router or fill its memory."""
+
+    @pytest.fixture
+    def slow_site(self, monkeypatch):
+        """Serve ``start`` at once, then one byte every 20 ms until the client leaves."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        address = f"http://127.0.0.1:{listener.getsockname()[1]}/robots.txt"
+        monkeypatch.setattr(
+            "blackreach.adaptive_browser.urlopen_guarded",
+            lambda request, timeout: real_urlopen(address, timeout=timeout),
+        )
+
+        def serve(start):
+            def answer():
+                connection, _ = listener.accept()
+                with connection:
+                    try:
+                        connection.sendall(start)
+                        for _ in range(500):
+                            connection.sendall(b"a")
+                            time.sleep(0.02)
+                    except OSError:
+                        pass  # The client left, which is what the tests want.
+
+            threading.Thread(target=answer, daemon=True).start()
+
+        yield serve
+        listener.close()
+
+    @pytest.mark.parametrize("start,reasons", [
+        (b"HTTP/1.0 200 OK\r\n\r\nCrawl-delay: 5\n", ["robots-crawl-delay"]),
+        (b"HTTP/1.0 200 OK\r\nX-Slow-Header: ", []),
+    ])
+    def test_the_time_limit_covers_the_whole_read(self, slow_site, monkeypatch, start, reasons):
+        monkeypatch.setattr("blackreach.adaptive_browser._ROBOTS_TIMEOUT_S", 0.3)
+        slow_site(start)
+        began = time.monotonic()
+        assert get_router()._check_robots("example.test")[1] == reasons
+        assert time.monotonic() - began < 3
+
+    def test_no_more_than_the_size_limit_is_read(self, monkeypatch):
+        endless = io.BytesIO(b"#" * 2_000_000)
+        monkeypatch.setattr("blackreach.adaptive_browser.urlopen_guarded", lambda *_, **__: endless)
+        endless.close = lambda: None
+        get_router()._check_robots("example.test")
+        assert endless.tell() == 512 * 1024

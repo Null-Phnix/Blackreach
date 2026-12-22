@@ -1,7 +1,6 @@
 # Blackreach Roadmap: Beta → 1.0
 
-**Current Version:** 5.0.0-beta.1
-**Status:** Beta — Launch Ready
+> Historical: written for 5.0.0-beta.1. The [changelog](../CHANGELOG.md) has the current state.
 
 ---
 

@@ -226,15 +226,51 @@ def test_write_failure_rolls_back_claim_and_retention(gateway, monkeypatch, load
     with monkeypatch.context() as context:
         context.setattr(gateway.os, "replace", MagicMock(side_effect=OSError("full")))
         assert resume(gateway).status_code == 503
+        assert client(gateway).get("/health").json["job_store"] == "degraded"
     assert "resumed_by_job_id" not in gateway._jobs[PARENT]
     assert set(gateway._jobs) == {PARENT, OTHER} and gateway._job_queue.empty()
     assert gateway._STATE_FILE.read_bytes() == before and shot.exists()
-    assert client(gateway).get("/health").json["job_store"] == "degraded"
-    assert resume(gateway).status_code == 503
     after = load_gateway()
     monkeypatch.setattr(after, "_MAX_RETAINED_JOBS", 2)
     child_id = resume(after).json["job_id"]
     assert set(after._jobs) == {PARENT, child_id} and not shot.exists()
+
+
+def test_text_with_no_utf8_form_does_not_stop_later_jobs(gateway, monkeypatch, load_gateway):
+    api = MagicMock()
+    api.browse.return_value = BrowseResult(success=True, goal=GOAL, result="page text \ud800")
+    monkeypatch.setattr(gateway, "_make_api", lambda **kwargs: api)
+    first = client(gateway).post("/browse", json={"goal": GOAL}).json["job_id"]
+    run_next(gateway)
+    assert client(gateway).post("/browse", json={"goal": GOAL}).status_code == 202
+    saved = client(load_gateway()).get(f"/jobs/{first}").json
+    assert saved["success"] and saved["result"] == "page text \ud800"
+
+
+def test_jobs_are_accepted_again_once_the_journal_can_be_written(gateway, monkeypatch):
+    with monkeypatch.context() as context:
+        context.setattr(gateway.os, "replace", MagicMock(side_effect=OSError("full")))
+        assert client(gateway).post("/browse", json={"goal": GOAL}).status_code == 503
+    assert client(gateway).post("/browse", json={"goal": GOAL}).status_code == 202
+
+
+def test_health_is_degraded_only_while_the_journal_cannot_be_written(gateway, monkeypatch):
+    with monkeypatch.context() as context:
+        context.setattr(gateway.os, "replace", MagicMock(side_effect=OSError("full")))
+        client(gateway).post("/browse", json={"goal": GOAL})
+        refused = client(gateway).get("/health")
+    assert refused.status_code == 503 and refused.json["status"] == "degraded"
+    recovered = client(gateway).get("/health")
+    assert recovered.status_code == 200 and recovered.json["status"] == "ok"
+
+
+def test_a_restart_with_an_unwritable_journal_keeps_saved_results(gateway, monkeypatch, load_gateway):
+    resume(gateway)
+    with monkeypatch.context() as context:
+        context.setattr("os.replace", MagicMock(side_effect=OSError("full")))
+        after = load_gateway()
+    assert client(after).get(f"/jobs/{PARENT}").status_code == 200
+    assert client(after).post("/browse", json={"goal": GOAL}).status_code == 202
 
 
 def test_broken_links_fail_closed_on_reload(gateway, load_gateway):
@@ -435,3 +471,40 @@ def test_unexpected_session_cannot_redirect_the_next_continuation(gateway, monke
     job = run_next(gateway)
     assert job["status"] == "failed" and job["session_id"] == 19 and not job["resumable"]
     assert resume(gateway, child_id).status_code == 409
+
+
+@pytest.mark.parametrize("path,field", [("/browse", "goal"), ("/search", "query")])
+def test_text_over_the_limit_is_refused_with_the_limit_named(gateway, path, field):
+    response = client(gateway).post(path, json={field: "a" * 20_001})
+    assert response.status_code == 413 and response.json["code"] == "goal_too_long"
+    assert "20000" in response.json["error"] and gateway._job_queue.empty()
+
+
+def test_scrape_jobs_applies_the_goal_limit_to_its_query_string(gateway):
+    response = client(gateway).post("/scrape-jobs", query_string={"role": "a" * 20_000})
+    assert response.status_code == 413 and gateway._job_queue.empty()
+
+
+def test_the_longest_goal_is_accepted_when_every_character_is_escaped(gateway):
+    goal = "\U0001f600" * 20_000
+    assert client(gateway).post("/browse", json={"goal": goal}).status_code == 202
+
+
+def test_a_request_body_over_the_limit_is_refused(gateway):
+    response = client(gateway).post("/browse", json={"goal": GOAL, "start_url": "a" * 300_000})
+    assert response.status_code == 413 and response.json["code"] == "request_too_large"
+
+
+@pytest.mark.parametrize("body", ["[]", '"text"', "null", "not json", '{"query": 5}',
+                                  '{"query": "a", "num_results": Infinity}'])
+def test_search_answers_400_for_a_malformed_body(gateway, body):
+    assert client(gateway).post("/search", data=body).status_code == 400
+
+
+def test_the_listener_gets_the_body_limit(gateway, monkeypatch):
+    """Waitress stores up to 1 GB for a request before the app can refuse it."""
+    serve = MagicMock()
+    monkeypatch.setattr("waitress.serve", serve)
+    monkeypatch.setattr(sys, "argv", ["blackreach-server", "--no-banner"])
+    gateway.main()
+    assert serve.call_args.kwargs["max_request_body_size"] == 256 * 1024

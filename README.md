@@ -8,7 +8,7 @@
 **A local-first browser and research agent that preserves progress and verifies
 outcomes.**
 
-[Watch the 27-second proof film](https://phnix.dev/projects/blackreach)
+[Watch the overview](https://phnix.dev/projects/blackreach)
 · [Read the engineering case study](https://phnix.dev/posts/how-blackreach-works)
 · [Inspect the source](https://github.com/Null-Phnix/Blackreach)
 
@@ -62,7 +62,9 @@ covers and where crash recovery remains uncertain.
 The public repository includes unit, integration, browser, recovery, and
 contract tests. The exact public commit used for the case study,
 [`8a6a8c7`](https://github.com/Null-Phnix/Blackreach/commit/8a6a8c7bdae44a8bd52f13dd3de17556ce2704bd),
-completed the full 3,055-test suite.
+completed the full 3,055-test suite. The suite has grown since: in December
+2026 it held 5,031 tests, of which 5,029 passed and 2 were skipped on Python
+3.11 and 3.13, with real Chromium.
 
 The controlled demo uses Blackreach's public browser code against Wikipedia. It
 searches for Browser automation, follows the observed Selenium link, and checks
@@ -76,7 +78,7 @@ the visible destination heading separately.
 | Outcome | Visible `Selenium (software)` heading verified |
 | Limit | Deterministic product proof, not a model-planning benchmark |
 
-The film labels its scripted decision path directly. It demonstrates the
+The demo's decision path is scripted. It demonstrates the
 browser control and verification surface without claiming unrestricted
 autonomy or open-web reliability.
 
@@ -148,6 +150,9 @@ uv sync --locked --extra dev --extra server
 uv run playwright install chromium
 ```
 
+On a bare Debian or Ubuntu host, add `--with-deps` to the last command: it
+installs the system libraries Chromium needs.
+
 Start with the public command surface:
 
 ```bash
@@ -160,10 +165,9 @@ BLACKREACH_BROWSER_BACKEND=playwright .venv/bin/blackreach doctor --offline --pr
 The opt-in probe reads and operates a disposable blank page. For a running
 StarSearch daemon, follow the [client setup and verification steps](docs/START_HERE.md#check-an-installed-starsearch-engine).
 
-For OpenAI, install the optional SDK and choose a model your API account can use:
+For OpenAI, choose a model your API account can use:
 
 ```bash
-uv sync --locked --extra openai
 uv run blackreach models --provider openai
 uv run blackreach run "your goal" --provider openai --model gpt-6-luna
 ```

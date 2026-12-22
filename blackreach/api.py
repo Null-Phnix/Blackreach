@@ -368,6 +368,7 @@ class BlackreachAPI:
                 "sources": result.get("sources", []),
                 "requirements": result.get("requirements"),
                 "completion_plan": result.get("completion_plan"),
+                "unmatched_names": result.get("unmatched_names", []),
             },
             **outcome,
         )
@@ -498,7 +499,14 @@ class BlackreachAPI:
             query: Search query
             source: label kept for API compatibility (unused)
             max_results: Maximum results to return
+
+        Raises:
+            SearchUnavailableError: If neither Huginn nor StarSearch could search.
+                An empty result list means a search ran and found nothing.
         """
+        from blackreach.exceptions import SearchUnavailableError
+
+        huginn_failure = None
         # Primary: centralize search policy, result normalization, and future
         # engine fallback in Huginn instead of maintaining two competing paths.
         try:
@@ -518,6 +526,8 @@ class BlackreachAPI:
             )
             with urllib.request.urlopen(req, timeout=45) as resp:
                 payload = json.loads(resp.read().decode())
+            if payload.get("success") is False:
+                raise RuntimeError(f"Huginn reported {payload.get('error_code') or 'a failed search'}")
             results = []
             for item in (payload.get("data") or []):
                 meta = item.get("metadata") or {}
@@ -539,6 +549,7 @@ class BlackreachAPI:
                     total_found=len(results[:max_results]),
                 )
         except Exception as exc:
+            huginn_failure = type(exc).__name__
             logger.warning("Huginn search unavailable; using direct StarSearch: %s", exc)
 
         try:
@@ -550,10 +561,14 @@ class BlackreachAPI:
                 source="starsearch-bing",
                 total_found=len(rows),
             )
-        except Exception as exc:
-            logger.warning("Direct StarSearch search failed: %s", exc)
+        except SearchUnavailableError as exc:
+            if huginn_failure:
+                raise SearchUnavailableError(
+                    f"Web search is unavailable. Huginn failed ({huginn_failure}). {exc}"
+                ) from exc
+            # Huginn did search, and found nothing.
             return SearchResult(
-                query=query, results=[], source="unavailable", total_found=0
+                query=query, results=[], source="huginn-starsearch", total_found=0
             )
 
     def get_page(self, url: str) -> Dict:
@@ -564,24 +579,31 @@ class BlackreachAPI:
             url: URL to fetch
 
         Returns:
-            Dict with page title, text, links
+            Dict with the requested url, the page title, its visible text, its
+            links as {text, href} and its images as {src, alt}. Addresses are
+            whole and absolute. challenge names the bot check when the page
+            looks like one instead of the page asked for, else it is None.
 
         Raises:
             ValueError: If URL targets internal/private networks (SSRF protection)
+            BrowserError: If the browser cannot start, or the page shows no
+                text, links or images. A failed load or read raises the
+                browser's own error.
         """
         # P0-SEC: SSRF protection - validate URL before fetching.
         # The browser follows redirects, so the document it lands on is checked
         # again before any of that document is read or returned.
         from blackreach.browser import _is_ssrf_safe
+        from blackreach.exceptions import BrowserNotReadyError
         _is_ssrf_safe(url)  # Raises ValueError if unsafe
 
         # Page access takes over the browser from any earlier browse operation.
         self._context_result = None
         agent = self._get_agent()
 
-        # Initialize browser if needed
-        if not agent.hand:
-            agent.hand = agent._create_browser()
+        # Playwright's goto does not start the browser itself.
+        if not agent.ensure_browser():
+            raise BrowserNotReadyError("The browser could not start.")
 
         agent.hand.goto(url)
         final_url = agent.hand.get_url()
@@ -593,21 +615,21 @@ class BlackreachAPI:
             _abandon_loaded_document(agent.hand)
             raise
 
-        agent.hand.get_html()
-        from blackreach.dom_walker import walk_dom
-        dom = walk_dom(agent.hand.page)
-        parsed = {
-            "text_preview": dom.get("text_preview", ""),
-            "links": dom.get("links", []),
-            "images": dom.get("images", [])
-        }
+        from blackreach.dom_walker import read_page_content
+        challenge = agent.detector.detect_challenge(agent.hand.get_html())
+        content = read_page_content(agent.hand.page)
+        title = agent.hand.get_title()
+        # A script can move the page after the check above, so judge it again
+        # before the caller gets what was read.
+        agent.hand.refuse_private_landing()
 
         return {
             "url": url,
-            "title": agent.hand.get_title(),
-            "text": parsed.get("text_preview", ""),
-            "links": parsed.get("links", []),
-            "images": parsed.get("images", [])
+            "title": title,
+            "text": content["text"],
+            "links": content["links"],
+            "images": content["images"],
+            "challenge": challenge.details if challenge.detected else None,
         }
 
     def close(self):

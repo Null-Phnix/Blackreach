@@ -13,7 +13,8 @@ current folder and prints how many claims were kept and dropped.
 
 ## What you need
 
-- A running Huginn that has the `POST /v1/evidence` endpoint. Set
+- A running [Huginn](https://github.com/Null-Phnix/Huginn) that has the
+  `POST /v1/evidence` endpoint. Set
   `HUGINN_URL` (default `http://127.0.0.1:7432`) and the key in
   `HUGINN_API_KEY` or `HUGINN_API_KEY_FILE`, the same settings Blackreach
   search uses.
@@ -46,7 +47,16 @@ It is told to copy a quote exactly, keeping every bracket, link address and
 mark, and to choose a sentence with no link in it when it can. A quote that
 leaves out link syntax is not on the page, so it is dropped. Code once
 reduced links to their words, but each version of that rule changed some
-other Markdown text it should have kept, so it was removed. The model must answer in JSON: each claim names one source
+other Markdown text it should have kept, so it was removed.
+
+A table row can be a quote: `| Date | 9 November 1989 |` in the info table of
+a page about the fall of the Berlin Wall. The row does not say what happened
+on that date, so the page title or the heading must. When neither does, the
+model is told to start the quote at the row above that does, such as
+`| Event | Sinking of the Titanic |`. It is also told to state the fact and
+not to write "Wikipedia says", since the quote does not name the site.
+
+The model must answer in JSON: each claim names one source
 number and copies one exact quote. With Ollama the reply is held to a JSON
 schema, so the model cannot send broken JSON.
 
@@ -86,9 +96,12 @@ Two more checks follow for a claim whose quote holds:
   the question itself names is allowed, since it names the subject:
   "carbon-14" needs no 14 in the quote. This costs no model time.
 - The model is asked once more for each remaining claim, alone. It sees only
-  the question, the claim, the quote and its heading, never the rest of the
-  page or the other claims, and answers `supports` yes or no with a short
-  reason. A no drops the claim. A reply that is not the agreed JSON counts
+  the question, the claim, the quote, its heading and the page title, never
+  the rest of the page or the other claims. When the quote comes from a table
+  whose first row Huginn sent, it sees that row too, so it knows which column
+  a number is in. It answers `supports` yes or no with a short reason. The
+  title may say what the quote is about and nothing more: a number or date
+  that is only in the title does not pass the check above. A no drops the claim. A reply that is not the agreed JSON counts
   as no. A provider error stops the brief, as it does for the draft.
 
 A claim dropped by these two checks is listed under "Checks" with its
@@ -151,17 +164,6 @@ The command exits 1 and writes nothing when:
 - The model's reply is not the agreed JSON.
 - The sources do not fit in the model's context even with one passage each.
   Use fewer `--sources`.
-
-When the reply is not the agreed JSON, is cut off at the output limit, or no
-claim survives the checks, the model gets one second try. The second prompt
-adds what went wrong, with the quotes that failed, and says that a quote
-must be a whole sentence or a whole heading. When a claim failed the number
-or support check, it also says the quote must state the claim with every
-number and date. Those quotes came from
-pages, so they sit between fresh random markers, marked as untrusted data,
-and the note is held to the 256 tokens kept for it. There is never more than one second try, and a reply
-with no claims at all gets none. If the second try fails too, the message
-says so and gives the first failure.
 - Huginn answers 404 for `/v1/evidence`. That Huginn is older than the
   endpoint: update it.
 - Huginn refuses the key, cannot be reached, cuts its answer short, or
@@ -178,15 +180,45 @@ says so and gives the first failure.
   checked before Huginn or the model is asked, so nothing is spent.
 - More than 20 `--url` pages are given. This exits 2, as a usage error.
 
+When the reply is not the agreed JSON, is cut off at the output limit, or no
+claim survives the checks, the model gets one second try. The second prompt
+adds what went wrong, with the quotes that failed, and says that a quote
+must be a whole sentence, a whole table row or a whole heading. When a claim failed the number
+or support check, it also says the quote must state the claim with every
+number and date. Those quotes came from
+pages, so they sit between fresh random markers, marked as untrusted data,
+and the note is held to the 256 tokens kept for it. There is never more than one second try, and a reply
+with no claims at all gets none. If the second try fails too, the message
+says so and gives the first failure.
+
 ## What it does not prove
 
 The check proves that each quote is on the page as Huginn read it, and that
 each number and month in a claim is in its quote. It does not know which
 number goes with which word: "5 m and 10 ft" holds the same numbers as
-"10 m and 5 ft". Whether the quote supports
-the claim is the model's own judgment, made on the quote alone, and a small
+"10 m and 5 ft". Whether the quote supports the claim is the model's own
+judgment, made on the quote, its heading and the page title, and a small
 model can get it wrong. Nothing proves the page is right. Read the quotes,
 not only the claims.
+
+## How much of each page is read
+
+Huginn sends the passages whose words fit the question best, up to a number
+of characters for each page. It compares words, not meaning, so on a long
+Wikipedia page the reference list can fit better than the sentence that
+answers. A hosted model gets up to 8,000 characters of each page. Ollama gets
+2,500, since its context has no room for more.
+
+Measured on 2026-12-22 with `grok-4.7` at low effort, five questions, each on
+the same pages at both sizes: at 2,500 characters four were answered, at 8,000
+all five. A brief took about 16,700 prompt tokens in place of 10,100, over all
+its model calls. More room does not always bring the answer: Wikipedia's Mount
+Everest page gave no height at 2,500, 8,000 or 20,000 characters, since lists
+of references and links took the room.
+
+To change the sizes, edit `HOSTED_CHARS_PER_SOURCE` and
+`OLLAMA_CHARS_PER_SOURCE` in `blackreach/brief.py`. Huginn takes 500 to
+20,000.
 
 ## Context size with Ollama
 
@@ -217,7 +249,7 @@ context size: their context holds every source.
 
 ## Choosing a model
 
-The command was tested with local Ollama `qwen2.5:7b` only, not with a hosted
-model such as xAI. Use `--sources 3` with it. A model this small still
+The command was tested with xAI `grok-4.7` at low effort and with local Ollama
+`qwen2.5:7b`. Use `--sources 3` with the local model. A model this small still
 misquotes at times, or makes no claim. Such a run exits 1 with no file after
 its one second try. Retry, or use a stronger model. Do not loosen the check.

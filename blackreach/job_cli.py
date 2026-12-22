@@ -50,6 +50,8 @@ _MESSAGES = {
     "invalid_request": "Check the job options and decision budget.",
     "invalid_requirements": "Check the requested completion requirements.",
     "invalid_max_steps": "Use a total above steps already taken, up to 200.",
+    "goal_too_long": "The goal is over the gateway's length limit. Shorten it.",
+    "request_too_large": "The request is over the gateway's size limit. Shorten the goal.",
     "unauthorized": "The gateway refused authentication. Check the API key.",
     "host_not_allowed": "The gateway rejected the configured host.",
     "job_not_found": "The job is unknown or no longer retained.",
@@ -160,6 +162,7 @@ def _request(path: str, payload: dict | None = None, *, timeout: float = _REQUES
                 400: "invalid_request",
                 401: "unauthorized",
                 404: "job_not_found",
+                413: "request_too_large",
                 421: "host_not_allowed",
                 503: "job_store_unavailable",
             }.get(status, "gateway_error")
@@ -264,7 +267,7 @@ def _include_file_proof(data: dict, result: dict, token: str) -> None:
     ):
         raise _JobError("invalid_response")
     try:
-        policy, minimum = receipt_criteria(data, metadata)
+        policy, minimum, items = receipt_criteria(data, metadata)
     except (TypeError, ValueError):
         raise _JobError("invalid_response") from None
     if token and policy.sha256 and token in policy.sha256:
@@ -272,6 +275,11 @@ def _include_file_proof(data: dict, result: dict, token: str) -> None:
     result["download_hashes"] = {name: digest.lower() for name, digest in hashes.items()}
     if minimum is not None:
         result["completion_plan"] = {**policy.to_dict(), "minimum_files": minimum}
+        if any(item.types for item in items) and not policy.expected_type:
+            # `blackreach verify` needs the formats. Names and goal text stay private.
+            result["completion_plan"]["items"] = [
+                {"minimum": item.minimum, "types": list(item.types)} for item in items
+            ]
 
 
 def _summary(data: dict, token: str) -> dict:

@@ -165,7 +165,7 @@ class TestNonPublicAddresses:
 
         monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fake_getaddrinfo)
         with pytest.raises(ValueError, match="SSRF"):
-            _is_ssrf_safe("http://scriptorium.example.ts.net/git/")
+            _is_ssrf_safe("http://forge.example.ts.net/git/")
 
     def test_nat64_is_judged_by_embedded_ipv4(self):
         with pytest.raises(ValueError, match="SSRF"):

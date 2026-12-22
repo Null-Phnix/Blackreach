@@ -2,7 +2,7 @@
 
 The daemon closed the session itself, or the address of a visit is a file
 download. A fake session stands in for the daemon and client of StarSearch
-change 991, where each answer has an error of its own.
+the StarSearch client, where each answer has an error of its own.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ class AmbiguousDownloadError(StarSearchError):
 
 @pytest.fixture(autouse=True)
 def client_from_991(monkeypatch):
-    """Stand in for the client of change 991, so the tests do not need it installed."""
+    """Stand in for a client with both errors, so the tests do not need it installed."""
     monkeypatch.setattr(browser_starsearch, "_CLIENT_HAS_DOCUMENT_IDS", True)
     monkeypatch.setattr(
         browser_starsearch,

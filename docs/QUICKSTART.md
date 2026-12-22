@@ -5,7 +5,12 @@ Get up and running in under 5 minutes.
 ## 1. Install
 
 ```bash
-pip install blackreach
+git clone https://github.com/Null-Phnix/Blackreach.git
+cd Blackreach
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install uv==0.10.4
+uv sync --locked --extra dev --extra server
 playwright install chromium
 ```
 
@@ -84,6 +89,6 @@ blackreach doctor  # Check system status
 
 ## Next Steps
 
-- Read the full [README](README.md)
+- Read the full [README](../README.md)
 - Explore `blackreach config` for more options
 - Check `blackreach status` to see memory stats

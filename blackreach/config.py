@@ -11,13 +11,14 @@ Handles:
 import logging
 import os
 import re
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
 
-from blackreach.exceptions import InvalidConfigError
+from blackreach.exceptions import ConfigError, InvalidConfigError
 from blackreach.provider_support import settings_errors
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,15 @@ except ImportError:
 
 # Keyring service name for Blackreach
 KEYRING_SERVICE = "blackreach"
+
+
+# Read when a key is asked for and never copied into Config, which save() writes to disk.
+API_KEY_VARIABLES = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "google": "GOOGLE_API_KEY",
+    "xai": "XAI_API_KEY",
+}
 
 
 CONFIG_DIR = Path.home() / ".blackreach"
@@ -154,6 +164,11 @@ AVAILABLE_MODELS = {
 }
 
 
+def _env_api_key(provider: str) -> str:
+    """Return the provider's key from the environment, or "" when none is set."""
+    return os.environ.get(API_KEY_VARIABLES.get(provider, ""), "")
+
+
 def _keyring_get(provider: str) -> Optional[str]:
     """Get API key from system keyring.
 
@@ -198,12 +213,24 @@ def _keyring_delete(provider: str) -> bool:
         return False
 
 
+def _load_problem(exc: Exception) -> str:
+    """Name the file and line at fault. The text of the line can hold a key, so it is left out."""
+    mark = getattr(exc, "problem_mark", None)
+    if mark is not None:
+        return f"{CONFIG_FILE} has a YAML error on line {mark.line + 1}, column {mark.column + 1}"
+    return f"{CONFIG_FILE} could not be read ({type(exc).__name__})"
+
+
 class ConfigManager:
     """Manages Blackreach configuration.
 
     API keys are stored securely using the system keyring when available.
     Falls back to plaintext YAML storage if keyring is not installed.
     """
+
+    # Set when the file exists and was not loaded. The defaults in use then
+    # must not be saved over it.
+    _load_error: Optional[str] = None
 
     def __init__(self, use_keyring: bool = True):
         """Initialize ConfigManager.
@@ -223,10 +250,11 @@ class ConfigManager:
     def load(self) -> Config:
         """Load configuration from file or create default.
 
-        API keys are loaded in priority order:
-        1. System keyring (most secure, if available)
-        2. Environment variables
-        3. YAML config file (fallback, less secure)
+        The result holds saved keys only: the system keyring's when it has one,
+        else the file's. A key in the environment wins over both and is not in
+        here. Use get_api_key() for the key to send.
+
+        A file that cannot be read gives the defaults, and save() then refuses.
         """
         if self._config:
             return self._config
@@ -237,15 +265,14 @@ class ConfigManager:
                     data = yaml.safe_load(f) or {}
                 self._config = self._dict_to_config(data)
             except (OSError, yaml.YAMLError) as e:
-                logger.warning("Could not load config: %s", e)
+                self._load_error = _load_problem(e)
+                logger.warning("%s. Using default settings.", self._load_error)
                 self._config = Config()
         else:
             self._config = Config()
             self.save()  # Create default config file
 
-        # Load API keys (priority: keyring > env vars > yaml)
         self._load_keyring_keys()
-        self._load_env_keys()
 
         return self._config
 
@@ -290,48 +317,36 @@ class ConfigManager:
         except Exception:
             pass  # Migration is best-effort; don't break startup
 
-    def _load_env_keys(self):
-        """Load API keys from environment variables (fallback if not in keyring)."""
-        if not self._config:
-            return
-
-        env_mappings = {
-            "OPENAI_API_KEY": ("openai", "api_key"),
-            "ANTHROPIC_API_KEY": ("anthropic", "api_key"),
-            "GOOGLE_API_KEY": ("google", "api_key"),
-            "XAI_API_KEY": ("xai", "api_key"),
-        }
-
-        for env_var, (provider, attr) in env_mappings.items():
-            value = os.environ.get(env_var)
-            # Only use env var if api_key is not already set (keyring has priority)
-            if value:
-                provider_config = getattr(self._config, provider)
-                if not provider_config.api_key:
-                    setattr(provider_config, attr, value)
-
     def save(self):
-        """Save configuration to file.
+        """Replace the config file in one step, with mode 0600 for the keys it can hold.
 
-        Security: Sets file permissions to 0600 (owner read/write only)
-        to protect any API keys that may be stored in plaintext.
+        Raises:
+            ConfigError: If the file on disk was not loaded, because saving
+                would erase the settings and keys in it.
         """
+        if self._load_error:
+            raise ConfigError(
+                f"Settings not saved. {self._load_error}, and saving would erase the keys in it. "
+                "Fix or move that file, then start Blackreach again."
+            )
         if not self._config:
             self._config = Config()
 
         data = self._config_to_dict(self._config)
 
-        with open(CONFIG_FILE, 'w') as f:
-            yaml.dump(data, f, default_flow_style=False, sort_keys=False)
-
-        # P0-SEC: Set restrictive file permissions (0600 = owner read/write only)
-        # This protects API keys from being read by other users on the system
+        # Replace the file a symlink points to, not the link.
+        target = os.path.realpath(CONFIG_FILE)
+        # P0-SEC: mkstemp creates the file with mode 0600.
+        descriptor, temp_path = tempfile.mkstemp(prefix=".config-", dir=os.path.dirname(target))
         try:
-            os.chmod(CONFIG_FILE, 0o600)
-        except OSError as e:
-            # On some systems (e.g., Windows), chmod may not work as expected
-            # Continue anyway - the file is still created
-            logger.debug("Could not set config file permissions: %s", e)
+            with os.fdopen(descriptor, "w") as f:
+                yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, target)
+        except BaseException:
+            os.unlink(temp_path)
+            raise
 
     def _config_to_dict(self, config: Config) -> Dict[str, Any]:
         """Convert Config to dictionary for YAML.
@@ -478,14 +493,9 @@ class ConfigManager:
         2. System keyring (secure storage)
         3. Config file (plaintext fallback)
         """
-        # Priority 1: Environment variables (already loaded in _load_env_keys)
-        config = self.load()
-        if hasattr(config, provider):
-            env_key = getattr(config, provider).api_key
-            if env_key:
-                return env_key
+        if env_key := _env_api_key(provider):
+            return env_key
 
-        # Priority 2: Try keyring for secure storage
         if KEYRING_AVAILABLE:
             try:
                 key = keyring.get_password(KEYRING_SERVICE, f"api_key_{provider}")
@@ -494,7 +504,7 @@ class ConfigManager:
             except Exception as e:  # Keyring backends raise varied exceptions
                 logger.debug("Keyring lookup failed for %s: %s", provider, e)
 
-        # Priority 3: Config file (fallback)
+        config = self.load()
         if hasattr(config, provider):
             return getattr(config, provider).api_key
         return ""
@@ -692,7 +702,7 @@ class ConfigValidator:
             result.add_error(f"Missing configuration for provider '{provider}'")
             return
 
-        api_key = provider_config.api_key
+        api_key = _env_api_key(provider) or provider_config.api_key
 
         # Check if API key is set
         if not api_key:
@@ -764,7 +774,7 @@ class ConfigValidator:
 
         # Must have API key for cloud providers
         if use_provider != "ollama":
-            if not provider_config or not provider_config.api_key:
+            if not provider_config or not (_env_api_key(use_provider) or provider_config.api_key):
                 result.add_error(
                     f"No API key configured for {use_provider}. "
                     f"Run 'blackreach config' to set it up."

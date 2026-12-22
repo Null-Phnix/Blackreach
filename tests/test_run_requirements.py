@@ -44,10 +44,10 @@ def test_reject_invalid_input(value):
         RunRequirements.from_dict(value)
 
 
-def test_explicit_requirements_can_only_increase_minimum_counts():
+def test_caller_file_count_replaces_the_number_read_from_the_goal():
     req = RunRequirements(minimum_files=1, minimum_sources=2, expected_type="PDF")
     actual = req.resolve("Download 3 documents and cite one source.")
-    assert actual.goal.minimum_files == 3 and actual.goal.minimum_sources == 2
+    assert actual.goal.minimum_files == 1 and actual.goal.minimum_sources == 2
     assert actual.goal.written_answer and actual.goal.auto_complete_at is None
     assert actual.artifact.expected_type == "pdf"
     assert RunRequirements.from_dict(req.to_dict()) == req
@@ -156,6 +156,17 @@ def test_successful_result_retains_format_digest_and_user_requested_answer(make_
     assert DIGEST not in agent.llm.generate.call_args_list[0].args[1]
 
 
+def test_result_reports_a_requested_name_that_no_saved_file_carries(make_agent):
+    agent = make_agent(SAVE, {**SAVE, "args": {"url": PAGE + "/again"}}, DONE)
+    with BlackreachAPI() as api:
+        api._agent = agent
+        result = api.browse("Download annual.pdf", start_url=PAGE)
+    # The saved file is "report.bin", so only the model may end this run.
+    assert result.success and result.steps_taken == 3
+    assert result.metadata["unmatched_names"] == ["annual.pdf"]
+    assert result.metadata["completion_plan"]["items"][0]["names"] == ["annual.pdf"]
+
+
 def test_valid_file_with_wrong_identity_is_not_progress(make_agent):
     agent = make_agent(SAVE, DONE)
     result = agent.run(
@@ -175,7 +186,7 @@ def test_resume_restores_plan_without_reinterpreting_the_text(make_agent):
     sid = stopped["session_id"]
     saved = first.persistent_memory.load_session_state(sid)
     assert saved["requirements"] == req.to_dict()
-    assert saved["completion_plan"]["version"] == 1
+    assert saved["completion_plan"]["version"] == 2
     first.persistent_memory.close()
     second = make_agent(DONE, {"action": "done", "result": "January [S2]."})
     with patch(
@@ -195,7 +206,10 @@ def test_resume_restores_plan_without_reinterpreting_the_text(make_agent):
     [
         ("sha256", None),
         ("minimum_sources", 0),
-        ("version", 2),
+        ("version", 3),
+        ("version", 1),
+        ("items", []),
+        ("items", [{"minimum": 0, "types": []}]),
         ("file_count", 0),
         ("require_answer", "no"),
     ],

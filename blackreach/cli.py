@@ -31,13 +31,14 @@ from rich.text import Text
 
 from blackreach import __version__
 from blackreach.config import (
+    API_KEY_VARIABLES,
     AVAILABLE_MODELS,
     CONFIG_FILE,
     config_manager,
     validate_config,
     validate_for_run,
 )
-from blackreach.exceptions import BlackreachError, SessionNotFoundError
+from blackreach.exceptions import BlackreachError, ConfigError, SessionNotFoundError
 from blackreach.job_cli import jobs
 from blackreach.requirement_cli import options_to_requirements, plan_command, requirement_options
 from blackreach.run_status import answer_text, describe_run
@@ -151,6 +152,13 @@ def check_ollama_running() -> bool:
         return False
 
 
+def _report_saved_key(provider: str) -> None:
+    console.print(f"[green]✓ API key saved for {provider}[/green]")
+    variable = API_KEY_VARIABLES[provider]
+    if os.environ.get(variable):
+        console.print(f"[yellow]{variable} is set, and Blackreach uses that key instead.[/yellow]")
+
+
 def run_first_time_setup():
     """Run the first-time setup wizard."""
     console.print(BANNER)
@@ -172,7 +180,7 @@ def run_first_time_setup():
     # Step 2: Choose provider
     console.print("\n[bold]Step 2/3: Choose AI Provider[/bold]")
     console.print("  [cyan]1[/cyan] - Ollama (local, free, private)")
-    console.print("  [cyan]2[/cyan] - xAI (cloud, Grok-2)")
+    console.print("  [cyan]2[/cyan] - xAI (cloud, Grok 4.7)")
     console.print("  [cyan]3[/cyan] - OpenAI (cloud, paid)")
     console.print("  [cyan]4[/cyan] - Anthropic (cloud, paid)")
     console.print("  [cyan]5[/cyan] - Google (cloud, Gemini 2.5)")
@@ -214,7 +222,7 @@ def run_first_time_setup():
 
         if api_key:
             config_manager.set_api_key(provider, api_key)
-            console.print("[green]✓ API key saved[/green]")
+            _report_saved_key(provider)
 
     # Done!
     console.print("\n" + "─" * 50)
@@ -681,12 +689,15 @@ def brief_command(question, output, pdf, force, sources, urls, provider, model):
             api_key = api._huginn_api_key()
         except RuntimeError as exc:
             raise brief.BriefError(str(exc)) from None
-        evidence = brief.fetch_evidence(question, base_url=api.HUGINN_URL, api_key=api_key,
-                                        max_sources=sources, urls=list(urls) or None)
+        local = provider == "ollama"
+        evidence = brief.fetch_evidence(
+            question, base_url=api.HUGINN_URL, api_key=api_key, max_sources=sources, urls=list(urls) or None,
+            chars_per_source=brief.OLLAMA_CHARS_PER_SOURCE if local else brief.HOSTED_CHARS_PER_SOURCE,
+        )
         # Copying quotes wants the least invention the provider allows.
         llm_config = dataclasses.replace(_make_llm_config(provider, model, config), temperature=0.0)
         limit = None
-        if provider == "ollama":
+        if local:
             # Only Ollama gets a context size, and its reply must fit the room kept for it.
             # A hosted model keeps its own output budget and has room for every source.
             limit = brief.OLLAMA_CONTEXT_LIMIT
@@ -829,7 +840,7 @@ def config():
             provider = Prompt.ask("Provider", choices=["openai", "anthropic", "google", "xai"])
             key = Prompt.ask(f"API key for {provider}", password=True)
             config_manager.set_api_key(provider, key)
-            console.print(f"[green]✓ API key saved for {provider}[/green]")
+            _report_saved_key(provider)
 
         elif choice == "3":
             provider = Prompt.ask("Provider", choices=list(AVAILABLE_MODELS.keys()))
@@ -2156,7 +2167,11 @@ def serve(host: str, port: int):
 
 def main():
     """Entry point."""
-    cli()
+    try:
+        cli()
+    except ConfigError as exc:
+        console.print(Text(str(exc), style="red"))
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

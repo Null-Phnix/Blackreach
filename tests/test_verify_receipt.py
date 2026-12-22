@@ -100,6 +100,31 @@ def test_valid_receipt_does_not_turn_a_failed_run_into_success(tmp_path, files):
     assert "File integrity verified" in text and "Recorded run error (goal incomplete)" in text
 
 
+def test_mixed_formats_are_each_met_by_their_own_files(tmp_path, files):
+    other = PDF + b"\n%%EOF"
+    (files / "june.pdf").write_bytes(other)
+    items = [{"minimum": 1, "types": ["pdf"]}, {"minimum": 1, "types": ["epub"]}]
+    plan = {"minimum_files": 2, "expected_type": None, "sha256": None, "items": items}
+    data = receipt(
+        downloads=[NAME, "june.pdf"],
+        download_hashes={NAME: DIGEST, "june.pdf": hashlib.sha256(other).hexdigest()},
+        completion_plan=plan,
+    )
+    report = invoke(tmp_path, files, data, code=2)
+    assert report["integrity"] == "verified" and report["distinct_verified"] == 2
+    assert report["minimum_met"] is False
+    items[1]["types"] = ["pdf", "epub"]
+    assert invoke(tmp_path, files, data)["minimum_met"] is True
+
+
+@pytest.mark.parametrize(
+    "items", ["pdf", [{"minimum": 5, "types": []}], [{"minimum": 1, "types": ["exe"]}], [1]]
+)
+def test_damaged_list_of_requested_files_is_refused(tmp_path, files, items):
+    data = receipt(completion_plan={**PLAN, "items": items})
+    assert invoke(tmp_path, files, data, code=1)["issues"] == ["invalid_requirements"]
+
+
 def test_same_bytes_count_once_and_partial_run_stays_partial(tmp_path, files):
     (files / "copy.pdf").write_bytes(PDF)
     data = receipt(

@@ -20,8 +20,10 @@ Usage:
 import hashlib
 import json
 import re
+import threading
 import time
 import urllib.request
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -30,6 +32,39 @@ from urllib.parse import urlparse
 
 from blackreach.exceptions import NavigationError
 from blackreach.ssrf import urlopen_guarded
+
+_ROBOTS_MAX_BYTES = 512 * 1024
+_ROBOTS_TIMEOUT_S = 5.0
+
+
+def _read_robots(domain: str) -> str:
+    """Return what arrives of robots.txt within 512 KB and 5 seconds, or "" for none.
+
+    A socket timeout covers one read only, so a server that sends a byte now
+    and then could hold its reader for hours. The caller waits for a thread
+    instead, and the thread stops at the same limit.
+    """
+    deadline = time.monotonic() + _ROBOTS_TIMEOUT_S
+    body = bytearray()
+
+    def fetch() -> None:
+        # A site with no readable robots.txt says nothing about its risk.
+        with suppress(Exception):
+            request = urllib.request.Request(
+                f"https://{domain}/robots.txt",
+                headers={"User-Agent": "Mozilla/5.0 (compatible; Blackreach/5.0)"},
+            )
+            with urlopen_guarded(request, timeout=_ROBOTS_TIMEOUT_S) as response:
+                while len(body) < _ROBOTS_MAX_BYTES and time.monotonic() < deadline:
+                    chunk = response.read1(_ROBOTS_MAX_BYTES - len(body))
+                    if not chunk:
+                        break
+                    body.extend(chunk)
+
+    reader = threading.Thread(target=fetch, daemon=True, name="blackreach-robots")
+    reader.start()
+    reader.join(_ROBOTS_TIMEOUT_S)
+    return bytes(body).decode("utf-8", errors="ignore")
 
 
 class BrowserMode(Enum):
@@ -286,31 +321,23 @@ class BrowserRouter:
             return 0.0, []
         reasons: List[str] = []
         score = 0.0
-        try:
-            req = urllib.request.Request(
-                f"https://{domain}/robots.txt",
-                headers={"User-Agent": "Mozilla/5.0 (compatible; Blackreach/5.0)"},
-            )
-            resp = urlopen_guarded(req, timeout=5)
-            body = resp.read().decode("utf-8", errors="ignore")
+        body = _read_robots(domain)
 
-            if "crawl-delay" in body.lower():
-                score += 0.2
-                reasons.append("robots-crawl-delay")
+        if "crawl-delay" in body.lower():
+            score += 0.2
+            reasons.append("robots-crawl-delay")
 
-            if "disallow: /" in body.lower():
-                score += 0.1
-                reasons.append("robots-broad-disallow")
+        if "disallow: /" in body.lower():
+            score += 0.1
+            reasons.append("robots-broad-disallow")
 
-            if any(bot in body.lower() for bot in ("gptbot", "chatgpt-user", "scrapers", "crawlers", "data-scrapers")):
-                score += 0.2
-                reasons.append("robots-explicit-bot-ban")
+        if any(bot in body.lower() for bot in ("gptbot", "chatgpt-user", "scrapers", "crawlers", "data-scrapers")):
+            score += 0.2
+            reasons.append("robots-explicit-bot-ban")
 
-            if len(body) > 5000:
-                score += 0.1
-                reasons.append("robots-verbose")
-        except Exception:
-            pass
+        if len(body) > 5000:
+            score += 0.1
+            reasons.append("robots-verbose")
 
         return score, reasons
 

@@ -9,9 +9,8 @@ test and package the agent without building the desktop application.
 > **Browser limits for agent runs.**
 > - The agent runs on StarSearch only when the daemon's `status` lists the
 >   `document_id` feature and the installed client can send
->   `expected_document_id`. That needs StarSearch 0.2.0 built with change
->   958. With an older daemon or client the job stops before it loads a
->   page, and its error names the part that is too old and how to fix it.
+>   `expected_document_id`. With an older daemon or client the job stops
+>   before it loads a page, and its error names the part that is too old and how to fix it.
 >   That includes `auto` when the StarSearch client and socket are installed.
 > - On a direct connection, Firefox and WebKit refuse every web page,
 >   because they report no server address. Use Chromium.
@@ -68,6 +67,10 @@ failed launch. When connected to an existing browser, it closes only
 tabs or contexts it created. The direct search helper uses a short-lived socket and can run
 without the Python client.
 
+`search()` asks Huginn first and StarSearch second. An empty list means a
+search ran and found nothing. When both fail it raises `SearchUnavailableError`,
+and `POST /v1/search` answers 503 with the same message.
+
 ### Pages on a private network
 
 The agent may read a private-network page only when the caller's own start
@@ -84,7 +87,8 @@ refused goes on from its start page.
 **After a visit.** A redirect, a click or a script can still take a page to a
 private address. The request has then been sent, and the check stops the
 answer from being read. The agent reads only through an adapter that can tie
-a read to the page it checked. It judges the page before the first read of a
+a read to the page it checked: Playwright with Chromium, or a StarSearch
+daemon that lists `document_id`. It judges the page before the first read of a
 step, after it, again after the last read and before the prompt is built, and
 after each action. A refused page is left and its content dropped. A refused
 page stays refused until another document replaces it. Playwright leaves the
@@ -104,11 +108,11 @@ judged by the name of its final address, not by the IP that served it.
 | --- | --- |
 | Playwright with Chromium | Every main-frame document since the last check, by its address and, on a direct connection, by the IP Chromium reports for the server that sent it. Documents and servers are joined by Chromium's loader id over a CDP session. |
 | Playwright with Firefox or WebKit | These browsers have no CDP, so no server address. On a direct connection every web page is refused. Use Chromium, or a proxy, where only the address is judged. |
-| StarSearch | The location after each navigation. One that cannot be read is asked for again for up to five seconds and then counts as private. The daemon's egress gateway refuses private addresses before it connects (StarSearch change 946). Each check also records the daemon's id for the document it judged. Every agent read (HTML, address, title, script) names that id, and the daemon refuses a read from any other document. A refused read is dropped and the page is judged again. A daemon whose `status` does not list `document_id` is not read at all. |
+| StarSearch | The location after each navigation. One that cannot be read is asked for again for up to five seconds and then counts as private. The daemon's egress gateway refuses private addresses before it connects. Each check also records the daemon's id for the document it judged. Every agent read (HTML, address, title, script) names that id, and the daemon refuses a read from any other document. A refused read is dropped and the page is judged again. A daemon whose `status` does not list `document_id` is not read at all. |
 
 Two answers of the StarSearch daemon end a step, and the run goes on. Both
-need the StarSearch client from change 991, which gives each an error of its
-own. With an older client they are failed commands like any other, except a
+need a StarSearch client that has an error of its own for each. With an older
+client they are failed commands like any other, except a
 failed connection, which every client reports.
 
 - **The daemon closed the session, or the connection to it failed.** The hand lets the session go and the

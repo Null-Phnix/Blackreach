@@ -25,6 +25,10 @@ from typing import Any, Dict, List, Optional, Union
 
 from rich.console import Console
 
+# Provider keys by their prefix: OpenAI, Anthropic and DeepSeek (sk-), xAI, and
+# Google's two forms. The minimum length keeps names such as xai-org readable.
+_PROVIDER_KEY = re.compile(r"\b(?:sk-[A-Za-z0-9_-]+|(?:xai-|AIza|AQ\.)[A-Za-z0-9_-]{16,})")
+
 # Log directory
 LOG_DIR = Path.home() / ".blackreach" / "logs"
 
@@ -34,9 +38,10 @@ def redact_log_text(value: str) -> str:
     if not isinstance(value, str):
         return value
     value = re.sub(r"(?i)(bearer\s+)[^\s,;]+", r"\1[REDACTED]", value)
-    value = re.sub(r"(?i)(https?://)[^/@\s]+:[^/@\s]+@", r"\1[REDACTED]@", value)
+    value = re.sub(r"(?i)((?:https?|socks\w*)://)[^/@\s]+:[^/@\s]+@", r"\1[REDACTED]@", value)
     value = re.sub(r'''(?i)((?:api[_-]?key|access[_-]?token|token|password|secret|authorization)["']?\s*[=:]\s*["']?)[^"'\s&,;}]+''', r"\1[REDACTED]", value)
-    return re.sub(r"\bsk-[A-Za-z0-9_-]+", "[REDACTED]", value)
+    value = re.sub(r"""(?i)([?&]key=)[^&\s"']+""", r"\1[REDACTED]", value)
+    return _PROVIDER_KEY.sub("[REDACTED]", value)
 
 
 def _safe_log_data(value):

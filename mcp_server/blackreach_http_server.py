@@ -38,13 +38,16 @@ from blackreach.api import ApiConfig, BlackreachAPI, BrowseResult, safe_browse_e
 from blackreach.run_requirements import RunRequirements
 from blackreach.runtime_info import runtime_info
 from blackreach.server import (
+    MAX_REQUEST_BYTES,
     _bearer_matches,
     _browser_request_is_cross_site,
     _is_loopback_host_header,
     ensure_network_bind_requires_api_key,
+    text_too_long,
 )
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
 _RUNTIME = runtime_info()
 logger = logging.getLogger(__name__)
 
@@ -142,7 +145,10 @@ _STATE_FILE = Path(
         "~/.local/state/blackreach/jobs.json",
     )
 ).expanduser()
-_state_error: str | None = None
+# A journal that could not be read stays refused, so it is never overwritten.
+# A failed write is tried again by the next change or health check.
+_load_error: str | None = None
+_write_error: str | None = None
 try:
     _MAX_RETAINED_JOBS = max(
         10, int(os.environ.get("BLACKREACH_MAX_RETAINED_JOBS", "500"))
@@ -163,11 +169,25 @@ def handle_job_state_error(_error):
     }), 503
 
 
+@app.errorhandler(413)
+def handle_request_too_large(_error):
+    return jsonify({
+        "error": f"the request body is over {MAX_REQUEST_BYTES} bytes",
+        "code": "request_too_large",
+    }), 413
+
+
+def _refuse_long_text(name: str, text: str):
+    """Return the 413 answer for a goal or query over the limit, or None."""
+    error = text_too_long(name, text)
+    return (jsonify({"error": error, "code": "goal_too_long"}), 413) if error else None
+
+
 def _persist_jobs_locked() -> None:
     """Atomically persist the current job snapshot. Caller holds _jobs_lock."""
-    global _state_error
-    if _state_error:
-        raise JobStateError(_state_error)
+    global _write_error
+    if _load_error:
+        raise JobStateError(_load_error)
 
     temp_path = None
     try:
@@ -182,7 +202,8 @@ def _persist_jobs_locked() -> None:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(temp_path, flags, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2, default=str)
+            # ASCII escapes: a lone surrogate from a page or a caller has no UTF-8 form.
+            json.dump(payload, handle, indent=2, default=str)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, _STATE_FILE)
@@ -196,14 +217,16 @@ def _persist_jobs_locked() -> None:
         finally:
             os.close(directory_descriptor)
     except (OSError, TypeError, ValueError) as exc:
-        _state_error = "agent job journal is not writable"
-        logger.exception("Could not persist Blackreach job state to %s", _STATE_FILE)
+        if _write_error is None:  # Health checks retry, so log only the first failure.
+            logger.exception("Could not persist Blackreach job state to %s", _STATE_FILE)
+        _write_error = "agent job journal is not writable"
         try:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
         except OSError:
             pass
-        raise JobStateError(_state_error) from exc
+        raise JobStateError(_write_error) from exc
+    _write_error = None
 
 
 def _persist_background_update_locked() -> None:
@@ -211,13 +234,13 @@ def _persist_background_update_locked() -> None:
     try:
         _persist_jobs_locked()
     except JobStateError:
-        # Health reports the degraded store. No further work will be dispatched.
+        # Health reports the degraded store. No job starts until a write succeeds.
         pass
 
 
 def _load_jobs() -> None:
     """Load retained results and mark interrupted work explicitly failed."""
-    global _state_error
+    global _load_error
     if not _STATE_FILE.exists():
         return
 
@@ -284,9 +307,9 @@ def _load_jobs() -> None:
         _jobs.update({str(job["job_id"]): job for job in retained})
         if recovered or len(retained) != len(loaded):
             with _jobs_lock:
-                _persist_jobs_locked()
-    except (OSError, ValueError, TypeError, json.JSONDecodeError, JobStateError):
-        _state_error = "agent job journal could not be loaded"
+                _persist_background_update_locked()
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        _load_error = "agent job journal could not be loaded"
         logger.exception("Could not load Blackreach job state from %s", _STATE_FILE)
 
 
@@ -567,20 +590,24 @@ def _can_resume(job: dict) -> bool:
 
 @app.route("/health", methods=["GET"])
 def health():
+    """Answer 503 while new jobs are refused, and 200 otherwise."""
     with _jobs_lock:
+        if _write_error:
+            _persist_background_update_locked()
+        degraded = bool(_load_error or _write_error)
         running = sum(1 for j in _jobs.values() if j["status"] == JobStatus.RUNNING)
         pending = sum(1 for j in _jobs.values() if j["status"] == JobStatus.PENDING)
         retained = len(_jobs)
     return jsonify({
-        "status": "ok",
+        "status": "degraded" if degraded else "ok",
         "service": "blackreach",
         "runtime": _RUNTIME,
         "running": running,
         "pending": pending,
         "retained_jobs": retained,
-        "job_store": "degraded" if _state_error else "ok",
+        "job_store": "degraded" if degraded else "ok",
         "job_store_persistent": True,
-    })
+    }), 503 if degraded else 200
 
 
 @app.route("/jobs", methods=["GET"])
@@ -622,8 +649,8 @@ def pause_job(job_id: str):
     if request.get_json(silent=True) != {} or request.args:
         return jsonify({"error": "send an empty JSON object", "code": "invalid_request"}), 400
     with _jobs_lock:
-        if _state_error:
-            raise JobStateError(_state_error)
+        if _load_error:
+            raise JobStateError(_load_error)
         job = _jobs.get(job_id)
         if job is None:
             return jsonify({"error": "job not found", "code": "job_not_found"}), 404
@@ -654,8 +681,8 @@ def resume_job(job_id: str):
             "code": "invalid_max_steps",
         }), 400
     with _jobs_lock:
-        if _state_error:
-            raise JobStateError(_state_error)
+        if _load_error:
+            raise JobStateError(_load_error)
         parent = _jobs.get(job_id)
         if parent is None:
             return jsonify({"error": "job not found", "code": "job_not_found"}), 404
@@ -688,6 +715,8 @@ def browse():
     max_steps = data.get("max_steps", 60)
     if not isinstance(goal, str) or not goal.strip():
         return jsonify({"error": "goal is required"}), 400
+    if refusal := _refuse_long_text("goal", goal):
+        return refusal
     if start_url is not None and not isinstance(start_url, str):
         return jsonify({"error": "start_url must be a string"}), 400
     if type(max_steps) is not int or not 1 <= max_steps <= _MAX_STEPS:
@@ -709,15 +738,19 @@ def browse():
 
 @app.route("/search", methods=["POST"])
 def search():
-    data       = request.get_json(force=True)
-    query      = data.get("query", "")
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "expected a JSON object"}), 400
+    query = data.get("query")
     try:
         num_results = int(data.get("num_results", 10))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return jsonify({"error": "num_results must be an integer"}), 400
 
-    if not query:
+    if not isinstance(query, str) or not query.strip():
         return jsonify({"error": "query is required"}), 400
+    if refusal := _refuse_long_text("query", query):
+        return refusal
     if not 1 <= num_results <= 50:
         return jsonify({"error": "num_results must be between 1 and 50"}), 400
 
@@ -762,6 +795,8 @@ def scrape_jobs():
         f"If one page doesn't work, try another URL or search approach on the same site."
     )
 
+    if refusal := _refuse_long_text("goal", goal):
+        return refusal
     job_id = _submit_job(goal=goal, start_url=f"https://{site}", max_steps=80)
     return jsonify({"job_id": job_id, "status": "pending", "role": role, "site": site}), 202
 
@@ -790,7 +825,11 @@ def main() -> None:
         print("Stop with Ctrl+C")
         print("=" * 60)
     _start_worker()
-    serve(app, host=args.host, port=args.port, threads=args.threads)
+    # Waitress stores a body before Flask sees it, so it needs the limit as well.
+    serve(
+        app, host=args.host, port=args.port, threads=args.threads,
+        max_request_body_size=MAX_REQUEST_BYTES,
+    )
 
 
 if __name__ == "__main__":

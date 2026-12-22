@@ -64,21 +64,13 @@ pytest tests/test_browser.py -v
 
 ## Code Style
 
-Blackreach uses **black** for formatting and **ruff** for linting.
-
-Format code:
+Blackreach uses **ruff** for linting. CI runs this command, and it must pass:
 
 ```bash
-black blackreach/ tests/
+ruff check .
 ```
 
-Lint code:
-
-```bash
-ruff check blackreach/ tests/
-```
-
-Both tools are included in the `[dev]` extras and are checked in CI. Please run them before submitting a PR.
+There is no automatic formatter. Follow the style of the file you edit, and keep a change free of unrelated formatting.
 
 ---
 
@@ -87,7 +79,7 @@ Both tools are included in the `[dev]` extras and are checked in CI. Please run 
 1. Fork the repository and create a branch from `main`.
 2. Make your changes. Write or update tests for any code you add or modify.
 3. Ensure all tests pass: `pytest tests/ -q --tb=short`.
-4. Ensure code is formatted: `black blackreach/ tests/` and `ruff check blackreach/`.
+4. Ensure the linter passes: `ruff check .`.
 5. Open a pull request against `main` and fill out the PR template.
 
 Keep pull requests focused on a single concern. If you have multiple unrelated improvements, open separate PRs.

@@ -4,6 +4,8 @@ Unit tests for blackreach/config.py
 Tests configuration loading, saving, and validation.
 """
 
+import os
+from unittest.mock import Mock
 
 import pytest
 
@@ -16,6 +18,14 @@ from blackreach.config import (
     ValidationResult,
     validate_config,
 )
+from blackreach.exceptions import ConfigError
+
+
+@pytest.fixture(autouse=True)
+def no_real_keys(monkeypatch):
+    """Keep the developer's own keys out of these tests."""
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
 
 
 class TestProviderConfig:
@@ -331,18 +341,6 @@ class TestConfigManagerFileOps:
         assert config.default_provider == "openai"
         assert config.max_steps == 50
 
-    def test_load_env_keys(self, monkeypatch):
-        """_load_env_keys() loads API keys from environment."""
-        monkeypatch.setenv("OPENAI_API_KEY", "env-openai-key")
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "env-anthropic-key")
-
-        manager = ConfigManager.__new__(ConfigManager)
-        manager._config = Config()
-        manager._load_env_keys()
-
-        assert manager._config.openai.api_key == "env-openai-key"
-        assert manager._config.anthropic.api_key == "env-anthropic-key"
-
     def test_save_config(self, tmp_path, monkeypatch):
         """save() writes config to file."""
         config_file = tmp_path / "config.yml"
@@ -374,14 +372,6 @@ class TestConfigManagerFileOps:
         manager.save()
 
         assert config_file.exists()
-
-    def test_load_env_keys_returns_when_no_config(self):
-        """_load_env_keys returns early when _config is None."""
-        manager = ConfigManager.__new__(ConfigManager)
-        manager._config = None
-
-        # Should not raise
-        manager._load_env_keys()
 
     def test_load_handles_corrupt_config_file(self, tmp_path, monkeypatch):
         """load() handles corrupt config file gracefully."""
@@ -861,3 +851,121 @@ class TestGPULayersFromConfigFile:
         _, config = self.load(tmp_path, monkeypatch, {"num_gpu_layers": "all"})
         result = ConfigValidator().validate(config)
         assert any("num_gpu_layers" in error for error in result.errors)
+
+
+class TestKeysInTheEnvironment:
+    """The environment is read first and never written to the config file."""
+
+    @pytest.fixture
+    def config_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("blackreach.config.KEYRING_AVAILABLE", False)
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text("providers: {openai: {api_key: fixture-file-key}}")
+        monkeypatch.setattr("blackreach.config.CONFIG_DIR", tmp_path)
+        monkeypatch.setattr("blackreach.config.CONFIG_FILE", config_file)
+        return config_file
+
+    def test_saving_a_setting_does_not_write_an_environment_key(self, config_file, monkeypatch):
+        monkeypatch.setenv("XAI_API_KEY", "fixture-env-key")
+        ConfigManager().set_default_provider("xai")
+        assert "fixture-env-key" not in config_file.read_text()
+
+    def test_an_environment_key_wins_over_the_file_and_leaves_it_in_place(self, config_file, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "fixture-env-key")
+        manager = ConfigManager()
+        assert manager.get_api_key("openai") == "fixture-env-key"
+        manager.set_default_provider("openai")
+        monkeypatch.delenv("OPENAI_API_KEY")
+        assert ConfigManager().get_api_key("openai") == "fixture-file-key"
+
+    def test_an_environment_key_wins_over_the_keyring(self, config_file, monkeypatch):
+        from unittest.mock import MagicMock
+
+        monkeypatch.setattr("blackreach.config.KEYRING_AVAILABLE", True)
+        monkeypatch.setattr(
+            "blackreach.config.keyring",
+            MagicMock(get_password=lambda service, name: "fixture-keyring-key"), raising=False,
+        )
+        assert ConfigManager().get_api_key("openai") == "fixture-keyring-key"
+        monkeypatch.setenv("OPENAI_API_KEY", "fixture-env-key")
+        assert ConfigManager().get_api_key("openai") == "fixture-env-key"
+
+    @pytest.mark.parametrize("check", ["validate", "validate_for_run"])
+    def test_validation_accepts_a_key_that_is_only_in_the_environment(self, tmp_path, monkeypatch, check):
+        monkeypatch.setenv("XAI_API_KEY", "fixture-env-key")
+        config = Config(default_provider="xai", download_dir=str(tmp_path))
+        assert getattr(ConfigValidator(), check)(config).errors == []
+
+    def test_saving_a_key_says_when_the_environment_overrides_it(self, config_file, monkeypatch):
+        from click.testing import CliRunner
+
+        from blackreach import cli
+
+        monkeypatch.setattr(cli, "config_manager", ConfigManager())
+        monkeypatch.setenv("OPENAI_API_KEY", "fixture-env-key")
+        with pytest.warns(UserWarning, match="plaintext"):
+            result = CliRunner().invoke(cli.cli, ["config"], input="2\nopenai\nfixture-new-key\nq\n")
+        assert "OPENAI_API_KEY is set" in result.output
+        assert "fixture" not in result.output
+
+
+class TestSavingOverAFile:
+    """A save never destroys settings it did not load."""
+
+    BROKEN = "providers:\n  openai:\n    api_key: fixture-file-key\n   default_model: x\n"
+
+    @pytest.fixture
+    def config_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("blackreach.config.KEYRING_AVAILABLE", False)
+        monkeypatch.setattr("blackreach.config.CONFIG_DIR", tmp_path)
+        config_file = tmp_path / "config.yaml"
+        monkeypatch.setattr("blackreach.config.CONFIG_FILE", config_file)
+        return config_file
+
+    def test_a_file_with_a_yaml_error_is_kept_and_the_line_is_named(self, config_file, caplog):
+        config_file.write_text(self.BROKEN)
+        with pytest.raises(ConfigError) as refusal:
+            ConfigManager().set_default_provider("xai")
+        assert config_file.read_text() == self.BROKEN
+        assert f"{config_file} has a YAML error on line 4" in str(refusal.value)
+        assert "fixture-file-key" not in str(refusal.value) + caplog.text
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+    def test_a_file_that_cannot_be_read_is_kept(self, config_file):
+        config_file.write_text("default_provider: openai")
+        config_file.chmod(0)
+        with pytest.raises(ConfigError, match="could not be read"):
+            ConfigManager().set_default_provider("xai")
+        config_file.chmod(0o600)
+        assert config_file.read_text() == "default_provider: openai"
+
+    def test_the_command_line_shows_the_refusal_without_a_traceback(self, config_file, monkeypatch, capsys):
+        from blackreach import cli
+
+        config_file.write_text(self.BROKEN)
+        monkeypatch.setattr(cli, "config_manager", ConfigManager())
+        monkeypatch.setattr(cli, "cli", lambda: cli.config_manager.set_default_provider("xai"))
+        with pytest.raises(SystemExit) as stopped:
+            cli.main()
+        assert stopped.value.code == 1
+        assert "Settings not saved" in capsys.readouterr().out
+
+    def test_an_interrupted_save_keeps_the_old_file_and_leaves_no_other(self, config_file, monkeypatch):
+        config_file.write_text("default_provider: openai")
+        manager = ConfigManager()
+        manager.load()
+        monkeypatch.setattr("blackreach.config.yaml.dump", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            manager.save()
+        assert config_file.read_text() == "default_provider: openai"
+        assert list(config_file.parent.iterdir()) == [config_file]
+
+    def test_a_save_through_a_symlink_changes_the_file_it_points_to(self, config_file):
+        real = config_file.parent / "dotfiles" / "blackreach.yaml"
+        real.parent.mkdir()
+        real.write_text("default_provider: openai")
+        config_file.symlink_to("dotfiles/blackreach.yaml")
+        ConfigManager().set_default_provider("xai")
+        assert config_file.is_symlink()
+        assert "default_provider: xai" in real.read_text()
+        assert real.stat().st_mode & 0o777 == 0o600

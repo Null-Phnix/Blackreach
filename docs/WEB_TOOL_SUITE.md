@@ -5,8 +5,8 @@
 
 ## Contract
 
-The suite is a local-first web execution and intelligence stack for Josii's
-agent fleet. It replaces the locally useful Firecrawl and managed-browser calls
+The suite is a local-first web execution and intelligence stack for a
+fleet of local agents. It replaces the locally useful Firecrawl and managed-browser calls
 without claiming infrastructure that is not present.
 
 | Layer | Sole responsibility |
@@ -21,7 +21,7 @@ No adapter owns a second browser. `blackreach-mcp` no longer launches
 Playwright or stores a private browser profile.
 
 ```text
-Hermes / Claude / Codex / Anubis / Herdr
+  Hermes / Claude / Codex / other agents
                     |
               blackreach-mcp
               /             \
@@ -280,7 +280,7 @@ Set:
 
 ```dotenv
 HUGINN_PROXY_PROVIDER=static
-HUGINN_PROXY_URLS_FILE=/home/phnix/.config/huginn/proxy-urls
+HUGINN_PROXY_URLS_FILE=/home/you/.config/huginn/proxy-urls
 HUGINN_PROXY_ROTATION=round_robin   # or sticky
 HUGINN_PROXY_FAILURE_THRESHOLD=3
 HUGINN_PROXY_COOLDOWN_SECONDS=60
@@ -366,8 +366,11 @@ Blackreach atomically journals retained agent jobs to
 `~/.local/state/blackreach/jobs.json` with mode `0600`. Terminal results remain
 pollable after a service restart. Work interrupted by a crash is recovered as
 an explicit `service_restarted` failure; the server never pretends that an
-in-memory browser run resumed. A corrupt/unwritable journal degrades health and
-rejects new jobs with `job_store_unavailable` instead of overwriting state.
+in-memory browser run resumed. While the journal is corrupt or unwritable,
+`GET /health` answers 503 with `status: "degraded"` and new jobs are rejected
+with `job_store_unavailable`. A failed write is tried again on the next job or
+health check. A corrupt journal is never overwritten: repair or move the file,
+then restart.
 
 ## Runbook
 
@@ -387,17 +390,18 @@ systemctl --user daemon-reload
 systemctl --user restart starsearch-daemon
 ```
 
-Build/recreate Huginn and restart Blackreach:
+Build/recreate Huginn and restart Blackreach. The unit file names
+`~/Blackreach`; the `sed` line writes your own folder in its place:
 
 ```bash
-cd /mnt/WorkDrive/AI_Projects/BlackCrawl
+cd "${HUGINN_ROOT:?Set HUGINN_ROOT}"
 docker compose build huginn
 docker compose up -d --force-recreate huginn
 
-cd /mnt/WorkDrive/AI_Projects/Blackreach
+cd "${BLACKREACH_ROOT:?Set BLACKREACH_ROOT}"
 uv sync --locked --extra server
 uv pip install --python .venv/bin/python "${STARSEARCH_ROOT:?Set STARSEARCH_ROOT}/client"
-install -m 644 deploy/systemd/blackreach-http.service ~/.config/systemd/user/
+sed "s#%h/Blackreach#$PWD#" deploy/systemd/blackreach-http.service > ~/.config/systemd/user/blackreach-http.service
 systemctl --user daemon-reload
 systemctl --user restart blackreach-http
 ```
@@ -405,7 +409,7 @@ systemctl --user restart blackreach-http
 Build and test the MCP adapter:
 
 ```bash
-cd /mnt/WorkDrive/AI_Projects/blackreach-mcp
+cd "${BLACKREACH_MCP_ROOT:?Set BLACKREACH_MCP_ROOT}"
 npm ci
 npm run check
 npm audit --audit-level=low
@@ -418,7 +422,7 @@ mcp_servers:
   blackreach_web:
     command: node
     args:
-      - /mnt/WorkDrive/AI_Projects/blackreach-mcp/dist/index.js
+      - /path/to/blackreach-mcp/dist/index.js
     timeout: 120
     connect_timeout: 60
 ```
@@ -605,7 +609,7 @@ Reference: [Browserbase session API](https://docs.browserbase.com/reference/api/
 2. Add explicit fingerprint/browser-version rotation policy, operator tooling
    for reviewing quarantine evidence, and encrypted-storage deployment
    guidance; do not auto-recover quarantined profiles.
-3. Add a controlled CDP/WebSocket gateway only if Anubis/Herdr truly need
+3. Add a controlled CDP/WebSocket gateway only if an agent truly needs
    third-party browser attachment.
 4. Generate a machine-readable Firecrawl v2 contract diff and implement only
    consumer-visible gaps.

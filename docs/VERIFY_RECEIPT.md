@@ -23,7 +23,8 @@ summaries that list only filenames cannot establish file integrity.
 The verifier pairs each name in `downloads` with its SHA-256 digest from
 `download_hashes` or `metadata.download_hashes`. It also reads the saved
 `requirements` and `completion_plan` when present. A required format, such
-as PDF, must pass the same content check used for resume. If the caller
+as PDF, must pass the same content check used for resume. When the plan lists
+several formats, each one needs its own files before `minimum_met` is true. If the caller
 specified an exact digest, the recorded digest must agree with it. A legacy
 receipt without a declared format can establish only a byte match.
 

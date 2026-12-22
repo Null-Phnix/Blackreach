@@ -205,7 +205,7 @@ def test_explicit_close_inside_context_still_raises(caller):
 
 
 @pytest.mark.parametrize("method", ["download", "get_page"])
-def test_a_non_browse_caller_does_not_lose_its_cleanup_exception(caller, monkeypatch, method):
+def test_a_non_browse_caller_does_not_lose_its_cleanup_exception(caller, method):
     api, agent, _, _ = caller
     agent.hand.sleep.side_effect = [None, OSError("close failed")]
     with pytest.raises(OSError, match="close failed"), api:
@@ -216,7 +216,7 @@ def test_a_non_browse_caller_does_not_lose_its_cleanup_exception(caller, monkeyp
         else:
             url = "https://93.184.216.34/local"
             agent.hand.get_url.return_value = url
-            monkeypatch.setattr("blackreach.dom_walker.walk_dom", lambda _: {})
+            agent.hand.page.evaluate.return_value = {"text": "Report", "links": [], "images": []}
             api.get_page(url)
     assert first.success and not first.errors
     assert agent.persistent_memory._conn is None

@@ -40,6 +40,7 @@ from blackreach.api import (
     safe_browse_error,
     search,
 )
+from blackreach.exceptions import SearchUnavailableError
 from blackreach.run_requirements import RunRequirements, plan
 from blackreach.runtime_info import runtime_info
 
@@ -49,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = int(os.getenv("BLACKREACH_PORT", "7433"))
 DEFAULT_HOST = "127.0.0.1"
+MAX_GOAL_CHARS = 20_000  # About 5,000 tokens, sent to the model again on every step.
+MAX_REQUEST_BYTES = 256 * 1024  # Fits the longest goal with every character JSON-escaped.
 
 
 # ─── Pydantic Models ──────────────────────────────────────────────────────────
@@ -185,6 +188,41 @@ def ensure_network_bind_requires_api_key(host: str) -> None:
         )
 
 
+def text_too_long(name: str, text: str) -> str | None:
+    """Say why ``text`` is refused as a goal or query, or return None."""
+    if len(text) <= MAX_GOAL_CHARS:
+        return None
+    return f"{name} has {len(text)} characters. The limit is {MAX_GOAL_CHARS}."
+
+
+def _refuse_long_text(name: str, text: str) -> None:
+    if error := text_too_long(name, text):
+        raise HTTPException(status_code=413, detail=error)
+
+
+class _LimitRequestBody:
+    """Answer 413 once a body passes the limit. Counting also covers a body
+    sent in chunks, which has no Content-Length."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        received = 0
+
+        async def receive_within_limit():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > MAX_REQUEST_BYTES:
+                raise HTTPException(
+                    status_code=413, detail=f"The request body is over {MAX_REQUEST_BYTES} bytes."
+                )
+            return message
+
+        await self.app(scope, receive_within_limit, send)
+
+
 def create_app() -> FastAPI:
     runtime = runtime_info()
     app = FastAPI(
@@ -193,6 +231,8 @@ def create_app() -> FastAPI:
         version=__version__,
         lifespan=lifespan,
     )
+    # Added before authentication, so it runs after it: a refused caller's body is never read.
+    app.add_middleware(_LimitRequestBody)
 
     @app.middleware("http")
     async def authenticate_request(request: Request, call_next):
@@ -242,6 +282,7 @@ def create_app() -> FastAPI:
         """Preview completion checks without starting an agent."""
         import time
         start = time.monotonic()
+        _refuse_long_text("goal", req.goal)
         try:
             data = plan(req.goal, requirements=req.requirements)
         except ValueError as exc:
@@ -253,6 +294,7 @@ def create_app() -> FastAPI:
         """Run the Blackreach agent with a goal."""
         import time
         start = time.time()
+        _refuse_long_text("goal", req.goal)
         options = {}
         try:
             if req.requirements is not None:
@@ -295,6 +337,7 @@ def create_app() -> FastAPI:
         """Search the web."""
         import time
         start = time.time()
+        _refuse_long_text("query", req.query)
         try:
             result = await asyncio.to_thread(
                 search, req.query, max_results=req.num_results
@@ -310,6 +353,8 @@ def create_app() -> FastAPI:
                 },
                 elapsed_ms=elapsed,
             )
+        except SearchUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 
@@ -318,6 +363,7 @@ def create_app() -> FastAPI:
         """Download files matching a query."""
         import time
         start = time.time()
+        _refuse_long_text("query", req.query)
         try:
             criteria = RunRequirements(minimum_files=req.count, expected_type=req.expected_type, sha256=req.sha256)
         except ValueError as exc:
