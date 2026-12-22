@@ -70,23 +70,48 @@ without the Python client.
 
 ### Pages on a private network
 
-A redirect, a click or a script can take a page to a private address the
-agent did not ask for. The agent reads only through an adapter that can tie
-a read to the page it checked, which today is Playwright. It checks the page
-before and after each read, and a refused page is blanked and its content
-dropped. A refused page stays refused until another document replaces it.
+The agent may read a private-network page only when the caller's own start
+address is private. The start address is the `start_url` of the run, an
+address in the goal, or the search page the planner chose. The model, page
+text and a checkpoint cannot add to it.
+
+**Before a visit.** Every visit of the agent goes through `Agent._goto`. Any
+address other than the start address is looked up first, and a private one or
+one that does not resolve fails the step before the browser connects. The
+model is told why and the run goes on. A resumed run whose saved page is
+refused goes on from its start page.
+
+**After a visit.** A redirect, a click or a script can still take a page to a
+private address. The request has then been sent, and the check stops the
+answer from being read. The agent reads only through an adapter that can tie
+a read to the page it checked. It judges the page before the first read of a
+step, after it, again after the last read and before the prompt is built, and
+after each action. A refused page is left and its content dropped. A refused
+page stays refused until another document replaces it. Playwright leaves the
+page for a blank one, and the run ends at the next step because no page is
+left to read. StarSearch goes back to the page before it.
+
+**Screenshots.** Both adapters judge the page before and after the capture and
+write the file only then. A refusal also removes an older image at that path.
+
+**Downloads.** A download address may never be private, also when the start
+address is. A direct fetch judges the name, and then the IP it connected to
+before it sends the request, for each redirect too. Through a proxy from the
+environment only the name is judged. A download the browser makes itself is
+judged by the name of its final address, not by the IP that served it.
 
 | Adapter | What is judged |
 | --- | --- |
 | Playwright with Chromium | Every main-frame document since the last check, by its address and, on a direct connection, by the IP Chromium reports for the server that sent it. Documents and servers are joined by Chromium's loader id over a CDP session. |
 | Playwright with Firefox or WebKit | These browsers have no CDP, so no server address. On a direct connection every web page is refused. Use Chromium, or a proxy, where only the address is judged. |
-| StarSearch | The location after each navigation. The daemon's egress gateway refuses private addresses before it connects (StarSearch change 946). Each check also records the daemon's id for the document it judged. Every agent read (HTML, address, title, script) names that id, and the daemon refuses a read from any other document. A refused read is dropped and the page is judged again. A daemon whose `status` does not list `document_id` is not read at all. |
+| StarSearch | The location after each navigation. One that cannot be read is asked for again for up to five seconds and then counts as private. The daemon's egress gateway refuses private addresses before it connects (StarSearch change 946). Each check also records the daemon's id for the document it judged. Every agent read (HTML, address, title, script) names that id, and the daemon refuses a read from any other document. A refused read is dropped and the page is judged again. A daemon whose `status` does not list `document_id` is not read at all. |
 
 Two answers of the StarSearch daemon end a step, and the run goes on. Both
 need the StarSearch client from change 991, which gives each an error of its
-own. With an older client they are failed commands like any other.
+own. With an older client they are failed commands like any other, except a
+failed connection, which every client reports.
 
-- **The daemon closed the session.** The hand lets the session go and the
+- **The daemon closed the session, or the connection to it failed.** The hand lets the session go and the
   step fails with "The browser daemon closed the session". The address of a
   closed session is not judged: it cannot be read at all, and that says
   nothing about a private page. The next step opens a new session and judges
@@ -96,8 +121,9 @@ own. With an older client they are failed commands like any other.
   text that says the address is a file and that the download action gets it.
 
 Behind a proxy the server address is the proxy's, so only the address is
-judged. A page the caller asked for on a private address, such as a local
-test page, is allowed, and so are pages it leads to.
+judged. A start page on a private address, such as a local test page, is
+allowed, and so are private pages it leads to. Once the run is on a public
+page, a redirect or a click from there to a private page is refused again.
 
 See [setup and live browser checks](START_HERE.md) to verify a particular
 installation. Two launchers can point to different checkouts even when their

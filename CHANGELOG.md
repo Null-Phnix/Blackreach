@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- The agent opens a private-network address only when the caller's own start address is private. An address the model picks is refused before the visit, and the run goes on.
+- A resumed run no longer reopens a saved private page its start address does not allow. It goes on from the start page.
+- The page is judged again after the last read of a step and after each action, so a page that moved to a private address is not sent to the model or kept.
+- A screenshot of a private page the caller did not ask for is refused and no file is kept, on both browser backends.
+- Direct downloads check the server they connected to before they send the request, also after each redirect.
+- A lost connection to the StarSearch daemon ends the step with the closed-session error and no longer reads as a private page.
+
 ### 5.0.0-beta.3 local engine candidate, October 8, 2026
 
 - Keep interactive navigation at its real origin, including lightweight routing.
