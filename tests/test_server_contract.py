@@ -125,7 +125,8 @@ def test_async_gateway_fails_closed_on_corrupt_job_journal(
     gateway = importlib.reload(gateway)
     client = gateway.app.test_client()
 
-    assert client.get("/health").json["job_store"] == "degraded"
+    health = client.get("/health")
+    assert health.status_code == 503 and health.json["job_store"] == "degraded"
     response = client.post("/browse", json={"goal": "must not enqueue"})
     assert response.status_code == 503
     assert response.json["code"] == "job_store_unavailable"

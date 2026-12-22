@@ -9,6 +9,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `GET /health` on the job gateway answers 503 with `status: "degraded"` while new jobs are refused. It answered 200 and `ok`.
+
+### Fixed
+
+- Text with no UTF-8 form, such as a lone surrogate, no longer breaks the job journal, and jobs are accepted again as soon as a failed journal write succeeds.
+
 ### 5.0.0-beta.3 local engine candidate, October 8, 2026
 
 - Keep interactive navigation at its real origin, including lightweight routing.

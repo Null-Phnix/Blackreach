@@ -366,8 +366,11 @@ Blackreach atomically journals retained agent jobs to
 `~/.local/state/blackreach/jobs.json` with mode `0600`. Terminal results remain
 pollable after a service restart. Work interrupted by a crash is recovered as
 an explicit `service_restarted` failure; the server never pretends that an
-in-memory browser run resumed. A corrupt/unwritable journal degrades health and
-rejects new jobs with `job_store_unavailable` instead of overwriting state.
+in-memory browser run resumed. While the journal is corrupt or unwritable,
+`GET /health` answers 503 with `status: "degraded"` and new jobs are rejected
+with `job_store_unavailable`. A failed write is tried again on the next job or
+health check. A corrupt journal is never overwritten: repair or move the file,
+then restart.
 
 ## Runbook
 

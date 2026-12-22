@@ -142,7 +142,10 @@ _STATE_FILE = Path(
         "~/.local/state/blackreach/jobs.json",
     )
 ).expanduser()
-_state_error: str | None = None
+# A journal that could not be read stays refused, so it is never overwritten.
+# A failed write is tried again by the next change or health check.
+_load_error: str | None = None
+_write_error: str | None = None
 try:
     _MAX_RETAINED_JOBS = max(
         10, int(os.environ.get("BLACKREACH_MAX_RETAINED_JOBS", "500"))
@@ -165,9 +168,9 @@ def handle_job_state_error(_error):
 
 def _persist_jobs_locked() -> None:
     """Atomically persist the current job snapshot. Caller holds _jobs_lock."""
-    global _state_error
-    if _state_error:
-        raise JobStateError(_state_error)
+    global _write_error
+    if _load_error:
+        raise JobStateError(_load_error)
 
     temp_path = None
     try:
@@ -182,7 +185,8 @@ def _persist_jobs_locked() -> None:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(temp_path, flags, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2, default=str)
+            # ASCII escapes: a lone surrogate from a page or a caller has no UTF-8 form.
+            json.dump(payload, handle, indent=2, default=str)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, _STATE_FILE)
@@ -196,14 +200,16 @@ def _persist_jobs_locked() -> None:
         finally:
             os.close(directory_descriptor)
     except (OSError, TypeError, ValueError) as exc:
-        _state_error = "agent job journal is not writable"
-        logger.exception("Could not persist Blackreach job state to %s", _STATE_FILE)
+        if _write_error is None:  # Health checks retry, so log only the first failure.
+            logger.exception("Could not persist Blackreach job state to %s", _STATE_FILE)
+        _write_error = "agent job journal is not writable"
         try:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
         except OSError:
             pass
-        raise JobStateError(_state_error) from exc
+        raise JobStateError(_write_error) from exc
+    _write_error = None
 
 
 def _persist_background_update_locked() -> None:
@@ -211,13 +217,13 @@ def _persist_background_update_locked() -> None:
     try:
         _persist_jobs_locked()
     except JobStateError:
-        # Health reports the degraded store. No further work will be dispatched.
+        # Health reports the degraded store. No job starts until a write succeeds.
         pass
 
 
 def _load_jobs() -> None:
     """Load retained results and mark interrupted work explicitly failed."""
-    global _state_error
+    global _load_error
     if not _STATE_FILE.exists():
         return
 
@@ -284,9 +290,9 @@ def _load_jobs() -> None:
         _jobs.update({str(job["job_id"]): job for job in retained})
         if recovered or len(retained) != len(loaded):
             with _jobs_lock:
-                _persist_jobs_locked()
-    except (OSError, ValueError, TypeError, json.JSONDecodeError, JobStateError):
-        _state_error = "agent job journal could not be loaded"
+                _persist_background_update_locked()
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        _load_error = "agent job journal could not be loaded"
         logger.exception("Could not load Blackreach job state from %s", _STATE_FILE)
 
 
@@ -567,20 +573,24 @@ def _can_resume(job: dict) -> bool:
 
 @app.route("/health", methods=["GET"])
 def health():
+    """Answer 503 while new jobs are refused, and 200 otherwise."""
     with _jobs_lock:
+        if _write_error:
+            _persist_background_update_locked()
+        degraded = bool(_load_error or _write_error)
         running = sum(1 for j in _jobs.values() if j["status"] == JobStatus.RUNNING)
         pending = sum(1 for j in _jobs.values() if j["status"] == JobStatus.PENDING)
         retained = len(_jobs)
     return jsonify({
-        "status": "ok",
+        "status": "degraded" if degraded else "ok",
         "service": "blackreach",
         "runtime": _RUNTIME,
         "running": running,
         "pending": pending,
         "retained_jobs": retained,
-        "job_store": "degraded" if _state_error else "ok",
+        "job_store": "degraded" if degraded else "ok",
         "job_store_persistent": True,
-    })
+    }), 503 if degraded else 200
 
 
 @app.route("/jobs", methods=["GET"])
@@ -622,8 +632,8 @@ def pause_job(job_id: str):
     if request.get_json(silent=True) != {} or request.args:
         return jsonify({"error": "send an empty JSON object", "code": "invalid_request"}), 400
     with _jobs_lock:
-        if _state_error:
-            raise JobStateError(_state_error)
+        if _load_error:
+            raise JobStateError(_load_error)
         job = _jobs.get(job_id)
         if job is None:
             return jsonify({"error": "job not found", "code": "job_not_found"}), 404
@@ -654,8 +664,8 @@ def resume_job(job_id: str):
             "code": "invalid_max_steps",
         }), 400
     with _jobs_lock:
-        if _state_error:
-            raise JobStateError(_state_error)
+        if _load_error:
+            raise JobStateError(_load_error)
         parent = _jobs.get(job_id)
         if parent is None:
             return jsonify({"error": "job not found", "code": "job_not_found"}), 404
