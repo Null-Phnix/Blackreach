@@ -1,5 +1,6 @@
 """Archive reader failures are ordinary verification failures, without member details."""
 
+import contextlib
 import io
 import lzma
 import zipfile
@@ -9,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from blackreach import archive_reader, content_verify
 from blackreach.agent_actions import _accept_download
 from blackreach.artifact_files import ArtifactRejectedError, DownloadRoot
 from blackreach.artifact_requirements import ArtifactRequirement
@@ -34,8 +36,19 @@ def document():
     return stream.getvalue()
 
 
+def read_in_this_process(data):
+    """What the archive reader says, without its own process, so that a test can make zipfile fail."""
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        archive_reader.check(
+            io.BytesIO(data), len(data), content_verify._BOMB_UNPACKED_BYTES, content_verify._BOMB_RATIO
+        )
+    return content_verify._facts_said(said.getvalue().encode(), True)
+
+
 def fail_member(monkeypatch, member, error):
     original = zipfile.ZipFile.open
+    monkeypatch.setattr(content_verify, "_read_archive", read_in_this_process)
 
     def read(archive, name, *args, **kwargs):
         if getattr(name, "filename", name) == member:

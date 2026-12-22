@@ -83,14 +83,6 @@ def test_an_archive_of_seventy_thousand_small_files_is_kept(agent):
     assert _kept(agent, result, path)
 
 
-def test_a_bomb_is_refused_for_its_ratio_before_any_of_it_is_unpacked(agent, monkeypatch):
-    bomb = _zip({"zeros.bin": b"\0" * (64 * MB)})
-    monkeypatch.setattr(zipfile.ZipFile, "open", Mock(side_effect=AssertionError("an entry was unpacked")))
-    result, path = _save(agent, bomb)
-    assert _refused(agent, result, path) and result["reason"] == "unknown"
-    assert "was not checked" in result["verification"] and "times its own size" in result["verification"]
-
-
 def test_a_damaged_archive_is_refused(agent):
     result, path = _save(agent, _damage(_zip({"a.txt": "notes " * 2000}), b"a.txt"))
     assert _refused(agent, result, path) and result["reason"] == "corrupted"
@@ -102,24 +94,65 @@ def test_a_damaged_entry_at_the_end_of_a_large_archive_is_found_when_the_time_re
     assert _refused(agent, result, path) and result["reason"] == "corrupted"
 
 
-def test_an_archive_that_takes_longer_than_the_time_bound_is_kept_and_says_how_much_was_read(agent, monkeypatch):
-    """Also when the entry that was not reached is damaged: only what was read is known."""
-    members = {f"part{n}.bin": os.urandom(MB // 2) for n in range(3)} | {"last.txt": "the end " * 2000}
-    ticks = iter(range(0, 100_000, 3))  # Each look at the clock is three seconds later.
-    monkeypatch.setattr(content_verify.time, "monotonic", lambda: next(ticks))
-    data = _damage(_zip(members), b"last.txt")
+def test_a_bomb_is_refused_for_its_ratio_and_none_of_it_is_unpacked(agent):
+    bomb = _zip({"zeros.bin": b"\0" * (64 * MB)})
+    facts = content_verify._read_archive(bomb)
+    assert facts["ended"] == "bomb" and "read" not in facts and "done" not in facts
+    result, path = _save(agent, bomb)
+    assert _refused(agent, result, path) and result["reason"] == "unknown"
+    assert "was not checked" in result["verification"] and "times its own size" in result["verification"]
+
+
+SLOW_READER = """
+import json, sys, time
+print(json.dumps({"entries": 4, "unpacked": 10, "mimetype": "missing", "container": False, "content": False}), flush=True)
+%s
+time.sleep(600)
+"""
+
+
+@pytest.fixture
+def slow_reader(tmp_path, monkeypatch):
+    """A reader that lists the archive and then never ends, so that it is ended from outside."""
+    def install(after_the_list=""):
+        script = tmp_path / "slow_reader.py"
+        script.write_text(SLOW_READER % after_the_list)
+        monkeypatch.setattr(content_verify, "_READER", script)
+        monkeypatch.setattr(content_verify, "_MAX_CHECK_SECONDS", 2.0)
+
+    return install
+
+
+def test_an_archive_whose_reading_is_ended_at_the_time_limit_is_kept_and_says_how_much_was_read(agent, slow_reader):
+    slow_reader('print(json.dumps({"read": 1}), flush=True)')
+    data = _zip({f"part{n}.bin": os.urandom(1000) for n in range(4)})
     verdict = ContentVerifier().verify_data(data, expected_type=content_verify.FileType.ZIP)
-    assert "read 5 s of it, not all (1 of 4 entries)" in verdict.message
+    assert verdict.message == "ZIP archive appears valid, read 2 s of it, not all (1 of 4 entries)"
     result, path = _save(agent, data)
     assert _kept(agent, result, path)
 
 
-def test_an_archive_that_lists_more_entries_than_the_bound_is_refused_and_its_list_is_never_read(agent, monkeypatch):
-    monkeypatch.setattr(content_verify, "_MAX_ARCHIVE_ENTRIES", 60_000)
-    data = _zip({f"src/{n}.txt": "x" for n in range(70_000)}, zipfile.ZIP_STORED)  # Its count is in a ZIP64 record.
-    monkeypatch.setattr(content_verify.zipfile, "ZipFile", Mock(side_effect=AssertionError("the list was read")))
-    result, path = _save(agent, data)
-    assert _refused(agent, result, path) and "lists more than 60000 entries" in result["verification"]
+def test_an_archive_whose_list_is_not_read_in_time_is_not_checked(agent, slow_reader, monkeypatch):
+    slow_reader()
+    monkeypatch.setattr(content_verify, "_MAX_CHECK_SECONDS", 0.0)  # Ended before it says anything.
+    result, path = _save(agent, _zip({"a.txt": "notes " * 2000}))
+    assert _refused(agent, result, path) and "its list could not be read" in result["verification"]
+
+
+def test_a_list_of_entries_that_needs_too_much_memory_is_not_checked(agent, monkeypatch):
+    """Whatever the archive declares: the list is read under the limit, and empty entries count too."""
+    monkeypatch.setattr(content_verify, "_READER_MEMORY_MB", 48)
+    result, path = _save(agent, _zip({f"{n}": "" for n in range(70_000)}, zipfile.ZIP_STORED))
+    assert _refused(agent, result, path) and "MB of memory" in result["verification"]
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_an_entry_whose_method_unpacks_a_whole_block_at_once_stays_under_the_memory_limit(monkeypatch, method):
+    monkeypatch.setattr(content_verify, "_READER_MEMORY_MB", 64)
+    data = _zip({"zeros.bin": b"\0" * (200 * MB)}, method)
+    verdict = ContentVerifier().verify_data(data, expected_type=content_verify.FileType.ZIP)
+    assert (verdict.status.value, "MB of memory" in verdict.message) in {("unknown", True), ("valid", False)}
+    assert content_verify._read_archive(data)["ended"] in ("memory", "done")
 
 
 def _epub(extra: dict) -> bytes:
@@ -135,10 +168,8 @@ def test_a_large_book_is_kept_and_a_book_that_is_a_bomb_is_refused(agent):
     assert result.get("skipped") is True and not path.exists() and "times its own size" in result["verification"]
 
 
-def test_a_book_whose_first_part_is_damaged_is_refused_whatever_the_time(agent, monkeypatch):
+def test_a_book_whose_first_part_is_damaged_is_refused(agent):
     agent._current_goal = "Download the EPUB"
-    ticks = iter(range(0, 100_000, 3))
-    monkeypatch.setattr(content_verify.time, "monotonic", lambda: next(ticks))
     book = _damage(_epub({f"image{n}.jpg": os.urandom(MB // 2) for n in range(3)}), b"META-INF/container.xml")
     result, path = _save(agent, book, "epub")
     assert _refused(agent, result, path) and result["reason"] == "corrupted"

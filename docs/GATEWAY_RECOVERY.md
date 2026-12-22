@@ -100,8 +100,10 @@ can change. The files can contain private goals, URLs, results and screenshots.
 The gateway closes the `_shots` folder to other users of the machine (`0700`),
 and the memory database and each screenshot too (`0600`), also when they
 exist. The download folder itself keeps the mode you gave it, so another
-program can still read the files a job saved. A file of another user is used as it is, and
-the log says so. The folder of the memory database is left as it is, because
+program can still read the files a job saved. A file or folder of another user, or a link in the place of a
+file, stops the gateway or the job with an error that names the path. On a
+file system that keeps no access rights the log says so once and the work
+goes on. The folder of the memory database is left as it is, because
 by default it is the folder the gateway was started in.
 
 A job may not start on a private address such as `http://127.0.0.1:8080/`,

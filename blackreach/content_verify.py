@@ -10,13 +10,13 @@ Validates downloaded content to ensure it matches expectations:
 """
 
 import hashlib
-import io
+import json
 import re
 import struct
-import time
+import subprocess
+import sys
+import tempfile
 import unicodedata
-import zipfile
-from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -65,23 +65,6 @@ class VerificationResult:
     confidence: float = 1.0  # 0-1, how confident we are
 
 
-# The ZIP reader and its compression codecs use different exception types.
-# RuntimeError covers encrypted entries and unsupported compression methods.
-_ARCHIVE_ERRORS = (
-    zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, OSError, EOFError,
-    ValueError, KeyError, OverflowError, struct.error,
-)
-# Like zipfile itself, allow Python installations without optional codecs.
-with suppress(ImportError):
-    import lzma
-
-    _ARCHIVE_ERRORS += (lzma.LZMAError,)
-with suppress(ImportError):
-    import zlib
-
-    _ARCHIVE_ERRORS += (zlib.error,)
-
-
 def _unreadable_archive(kind: FileType) -> VerificationResult:
     """Archive diagnostics may contain private or untrusted member names."""
     return VerificationResult(
@@ -92,24 +75,19 @@ def _unreadable_archive(kind: FileType) -> VerificationResult:
     )
 
 
-# What one archive may cost to check. A web page chose the file, and a small one
-# can unpack to gigabytes or list hundreds of thousands of entries.
-# zipfile keeps about 700 bytes for each entry it lists. No ordinary source
-# archive or data set comes near this many.
-_MAX_ARCHIVE_ENTRIES = 200_000
-_MAX_DIRECTORY_BYTES = 64 * 1024 * 1024
+# What one archive may cost to check. A web page chose the file, so
+# archive_reader.py reads it in a process of its own, with this much memory
+# and this much time. zipfile keeps about 700 bytes for each entry it lists,
+# so the memory also bounds the list.
+_READER = Path(__file__).with_name("archive_reader.py")
+_READER_MEMORY_MB = 512
+_MAX_CHECK_SECONDS = 5.0
 # A large archive is ordinary. One that is large and unpacks to far more than
 # its own size is not: text, logs and CSV files measured between 3 and 10
 # times, a log of one repeated line 170 times, and zeros over 1000 times.
 _BOMB_UNPACKED_BYTES = 512 * 1024 * 1024
 _BOMB_RATIO = 200
-_MAX_CHECK_SECONDS = 5.0
-_READ_BYTES = 1024 * 1024
-_SEARCHED_FOR_THE_END = 65535 + 22  # As far from the end as zipfile looks for the directory.
-
-
-class _ArchiveNotCheckedError(Exception):
-    """The archive is over a bound, so nothing is known about its content."""
+_EPUB_MARK = b"application/epub+zip"
 
 
 def _unchecked_archive(kind: FileType, reason: object) -> VerificationResult:
@@ -122,63 +100,75 @@ def _unchecked_archive(kind: FileType, reason: object) -> VerificationResult:
     )
 
 
-def _declared_directory(data: bytes) -> Optional[Tuple[int, int]]:
-    """How many entries the archive says it lists, and in how many bytes. None when it does not say."""
-    tail = data[-_SEARCHED_FOR_THE_END:]
-    end = tail.rfind(b"PK\x05\x06")
-    if end == -1 or len(tail) < end + 16:
-        return None
-    entries, directory_bytes = struct.unpack_from("<HL", tail, end + 10)
-    if entries != 0xFFFF and directory_bytes != 0xFFFFFFFF:
-        return entries, directory_bytes
-    # The largest values stand for "see the ZIP64 record", whose place is named just before.
-    end += len(data) - len(tail)
-    if end < 20 or data[end - 20:end - 16] != b"PK\x06\x07":
-        return None
-    record = struct.unpack_from("<Q", data, end - 12)[0]
-    if data[record:record + 4] != b"PK\x06\x06" or len(data) < record + 48:
-        return None
-    return struct.unpack_from("<QQ", data, record + 32)
+def _read_archive(data: bytes) -> dict:
+    """What archive_reader.py found out about ``data`` within its memory and the time limit.
 
-
-def _open_archive(data: bytes) -> zipfile.ZipFile:
-    """Open an archive whose list of entries is small enough to keep in memory.
-
-    zipfile reads the whole list when it opens the file, so what the file
-    declares for it is judged first. Raises _ArchiveNotCheckedError over the bound.
+    The facts of all its lines, in one dict. ``ended`` says how it ended:
+    "done", "damaged", "bomb", "memory", "time", or "failed" when it said nothing.
     """
-    declared = _declared_directory(data)
-    if declared and (declared[0] > _MAX_ARCHIVE_ENTRIES or declared[1] > _MAX_DIRECTORY_BYTES):
-        raise _ArchiveNotCheckedError(f"it lists more than {_MAX_ARCHIVE_ENTRIES} entries")
-    return zipfile.ZipFile(io.BytesIO(data))
+    command = [
+        sys.executable, "-I", "-S", str(_READER),
+        str(_READER_MEMORY_MB), str(_BOMB_UNPACKED_BYTES), str(_BOMB_RATIO),
+    ]
+    with tempfile.TemporaryFile() as archive:
+        archive.write(data)
+        archive.seek(0)
+        reader = subprocess.Popen(command, stdin=archive, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            said, _ = reader.communicate(timeout=_MAX_CHECK_SECONDS)
+            in_time = True
+        except subprocess.TimeoutExpired:
+            reader.kill()
+            said, _ = reader.communicate()
+            in_time = False
+        finally:
+            if reader.poll() is None:  # Ctrl-C, or any other way out: the reader does not outlive the check.
+                reader.kill()
+                reader.wait()
+    return _facts_said(said, in_time)
 
 
-def _read_entries(archive: zipfile.ZipFile, packed_bytes: int) -> str:
-    """Read the entries as testzip() does, for at most the time bound. Returns what to say about it.
+def _facts_said(said: bytes, in_time: bool) -> dict:
+    """The facts of the reader's lines in one dict, and how it ended."""
+    facts: dict = {}
+    for line in said.splitlines():
+        try:
+            facts.update(json.loads(line))
+        except ValueError:
+            break  # The line that was being written when the process was ended.
+    ended = next((name for name in ("done", "damaged", "bomb", "memory") if name in facts), None)
+    facts["ended"] = ended or ("failed" if in_time or "entries" not in facts else "time")
+    return facts
 
-    "" when every entry read well, else how much was read. A damaged entry
-    raises one of _ARCHIVE_ERRORS. Raises _ArchiveNotCheckedError for an
-    archive that is large and unpacks to far more than its own size.
+
+def _judge_archive(data: bytes, kind: FileType) -> Tuple[Optional[VerificationResult], dict, str]:
+    """Read an archive in its own process. A refusal or None, the facts, and what to say when not all was read."""
+    facts = _read_archive(data)
+    ended = facts["ended"]
+    if ended == "damaged":
+        return _unreadable_archive(kind), facts, ""
+    if ended == "bomb":
+        return _unchecked_archive(kind, facts["bomb"]), facts, ""
+    if ended == "memory":
+        reason = f"reading it takes more than the {_READER_MEMORY_MB} MB of memory that an archive may take"
+        return _unchecked_archive(kind, reason), facts, ""
+    if ended == "failed":
+        return _unchecked_archive(kind, f"its list could not be read in {_MAX_CHECK_SECONDS:g} seconds"), facts, ""
+    if ended == "time":
+        not_all = f"read {_MAX_CHECK_SECONDS:g} s of it, not all ({facts.get('read', 0)} of {facts['entries']} entries)"
+        return None, facts, not_all
+    return None, facts, ""
+
+
+def _starts_as_epub(data: bytes) -> bool:
+    """Whether the first entry is the uncompressed "mimetype" of a book, as the format asks.
+
+    Read from the first header alone: the list of an archive is only ever read by archive_reader.py.
     """
-    entries = archive.infolist()
-    # zipfile gives no more of an entry than the size it declares, so this sum holds.
-    unpacked = sum(entry.file_size for entry in entries)
-    if unpacked > _BOMB_UNPACKED_BYTES and unpacked > _BOMB_RATIO * packed_bytes:
-        raise _ArchiveNotCheckedError(
-            f"it unpacks to {unpacked // (1024 * 1024)} MB, {unpacked // max(packed_bytes, 1)} times its own size"
-        )
-    end = time.monotonic() + _MAX_CHECK_SECONDS
-    for number, entry in enumerate(entries):
-        with archive.open(entry) as member:
-            while member.read(_READ_BYTES):
-                if time.monotonic() > end:
-                    return f"read {_MAX_CHECK_SECONDS:g} s of it, not all ({number} of {len(entries)} entries)"
-    return ""
-
-
-def _epub_mimetype(archive: zipfile.ZipFile) -> bool:
-    with archive.open("mimetype") as marker:
-        return marker.read(64).strip().lower() == b"application/epub+zip"
+    if len(data) < 30 or data[26:28] != b"\x08\x00" or data[30:38] != b"mimetype":
+        return False
+    start = 38 + struct.unpack_from("<H", data, 28)[0]
+    return data[start:start + 64].strip().lower().startswith(_EPUB_MARK)
 
 
 # Magic byte signatures for file types
@@ -424,14 +414,8 @@ class ContentVerifier:
 
         # Check for EPUB (ZIP file with mimetype as first file)
         if data[:2] == b'PK':
-            try:
-                with _open_archive(data) as archive:
-                    if "mimetype" in archive.namelist() and _epub_mimetype(archive):
-                        return FileType.EPUB
-            except (*_ARCHIVE_ERRORS, _ArchiveNotCheckedError):
-                # Detection is tentative. Full verification rejects unreadable archives.
-                pass
-            return FileType.ZIP
+            # Detection is tentative. Full verification reads the archive.
+            return FileType.EPUB if _starts_as_epub(data) else FileType.ZIP
 
         # MOBI and AZW3 are Palm databases. "BOOKMOBI" is the type/creator
         # pair at offset 60, not a header at byte 0.
@@ -670,38 +654,27 @@ class ContentVerifier:
 
     def _verify_epub(self, data: bytes, expected_type: FileType) -> VerificationResult:
         """Verify EPUB file integrity."""
-        try:
-            with _open_archive(data) as archive:
-                namelist = archive.namelist()
-                if "mimetype" not in namelist:
-                    return VerificationResult(
-                        status=VerificationStatus.CORRUPTED,
-                        file_type=FileType.EPUB,
-                        detected_type=FileType.ZIP,
-                        message="EPUB missing mimetype file",
-                        confidence=0.8,
-                    )
-                if not _epub_mimetype(archive):
-                    return VerificationResult(
-                        status=VerificationStatus.WRONG_FORMAT,
-                        file_type=FileType.EPUB,
-                        detected_type=FileType.ZIP,
-                        message="ZIP file does not have EPUB mimetype",
-                    )
-                # Member names alone cannot establish that a chapter is readable.
-                # The part every reader opens first is read whole, whatever the time.
-                if "META-INF/container.xml" in namelist:
-                    if archive.getinfo("META-INF/container.xml").file_size > _READ_BYTES:
-                        return _unreadable_archive(FileType.EPUB)
-                    archive.read("META-INF/container.xml")
-                not_all = _read_entries(archive, len(data))
-        except _ArchiveNotCheckedError as not_checked:
-            return _unchecked_archive(FileType.EPUB, not_checked)
-        except _ARCHIVE_ERRORS:
-            return _unreadable_archive(FileType.EPUB)
+        refusal, facts, not_all = _judge_archive(data, FileType.EPUB)
+        if refusal:
+            return refusal
+        if facts["mimetype"] == "missing":
+            return VerificationResult(
+                status=VerificationStatus.CORRUPTED,
+                file_type=FileType.EPUB,
+                detected_type=FileType.ZIP,
+                message="EPUB missing mimetype file",
+                confidence=0.8,
+            )
+        if facts["mimetype"] != "epub":
+            return VerificationResult(
+                status=VerificationStatus.WRONG_FORMAT,
+                file_type=FileType.EPUB,
+                detected_type=FileType.ZIP,
+                message="ZIP file does not have EPUB mimetype",
+            )
 
         # Check for META-INF/container.xml (required)
-        if 'META-INF/container.xml' not in namelist:
+        if not facts["container"]:
             return VerificationResult(
                 status=VerificationStatus.CORRUPTED,
                 file_type=FileType.EPUB,
@@ -711,8 +684,7 @@ class ContentVerifier:
             )
 
         # Check for content files
-        content_files = [n for n in namelist if n.endswith(('.xhtml', '.html', '.xml', '.opf'))]
-        if not content_files:
+        if not facts["content"]:
             return VerificationResult(
                 status=VerificationStatus.CORRUPTED,
                 file_type=FileType.EPUB,
@@ -725,18 +697,14 @@ class ContentVerifier:
             file_type=FileType.EPUB,
             detected_type=FileType.EPUB,
             message="EPUB structure appears valid" + (f", {not_all}" if not_all else ""),
-            details={"size": len(data), "files": len(namelist)}
+            details={"size": len(data), "files": facts["entries"]}
         )
 
     def _verify_zip(self, data: bytes, expected_type: FileType) -> VerificationResult:
         """Verify ZIP file integrity."""
-        try:
-            with _open_archive(data) as archive:
-                not_all = _read_entries(archive, len(data))
-        except _ArchiveNotCheckedError as not_checked:
-            return _unchecked_archive(FileType.ZIP, not_checked)
-        except _ARCHIVE_ERRORS:
-            return _unreadable_archive(FileType.ZIP)
+        refusal, _facts, not_all = _judge_archive(data, FileType.ZIP)
+        if refusal:
+            return refusal
 
         return VerificationResult(
             status=VerificationStatus.VALID,

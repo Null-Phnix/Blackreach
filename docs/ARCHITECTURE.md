@@ -103,8 +103,11 @@ address and one that is not http or https, and connects to the address it
 judged, so a name that answers differently the second time (DNS rebinding)
 changes nothing. Only the host and port of a private start address pass
 unjudged. Your own proxy, when one is set, comes after it: the name is judged
-on this machine and the connection then goes to your proxy, which looks it up
-again. WebRTC may not send UDP past the proxy. A plain HTTP request opens its
+on this machine, and your proxy is given the address that was judged and not
+the name, as `CONNECT` to the number, a SOCKS5 request for the number, or a
+plain request with the number in its address and the name in `Host`. TLS still
+names the site. A proxy that takes only names does not work this way, and the
+log says so. Its login is sent only to the proxy. WebRTC may not send UDP past the proxy. A plain HTTP request opens its
 own connection through the guard. An HTTPS connection is judged once.
 
 The guard does not stand before a Chrome that Blackreach attaches to over CDP.
