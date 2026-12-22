@@ -115,3 +115,32 @@ def test_the_gateway_does_not_start_with_a_setting_it_cannot_read(gateway, capsy
     with pytest.raises(SystemExit):
         gateway("127.0.0.1")
     assert "BLACKREACH_LOCAL_STARTS" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("setting", [
+    "127.0.0.1/admin:9000", "user@127.0.0.1:8080", "127.0.0.1:8080/x", "127.0.0.1:8080?a=1", "127.0.0.1:8080#f",
+    "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:99999", "http://127.0.0.1:8080", "127.0.0.1:80:90", "[::1]", "::1:8080",
+])
+def test_a_setting_is_a_host_and_a_port_and_nothing_else(setting):
+    with pytest.raises(ValueError, match="not a private host and port"):
+        read_local_starts(setting)
+
+
+def test_a_setting_names_exactly_the_port_that_was_written():
+    assert read_local_starts("127.0.0.1:8080, [::1]:3000 ,localhost:65535") == {
+        "127.0.0.1:8080", "[::1]:3000", "localhost:65535",
+    }
+
+
+@pytest.mark.parametrize("url", ["ftp://127.0.0.1:8080/x", "gopher://127.0.0.1:8080/", "ws://127.0.0.1:8080/"])
+def test_a_local_start_opens_its_host_and_port_for_http_only(url):
+    with pytest.raises(PrivateNetworkError, match="only http: and https:"):
+        refuse_private_visit(url, START)
+    with pytest.raises(PrivateNetworkError):
+        refuse_private_visit(url, url)
+
+
+@pytest.mark.parametrize("landed", ["http://127.0.0.1:99999/", "http://[::1/", "http://127.0.0.1:0/", "http://%zz:80/"])
+def test_a_landing_whose_address_cannot_be_read_is_refused_from_a_public_start(landed):
+    assert is_private_landing(landed, "https://8.8.8.8/start") is True
+    assert is_private_landing(landed, "") is True

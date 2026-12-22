@@ -174,14 +174,19 @@ def _names_private_host(url: str) -> bool:
 
 
 def _endpoint(url: str) -> str:
-    """The host and port a URL leads to, as ``127.0.0.1:8080`` or ``[::1]:8080``. "" when it names none."""
+    """The host and port an http(s) URL leads to, as ``127.0.0.1:8080`` or ``[::1]:8080``.
+
+    "" for any other scheme, and when it names no host or no port that exists.
+    Callers compare endpoints, so "" must never count as equal to "".
+    """
     try:
         parsed = urllib.parse.urlparse(url)
-        port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme.lower())
+        default = {"http": 80, "https": 443}.get(parsed.scheme.lower())
+        port = default if parsed.port is None else parsed.port
     except ValueError:
         return ""
     host = _spelled_host(url)
-    if not host or port is None:
+    if not host or default is None or not 1 <= port <= 65535:
         return ""
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
@@ -197,6 +202,9 @@ def local_endpoint(url: object) -> str:
     return _endpoint(url)
 
 
+_HOST_AND_PORT = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):(?P<port>\d{1,5})")
+
+
 def read_local_starts(setting: str) -> frozenset[str]:
     """The hosts and ports an operator lets a service start on, from ``host:port,host:port``.
 
@@ -205,8 +213,11 @@ def read_local_starts(setting: str) -> frozenset[str]:
     """
     starts = set()
     for entry in filter(None, (part.strip() for part in setting.split(","))):
-        endpoint = local_endpoint(f"http://{entry}/") if re.fullmatch(r".+:\d+", entry) else ""
-        if not endpoint:
+        # A host and a port and nothing else: a path or a login before the
+        # number would name another endpoint than the one that was written.
+        written = _HOST_AND_PORT.fullmatch(entry)
+        endpoint = local_endpoint(f"http://{entry}/") if written else ""
+        if not endpoint or endpoint.rpartition(":")[2] != str(int(written["port"])):
             raise ValueError(f"{entry!r} is not a private host and port, such as 127.0.0.1:8080")
         starts.add(endpoint)
     return frozenset(starts)
@@ -248,7 +259,8 @@ def is_private_landing(landed_url: str, requested_url: str, peer_address: str | 
     # Judged before the exemption, so a private requested URL cannot pass it.
     if not parsed.hostname:
         return True
-    if local_endpoint(requested_url) == _endpoint(landed_url):
+    requested = local_endpoint(requested_url)
+    if requested and requested == _endpoint(landed_url):
         return False
     if peer_address and peer_is_refused(peer_address):
         return True
@@ -271,7 +283,9 @@ def refuse_private_visit(url: str, start_url: str, local_starts: frozenset[str] 
     """
     start = local_endpoint(start_url)
     is_named = local_starts is None or start in local_starts
-    if start and start == _endpoint(url) and is_named:
+    # The start relaxes which address may be opened, never which protocol.
+    is_web = isinstance(url, str) and urllib.parse.urlsplit(url).scheme.lower() in ("http", "https")
+    if start and start == _endpoint(url) and is_named and is_web:
         return
     try:
         _is_ssrf_safe(url)
