@@ -14,6 +14,7 @@ Memory system:
 import json
 import logging
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1750,8 +1751,10 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         # Format action history for context
         action_history = self._format_action_history()
 
-        # Build prompt with new format
+        # A page can write "== GOAL ==" in its text. It cannot guess the token
+        # of this one prompt, so it cannot pose as a heading.
         prompt = self.prompts["react"].format(
+            token=secrets.token_hex(8),
             goal=goal,
             url=url,
             title=title,
