@@ -59,6 +59,11 @@ def read(goal):
         # A format belongs to the title before it, a plural one to the whole list.
         ("Download Dune (EPUB) and Emma (PDF)", [(1, "epub"), (1, "pdf")], 2),
         ('Download "Dune" as EPUB and "Emma" as PDF', [(1, "epub"), (1, "pdf")], 2),
+        ("Download Dune as EPUB and Emma as EPUB", [(1, "epub"), (1, "epub")], 2),
+        ("Download Dune as EPUB and Emma as PDF", [(1, "epub"), (1, "pdf")], 2),
+        ("Download Attention as PDF and BERT as PDF", [(1, "pdf"), (1, "pdf")], 2),
+        ("Save Hamlet as PDF and Macbeth as PDF", [(1, "pdf"), (1, "pdf")], 2),
+        ("Download Pride and Prejudice as EPUB", [(1, "epub")], OPEN),
         ("Get the 2023 and 2024 reports as PDFs", [(1, "pdf"), (1, "pdf")], 2),
         ("Download the report, version 3, as PDF", [(1, "pdf")], 1),
         # After a topic or a source, a new item needs its own article or number.

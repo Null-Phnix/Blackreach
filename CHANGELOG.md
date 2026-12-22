@@ -35,6 +35,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Reading a site's `robots.txt` stops at 512 KB or 5 seconds in all, whichever comes first.
 - `get_page` and `POST /v1/page` return the page's visible text, its links with whole absolute addresses, and its images with alt text. They returned empty fields before, and on Playwright the browser was never started. A page that shows nothing is now an error, and a page that looks like a bot check has `challenge` set.
 - Read a download goal as one list of requested files. "The Windows 11 PDF" is one file, "both papers" is two, and "2 PDFs and 3 EPUBs" needs its own files for each format. `minimum_files` from the caller now replaces the number read from the goal, and `unmatched_names` reports requested names that no saved file carries.
+- Unquoted titles listed with a format, such as "Download Dune as EPUB and Emma as EPUB", now ask for each file. The run used to finish after the first one.
 - File counts written as words, ranges and numbers with separators are read correctly in download goals.
 - Downloads saved under a linked parent folder can be verified, and a text file that quotes an "unavailable" error is no longer rejected.
 - Model replies with null fields, leading text or a plain string action are accepted.
