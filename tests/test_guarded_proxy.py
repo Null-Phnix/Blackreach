@@ -227,10 +227,11 @@ def test_a_refused_page_over_https_is_named_as_private(hand, monkeypatch):
 # ── The caller's own proxy ────────────────────────────────────────────────────
 
 def _headers(client) -> bytes:
-    """Read from ``client`` up to the end of the headers. EOFError when the stream ends first, and at most 5 seconds."""
-    client.settimeout(5)
+    """Read from ``client`` up to the end of the headers, in 5 seconds in all. EOFError when the stream ends first."""
+    until = time.monotonic() + 5
     head = b""
     while b"\r\n\r\n" not in head:
+        client.settimeout(max(until - time.monotonic(), 0.001))
         more = client.recv(4096)
         if not more:
             raise EOFError("The stream ended before the end of the headers")
@@ -239,10 +240,11 @@ def _headers(client) -> bytes:
 
 
 def _exactly(client, count) -> bytes:
-    """Read ``count`` bytes. EOFError when the stream ends first."""
-    client.settimeout(5)
+    """Read ``count`` bytes, in 5 seconds in all. EOFError when the stream ends first."""
+    until = time.monotonic() + 5
     data = b""
     while len(data) < count:
+        client.settimeout(max(until - time.monotonic(), 0.001))
         more = client.recv(count - len(data))
         if not more:
             raise EOFError("The stream ended in the middle")

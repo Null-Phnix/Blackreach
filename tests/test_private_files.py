@@ -210,25 +210,35 @@ def test_a_file_system_without_rights_does_not_stop_the_work_and_is_named_once(t
 
 # ── Which folder is safe: one rule ────────────────────────────────────────────
 
+ME, SOMEBODY = 4001, 4002
+
+
 @pytest.fixture
 def folders(monkeypatch):
-    """Say who owns a folder and whether its group is the user's alone, without being root."""
+    """Say who owns a folder and whether its group is the user's alone.
+
+    The user is ME here, whoever runs the tests, so that root gets the same answers.
+    """
     owners, private_groups = {}, {"value": True}
-    real_stat = os.stat
+    runs_this = os.getuid()
 
-    def stat_as(path, *args, **kwargs):
-        info = real_stat(path, *args, **kwargs)
-        owner = owners.get(os.path.realpath(path))
-        if owner is None:
+    def as_owned(info, owner):
+        if owner is None and info.st_uid != runs_this:
             return info
-        return os.stat_result((*info[:4], owner, *info[5:]))
+        return os.stat_result((*info[:4], ME if owner is None else owner, *info[5:]))
 
-    monkeypatch.setattr(os, "stat", stat_as)
+    for name in ("stat", "lstat", "fstat"):
+        def look(path, *args, _real=getattr(os, name), **kwargs):
+            owner = None if isinstance(path, int) else owners.get(os.path.abspath(path))
+            return as_owned(_real(path, *args, **kwargs), owner)
+
+        monkeypatch.setattr(os, name, look)
+    monkeypatch.setattr(os, "geteuid", lambda: ME)
     monkeypatch.setattr(private_files, "_group_is_the_users_alone", lambda _group: private_groups["value"])
 
     class Folders:
         def owned_by(self, path, owner):
-            owners[os.path.realpath(path)] = owner
+            owners[os.path.abspath(path)] = owner
 
         def group_is_shared(self):
             private_groups["value"] = False
@@ -244,15 +254,18 @@ def _folder(tmp_path, name, mode):
 
 
 def _accepted(folder) -> bool:
-    try:
-        private_database(folder / "memory.db")
-        write_private(folder / "shot.png", b"image")
-    except NotPrivateError as refusal:
-        assert str(folder) in str(refusal) or "/" in str(refusal)
-        assert sorted(entry.name for entry in folder.iterdir()) == []
-        return False
-    assert _mode(folder / "memory.db") == 0o600
-    return True
+    """Whether a database and a file may be put in ``folder``. Both are tried, and both must get the same answer."""
+    before, answers = sorted(os.listdir(folder)), []
+    for name, put in (("memory.db", private_database), ("shot.png", lambda path: write_private(path, b"image"))):
+        try:
+            put(folder / name)
+            assert _mode(folder / name) == 0o600
+            answers.append(True)
+        except NotPrivateError:
+            assert sorted(os.listdir(folder)) == before
+            answers.append(False)
+    assert answers[0] is answers[1]
+    return answers[0]
 
 
 @pytest.mark.parametrize("mode", [0o700, 0o755, 0o775])
@@ -280,7 +293,7 @@ def test_a_folder_that_everybody_may_write_to_is_refused_whatever_its_owner_and_
     """Also /tmp itself: there another user can make the name first, or the owner can take it away."""
     shared = _folder(tmp_path, "shared", 0o1777)
     if owner != "the user":
-        folders.owned_by(shared, 0 if owner == "root" else os.getuid() + 1)
+        folders.owned_by(shared, 0 if owner == "root" else SOMEBODY)
     assert _accepted(shared) is False
     plain = _folder(tmp_path, "plain", 0o777)
     assert _accepted(plain) is False
@@ -306,7 +319,7 @@ def test_only_an_ordinary_folder_of_the_user_is_to_be_closed_and_the_command_can
 
 def test_a_folder_of_another_user_is_refused_also_when_nobody_else_may_write_to_it(tmp_path, folders):
     theirs = _folder(tmp_path, "theirs", 0o755)
-    folders.owned_by(theirs, os.getuid() + 1)
+    folders.owned_by(theirs, SOMEBODY)
     with pytest.raises(NotPrivateError, match="belongs to another user"):
         private_database(theirs / "memory.db")
 
@@ -324,7 +337,7 @@ def test_every_folder_above_must_keep_the_name_of_the_folder_below(
     parent = _folder(tmp_path, "parent", parent_mode)
     mine = _folder(parent, "mine", 0o700)
     if parent_owner != "the user":
-        folders.owned_by(parent, 0 if parent_owner == "root" else os.getuid() + 1)
+        folders.owned_by(parent, 0 if parent_owner == "root" else SOMEBODY)
     assert _accepted(mine) is usable
 
 
@@ -364,17 +377,11 @@ class _Account:
         self.pw_name, self.pw_uid, self.pw_gid = name, uid, gid
 
 
-@pytest.mark.parametrize("members, accounts, alone", [
-    ([], [("me", "self", 1000)], True),                                   # A private group, as Debian makes it.
-    (["me"], [("me", "self", 1000), ("root", 0, 0)], True),
-    (["me", "root"], [("me", "self", 1000), ("root", 0, 0)], True),
-    (["bob"], [("me", "self", 1000), ("bob", 2001, 2001)], False),        # Listed as a member.
-    ([], [("me", "self", 1000), ("bob", 2001, 1000)], False),             # Has it as main group.
-    (None, [("me", "self", 1000)], False),                                # A group that is not listed.
-])
-def test_a_group_is_the_users_alone_only_when_the_account_directory_shows_nobody_else(
-    monkeypatch, members, accounts, alone
-):
+_MINE, _ROOT = _Account("me", ME, 1000), _Account("root", 0, 0)
+
+
+def _account_directory(monkeypatch, members, accounts):
+    """``members`` and ``accounts`` are read at each question, so a test can change them."""
     import grp
     import pwd
     from types import SimpleNamespace
@@ -382,12 +389,95 @@ def test_a_group_is_the_users_alone_only_when_the_account_directory_shows_nobody
     def group(_gid):
         if members is None:
             raise KeyError("no such group")
-        return SimpleNamespace(gr_mem=members)
+        return SimpleNamespace(gr_mem=list(members))
 
-    listed = [_Account(name, os.geteuid() if uid == "self" else uid, gid) for name, uid, gid in accounts]
+    monkeypatch.setattr(os, "geteuid", lambda: ME)
     monkeypatch.setattr(grp, "getgrgid", group)
-    monkeypatch.setattr(pwd, "getpwall", lambda: listed)
-    assert private_files._group_is_the_users_alone.__wrapped__(1000) is alone
+    monkeypatch.setattr(pwd, "getpwall", lambda: list(accounts))
+
+
+@pytest.mark.parametrize("members, accounts, alone", [
+    ([], [_MINE], True),                                          # A private group, as Debian makes it.
+    (["me"], [_MINE, _ROOT], True),
+    (["me", "root"], [_MINE, _ROOT], True),
+    (["bob"], [_MINE, _Account("bob", SOMEBODY, 2001)], False),   # Listed as a member.
+    ([], [_MINE, _Account("bob", SOMEBODY, 1000)], False),        # Has it as main group.
+    (None, [_MINE], False),                                       # A group that is not listed.
+    ([], [], False),                                              # An account directory that lists nobody.
+    ([], [_ROOT], False),                                         # One that does not list the user.
+])
+def test_a_group_is_the_users_alone_only_when_the_account_directory_shows_nobody_else(
+    monkeypatch, members, accounts, alone
+):
+    _account_directory(monkeypatch, members, accounts)
+    assert private_files._group_is_the_users_alone(1000) is alone
+
+
+def test_a_group_that_gets_a_member_while_blackreach_runs_is_shared_from_then_on(monkeypatch):
+    members = []
+    _account_directory(monkeypatch, members, [_MINE, _Account("bob", SOMEBODY, 2001)])
+    assert private_files._group_is_the_users_alone(1000) is True
+    members.append("bob")
+    assert private_files._group_is_the_users_alone(1000) is False
+
+
+@pytest.mark.parametrize("swapped", ["the folder", "a folder above"])
+def test_a_folder_that_becomes_a_link_after_it_was_resolved_is_refused(tmp_path, folders, monkeypatch, swapped):
+    """Another user can do that below a folder like /tmp, until the folder there is known to be the user's own."""
+    shared = _folder(tmp_path, "shared", 0o1777)
+    inner = _folder(_folder(shared, "mine", 0o700), "inner", 0o700)
+    elsewhere = _folder(_folder(tmp_path, "elsewhere", 0o700), "inner", 0o700)
+    victim = inner if swapped == "the folder" else inner.parent
+    real_realpath = os.path.realpath
+
+    def swap_after(path, **kwargs):
+        resolved = real_realpath(path, **kwargs)
+        if not victim.is_symlink():
+            victim.rename(tmp_path / "away")
+            victim.symlink_to(elsewhere if swapped == "the folder" else elsewhere.parent)
+        return resolved
+
+    monkeypatch.setattr(os.path, "realpath", swap_after)
+    with pytest.raises(NotPrivateError, match="was replaced"):
+        private_database(inner / "memory.db")
+    assert os.listdir(elsewhere) == []
+
+
+@pytest.mark.parametrize("put", [private_database, lambda path: write_private(path, b"new")])
+def test_two_dots_behind_a_file_lead_nowhere(tmp_path, folders, put):
+    """The system cannot open file/../memory.db, so the memory.db beside the file is not what was meant."""
+    (tmp_path / "file").write_text("a file")
+    (tmp_path / "memory.db").write_bytes(b"old")
+    with pytest.raises(NotADirectoryError):
+        put(os.path.join(tmp_path, "file", "..", "memory.db"))
+    assert (tmp_path / "memory.db").read_bytes() == b"old"
+
+
+def test_a_separator_at_the_end_names_the_same_folder_and_does_not_open_a_link(tmp_path, folders):
+    private_folder(f"{tmp_path}/_shots/")
+    assert os.listdir(tmp_path) == ["_shots"] and os.listdir(tmp_path / "_shots") == []
+    unrelated = _folder(tmp_path, "unrelated", 0o755)
+    os.symlink(unrelated, tmp_path / "link")
+    with pytest.raises(NotPrivateError, match="is a link"):
+        private_folder(f"{tmp_path}/link/")
+    assert _mode(unrelated) == 0o755
+
+
+def test_a_destination_that_cannot_be_looked_at_is_not_replaced(tmp_path, folders, monkeypatch):
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"old")
+    look = os.lstat
+
+    def broken(path, *args, **kwargs):
+        if os.fspath(path) == str(shot):
+            raise OSError(5, "Input/output error")
+        return look(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", broken)
+    with pytest.raises(OSError, match="Input/output error"):
+        write_private(shot, b"new")
+    monkeypatch.undo()
+    assert shot.read_bytes() == b"old" and os.listdir(tmp_path) == ["shot.png"]
 
 
 def _without_posix(monkeypatch):

@@ -15,7 +15,6 @@ network shares, is found out by a trial: a new file made for its owner alone
 shows rights for others there. Then the log says so once and the work goes on.
 """
 
-import functools
 import logging
 import os
 import secrets
@@ -89,13 +88,14 @@ def _is_link(path: _Path) -> bool:
     return os.path.islink(path) or getattr(os.path, "isjunction", lambda _path: False)(path)
 
 
-@functools.lru_cache(maxsize=None)
 def _group_is_the_users_alone(group: int) -> bool:
     """Whether nobody but the user, and root, is in ``group``, by the account directory of the system.
 
     As OpenSSH judges a private group: the group lists no other member, and
-    no other account has it as its main group. A group that is not listed
-    counts as shared.
+    no other account has it as its main group. It counts as shared when it is
+    not listed, or when the account directory does not even list the user.
+    Asked again each time, because a group can get a new member while
+    Blackreach runs.
     """
     import grp
     import pwd
@@ -105,6 +105,8 @@ def _group_is_the_users_alone(group: int) -> bool:
     except KeyError:
         return False
     accounts = pwd.getpwall()
+    if not any(account.pw_uid == os.geteuid() for account in accounts):
+        return False
     trusted = {account.pw_name for account in accounts if account.pw_uid in (0, os.geteuid())}
     has_it_as_main = {account.pw_name for account in accounts if account.pw_gid == group}
     return not (members | has_it_as_main) - trusted
@@ -118,7 +120,9 @@ def _others_may_write(info: os.stat_result) -> bool:
 
 
 def _refuse_folder(folder: str, may_be_sticky: bool) -> None:
-    info = os.stat(folder)
+    info = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode):
+        raise NotPrivateError(f"{folder} was replaced while Blackreach looked at it, so nothing is stored below it")
     if info.st_uid not in (0, os.geteuid()):
         raise NotPrivateError(
             f"{folder} belongs to another user, who can replace what is in it, so Blackreach stores nothing "
@@ -155,30 +159,33 @@ def trusted_folder(path: _Path) -> str:
     Raises NotPrivateError, which names the folder at fault. Without owners
     and rights, as on Windows, only the links are resolved.
     """
-    folder = os.path.realpath(os.path.dirname(path) or ".")
+    given = os.path.dirname(path) or "."
+    folder = os.path.realpath(given)
+    # The system has to reach the same folder. It does not for "file/..", which realpath takes for a folder.
+    if not os.path.samestat(os.stat(given), os.lstat(folder)):
+        raise NotPrivateError(f"{given} was replaced while Blackreach looked at it, so nothing is stored there")
     if not _HAS_RIGHTS:
         return folder
+    # From the root down: once a folder is found safe, nobody can replace the one below it any more.
+    for above in reversed(Path(folder).parents):
+        _refuse_folder(str(above), may_be_sticky=True)
     _refuse_folder(folder, may_be_sticky=False)
-    above = os.path.dirname(folder)
-    while True:
-        _refuse_folder(above, may_be_sticky=True)
-        if above == os.path.dirname(above):
-            return folder
-        above = os.path.dirname(above)
+    return folder
 
 
 def _close_file(path: _Path, has_to_exist: bool) -> None:
     """Close a regular file to other users. Raises NotPrivateError for a link, another kind, or a file that is gone."""
-    if _is_link(path):
-        raise NotPrivateError(f"{path} is a link, so it is not used")
-    if not _HAS_RIGHTS:
-        if os.path.lexists(path) and not os.path.isfile(path):
-            raise NotPrivateError(f"{path} is not a file, so it is not used")
-        if has_to_exist and not os.path.lexists(path):
-            raise NotPrivateError(f"{path} was removed while Blackreach opened it, so it is not used")
-        return
     try:
+        kind = os.lstat(path).st_mode
+        if stat.S_ISLNK(kind):
+            raise NotPrivateError(f"{path} is a link, so it is not used")
+        if not stat.S_ISREG(kind):
+            raise NotPrivateError(f"{path} is not a file, so it is not used")
+        if not _HAS_RIGHTS:
+            return
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except NotPrivateError:
+        raise
     except FileNotFoundError as exc:
         if has_to_exist:
             raise NotPrivateError(f"{path} was removed while Blackreach opened it, so it is not used") from exc
@@ -193,6 +200,12 @@ def _close_file(path: _Path, has_to_exist: bool) -> None:
         os.close(descriptor)
 
 
+def _without_end(path: _Path) -> str:
+    """``path`` without separators at its end. With one, the system follows a link at the end of the path."""
+    text = os.fspath(path)
+    return text.rstrip(os.sep + (os.altsep or "")) or text
+
+
 def private_folder(path: _Path) -> None:
     """Make a folder of Blackreach's own that only its owner can open, also when it exists.
 
@@ -200,8 +213,9 @@ def private_folder(path: _Path) -> None:
     meant, and its rights are not Blackreach's to change. The folder it is in
     must be a trusted one.
     """
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    place = os.path.join(trusted_folder(path), os.path.basename(os.path.normpath(path)))
+    path = _without_end(path)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    place = os.path.join(trusted_folder(path), os.path.basename(path))
     if _is_link(place):
         raise NotPrivateError(f"{place} is a link, so it is not used")
     os.makedirs(place, mode=0o700, exist_ok=True)
@@ -224,6 +238,7 @@ def user_data_folder(path: _Path) -> None:
     rights are not changed, and the log says once when others can open it.
     """
     global _said_open_data_folder
+    path = _without_end(path)
     if not _is_link(path):
         private_folder(path)
         return
@@ -256,11 +271,10 @@ def private_database(path: _Path) -> str:
     if str(path) == ":memory:":
         return ":memory:"
     place = os.path.join(trusted_folder(path), os.path.basename(path))
-    if not _is_link(place):
-        try:
-            os.close(os.open(place, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
-        except FileExistsError:
-            pass
+    try:
+        os.close(os.open(place, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
+    except FileExistsError:
+        pass  # Also for a link, which is judged below.
     _close_file(place, has_to_exist=True)
     for name in (f"{place}-wal", f"{place}-shm", f"{place}-journal"):
         _close_file(name, has_to_exist=False)
@@ -269,9 +283,13 @@ def private_database(path: _Path) -> str:
 
 def _refuse_foreign_destination(place: str) -> None:
     """Raise NotPrivateError when what stands at ``place`` is not a file of the user's own. It stays as it is."""
-    if _is_link(place) or (os.path.lexists(place) and not os.path.isfile(place)):
+    try:
+        info = os.lstat(place)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode):
         raise NotPrivateError(f"{place} is a link or no file, so it is not replaced")
-    if _HAS_RIGHTS and os.path.lexists(place) and os.lstat(place).st_uid != os.geteuid():
+    if _HAS_RIGHTS and info.st_uid != os.geteuid():
         raise NotPrivateError(f"{place} belongs to another user, so it is not replaced")
 
 
