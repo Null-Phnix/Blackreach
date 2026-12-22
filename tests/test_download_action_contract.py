@@ -13,6 +13,8 @@ from blackreach.agent import Agent
 from blackreach.agent_actions import AgentActionsMixin
 from blackreach.content_verify import ContentVerifier, FileType, VerificationStatus
 from blackreach.exceptions import InvalidActionArgsError
+from blackreach.memory import SessionMemory
+from blackreach.run_requirements import RunRequirements
 
 HTML = b"<!DOCTYPE html><html><body>" + b"Article landing page. " * 100 + b"</body></html>"
 # Structural verifier fixture; not a full PDF renderer/conformance fixture.
@@ -640,3 +642,68 @@ def test_truncated_png_is_still_deleted(tmp_path):
     )
     assert result["reason"] == "corrupted"
     assert not path.exists()
+
+
+def agent_with_saved_copy(tmp_path, goal, *, saved_name="1706.03762.pdf"):
+    """An earlier job saved the file. This job fetches the same bytes again."""
+    (tmp_path / saved_name).write_bytes(PDF)
+    fetched = tmp_path / "1706.03762_1.pdf"
+    agent = make_agent(fetched, PDF)
+    agent.config = SimpleNamespace(download_dir=tmp_path)
+    agent.persistent_memory.has_downloaded.side_effect = lambda **kw: True
+    agent.persistent_memory.find_downloads.side_effect = lambda **kw: [
+        {"filename": saved_name, "file_hash": hashlib.sha256(PDF).hexdigest()}
+    ]
+    agent.session_memory = SessionMemory()
+    agent._completion_plan = RunRequirements().resolve(goal)
+    return agent, fetched
+
+
+@pytest.mark.parametrize(
+    ("goal", "url"),
+    [
+        ("Download the papers arXiv 1706.03762 and 1810.04805", "https://arxiv.org/pdf/1706.03762"),
+        ("Download attention.pdf and bert.pdf", "https://example.org/files/attention.pdf"),
+        ("Download the paper about attention", "https://example.org/pdf/7"),
+    ],
+)
+def test_requested_file_saved_by_an_earlier_job_counts(tmp_path, goal, url):
+    agent, fetched = agent_with_saved_copy(tmp_path, goal)
+    result = AgentActionsMixin._execute_action(agent, "download", {"url": url})
+    assert result["reused"] and result["filename"] == "1706.03762.pdf"
+    assert agent.session_memory.downloaded_files == ["1706.03762.pdf"]
+    # The bytes were fetched and compared. The address alone proves nothing.
+    agent.hand.download_link.assert_called_once_with(url)
+    assert not fetched.exists()
+    agent.persistent_memory.add_download.assert_not_called()
+
+
+@pytest.mark.parametrize("goal", ["Download 3 wallpapers", "Download some papers about attention"])
+def test_saved_copy_does_not_count_when_other_files_would_do(tmp_path, goal):
+    agent, fetched = agent_with_saved_copy(tmp_path, goal)
+    result = AgentActionsMixin._execute_action(agent, "download", {"url": "https://example.org/7"})
+    assert result["skipped"] and "reused" not in result
+    assert agent.session_memory.downloaded_files == []
+
+
+def test_changed_saved_copy_is_replaced_and_not_counted(tmp_path):
+    agent, fetched = agent_with_saved_copy(tmp_path, "Download arXiv 1706.03762")
+    (tmp_path / "1706.03762.pdf").write_bytes(PDF + b"changed")
+    AgentActionsMixin._execute_action(agent, "download", {"url": "https://arxiv.org/pdf/1706.03762"})
+    assert agent.session_memory.downloaded_files == [fetched.name]
+
+
+@pytest.mark.parametrize(
+    ("after_back", "returned"),
+    [("about:blank", ["https://example.org/first"]), ("https://example.org/earlier", [])],
+)
+def test_back_never_ends_on_the_empty_first_tab(after_back, returned):
+    pages = ["https://example.org/first"]
+    visits = []
+    agent = SimpleNamespace(
+        hand=SimpleNamespace(get_url=lambda: pages[-1], back=lambda: pages.append(after_back)),
+        _goto=visits.append,
+    )
+    agent._go_back = partial(AgentActionsMixin._go_back, agent)
+    assert AgentActionsMixin._execute_action(agent, "back", {}) == {"action": "back"}
+    assert visits == returned

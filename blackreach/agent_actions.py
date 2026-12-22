@@ -9,7 +9,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from blackreach.artifact_files import ArtifactRejectedError, DownloadRoot
 from blackreach.artifact_requirements import ArtifactRequirement, artifact_requirement_for_goal
@@ -28,7 +28,9 @@ from blackreach.exceptions import (
     NetworkError,
     UnknownActionError,
 )
+from blackreach.goal_progress import name_matches
 from blackreach.nav_context import PageValue
+from blackreach.run_requirements import CompletionPlan
 from blackreach.search_intel import (  # noqa: F401 - SearchEngine kept importable here, see test_mixin_imports
     DEFAULT_SEARCH_ENGINE,
     SearchEngine,
@@ -79,8 +81,11 @@ def _reject_download(agent, rejection: ArtifactRejectedError) -> dict:
 
 def _accept_download(
     agent, result: dict, url: str, root: DownloadRoot | None, requirement: ArtifactRequirement
-) -> None:
-    """Bind validation, duplicate detection and the history write to the same file."""
+) -> dict | None:
+    """Bind validation, duplicate detection and the history write to the same file.
+
+    Returns the credit for an older copy when the goal asks for exactly this file.
+    """
     if not isinstance(result, dict) or not isinstance(result.get("path"), (str, Path)):
         raise ArtifactRejectedError("invalid", "Missing browser download path")
     path = Path(result["path"])
@@ -122,12 +127,35 @@ def _accept_download(
                 agent, file_hash=digest, excluding=path, requirement=requirement
             ):
                 artifact.discard()
+                if _asks_for_this_file(agent, path.name, url):
+                    reused = AgentActionsMixin._credit_saved_copy(agent, digest, requirement)
+                    if reused is not None:
+                        return reused
                 raise ArtifactRejectedError("duplicate content", "A verified copy already exists")
 
         artifact.check_current()
         agent._record_download(
             filename=path.name, url=result.get("url", url), file_hash=digest, file_size=size,
         )
+    return None
+
+
+def _asks_for_this_file(agent, filename: str, url: str) -> bool:
+    """True when no other file can stand in for this one.
+
+    "Download 3 wallpapers" wants others than the saved ones. A named file, or
+    the only file of a goal, is met by the copy that is already there.
+    """
+    plan = getattr(agent, "_completion_plan", None)
+    if not isinstance(plan, CompletionPlan):
+        return False
+    items = plan.goal.items
+    if len(items) == 1 and items[0].minimum == 1 and items[0].exact:
+        return True
+    names = [name for item in items for name in item.names]
+    path = unquote(urlparse(url).path)
+    candidates = [filename, path, path.rpartition("/")[2]]
+    return any(name_matches(name, candidate) for name in names for candidate in candidates)
 
 
 class AgentActionsMixin:
@@ -149,6 +177,15 @@ class AgentActionsMixin:
         """
         if self.hand.is_awake:
             self.hand.refuse_private_landing()
+
+    def _go_back(self) -> None:
+        """Go back one page. Before the first page is an empty tab, which would end the run."""
+        page = self.hand.get_url()
+        self.hand.back()
+        now = self.hand.get_url()
+        on_empty_tab = isinstance(now, str) and now.startswith("about:blank")
+        if on_empty_tab and isinstance(page, str) and page.startswith(("http://", "https://")):
+            self._goto(page)
 
     def _execute_action(self, action: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a browser action."""
@@ -260,7 +297,7 @@ class AgentActionsMixin:
             return {"action": "navigate", "url": url}
 
         elif action == "back":
-            self.hand.back()
+            self._go_back()
             return {"action": "back"}
 
         elif action == "wait":
@@ -290,7 +327,11 @@ class AgentActionsMixin:
             # Skip only when a previous copy is still on disk. A database row
             # whose file was removed must not block replacing it.
             if url and self.persistent_memory.has_downloaded(url=url):
-                if AgentActionsMixin._recorded_copy_exists(self, url=url, requirement=requirement):
+                # The address does not prove what it serves today. A file that the goal
+                # asks for by name is fetched again and compared with the saved copy.
+                if not _asks_for_this_file(self, "", url) and AgentActionsMixin._recorded_copy_exists(
+                    self, url=url, requirement=requirement
+                ):
                     logger.info("SKIP: Already downloaded %s", url[:50])
                     self.session_memory.add_failure(f"Already downloaded {url[:50]}... Try a different item!")
                     return {"action": "download", "skipped": True, "reason": "already downloaded"}
@@ -317,7 +358,9 @@ class AgentActionsMixin:
                 download_time = time.time() - download_start
                 logger.info("Download completed in %.1fs", download_time)
 
-                _accept_download(self, result, url, root, requirement)
+                reused = _accept_download(self, result, url, root, requirement)
+                if reused is not None:
+                    return reused
 
                 # Reset selector click counts on successful download (we made progress!)
                 self._selector_click_counts = {}
@@ -388,7 +431,10 @@ class AgentActionsMixin:
         policy = getattr(self, "_artifact_requirement", None)
         if not isinstance(policy, ArtifactRequirement) or not policy.sha256:
             return None  # A URL, filename or model-supplied digest is insufficient.
-        digest = policy.sha256
+        return AgentActionsMixin._credit_saved_copy(self, policy.sha256, requirement)
+
+    def _credit_saved_copy(self, digest: str, requirement: ArtifactRequirement) -> dict | None:
+        """Credit this run with a saved file that still has exactly these bytes."""
         finder = getattr(self.persistent_memory, "find_downloads", None)
         directory = getattr(getattr(self, "config", None), "download_dir", None)
         if directory is None or not callable(finder):

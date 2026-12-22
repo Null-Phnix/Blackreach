@@ -1463,7 +1463,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                     url = self.hand.get_url()
                     title = self.hand.get_title()
                 else:
-                    self.hand.back()
+                    self._go_back()
                     self.stuck_detector.record_recovery_attempt(strategy)
 
             elif strategy == RecoveryStrategy.TRY_ALTERNATE_SOURCE:
