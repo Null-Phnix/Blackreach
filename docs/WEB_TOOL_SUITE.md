@@ -387,8 +387,8 @@ systemctl --user daemon-reload
 systemctl --user restart starsearch-daemon
 ```
 
-Build/recreate Huginn and restart Blackreach. The unit file expects the checkout
-in `~/blackreach`; edit its paths if yours is elsewhere:
+Build/recreate Huginn and restart Blackreach. The unit file names
+`~/Blackreach`; the `sed` line writes your own folder in its place:
 
 ```bash
 cd "${HUGINN_ROOT:?Set HUGINN_ROOT}"
@@ -398,7 +398,7 @@ docker compose up -d --force-recreate huginn
 cd "${BLACKREACH_ROOT:?Set BLACKREACH_ROOT}"
 uv sync --locked --extra server
 uv pip install --python .venv/bin/python "${STARSEARCH_ROOT:?Set STARSEARCH_ROOT}/client"
-install -m 644 deploy/systemd/blackreach-http.service ~/.config/systemd/user/
+sed "s#%h/Blackreach#$PWD#" deploy/systemd/blackreach-http.service > ~/.config/systemd/user/blackreach-http.service
 systemctl --user daemon-reload
 systemctl --user restart blackreach-http
 ```

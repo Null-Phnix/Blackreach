@@ -8,7 +8,7 @@
 **A local-first browser and research agent that preserves progress and verifies
 outcomes.**
 
-[Watch the 20-second overview](https://phnix.dev/projects/blackreach)
+[Watch the overview](https://phnix.dev/projects/blackreach)
 · [Read the engineering case study](https://phnix.dev/posts/how-blackreach-works)
 · [Inspect the source](https://github.com/Null-Phnix/Blackreach)
 
@@ -147,8 +147,11 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install uv==0.10.4
 uv sync --locked --extra dev --extra server
-uv run playwright install --with-deps chromium
+uv run playwright install chromium
 ```
+
+On a bare Debian or Ubuntu host, add `--with-deps` to the last command: it
+installs the system libraries Chromium needs.
 
 Start with the public command surface:
 
