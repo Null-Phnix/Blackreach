@@ -97,9 +97,10 @@ and one worker. Keep `BLACKREACH_JOB_STATE_FILE` (the job journal),
 `BLACKREACH_DOWNLOAD_DIR` (default `downloads` under the project root)
 consistent across restarts. Use absolute paths when the working directory
 can change. The files can contain private goals, URLs, results and screenshots.
-The gateway closes the download folder and its `_shots` folder to other users
-of the machine (`0700`), and the memory database and each screenshot too
-(`0600`), also when they exist. A file of another user is used as it is, and
+The gateway closes the `_shots` folder to other users of the machine (`0700`),
+and the memory database and each screenshot too (`0600`), also when they
+exist. The download folder itself keeps the mode you gave it, so another
+program can still read the files a job saved. A file of another user is used as it is, and
 the log says so. The folder of the memory database is left as it is, because
 by default it is the folder the gateway was started in.
 

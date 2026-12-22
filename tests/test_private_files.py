@@ -45,7 +45,7 @@ def test_screenshot_is_closed_to_other_users_also_when_it_exists(tmp_path):
         assert (_mode(path), path.read_bytes()) == (0o600, b"image")
 
 
-def test_gateway_closes_its_job_folders_also_when_they_exist(monkeypatch, tmp_path):
+def test_gateway_closes_its_screenshots_and_leaves_the_download_folder_as_it_is(monkeypatch, tmp_path):
     downloads = tmp_path / "downloads"
     (downloads / "_shots").mkdir(parents=True)
     downloads.chmod(0o755)
@@ -57,7 +57,7 @@ def test_gateway_closes_its_job_folders_also_when_they_exist(monkeypatch, tmp_pa
 
     importlib.reload(gateway)
     try:
-        assert (_mode(downloads), _mode(downloads / "_shots")) == (0o700, 0o700)
+        assert (_mode(downloads), _mode(downloads / "_shots")) == (0o755, 0o700)
     finally:
         monkeypatch.delenv("BLACKREACH_DOWNLOAD_DIR")
         importlib.reload(gateway)

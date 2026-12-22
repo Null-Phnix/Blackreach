@@ -125,8 +125,8 @@ DOWNLOAD_DIR = Path(
     os.environ.get("BLACKREACH_DOWNLOAD_DIR") or _PROJECT_ROOT / "downloads"
 ).expanduser().absolute()
 _MEMORY_DB = Path(os.environ.get("BLACKREACH_MEMORY_DB") or "./memory.db").expanduser()
-# The files of every caller's jobs, so no other user of the machine reads them.
-private_folder(DOWNLOAD_DIR)
+# The files a user asked for are theirs to share, so this folder keeps the mode it has.
+DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # Per-job page screenshots, captured each step so clients (Mimir) can show a
 # live view of what the agent is doing.

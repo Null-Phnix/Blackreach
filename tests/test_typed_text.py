@@ -22,10 +22,20 @@ def test_a_search_query_made_of_words_of_the_goal_is_no_copy_of_it(query):
 
 
 @pytest.mark.parametrize("text", [
-    GOAL, GOAL.upper(), f"My question: {GOAL}. Thanks!", "find the 2023 annual report of acme corp and tell",
+    GOAL, GOAL.upper(), f"My question: {GOAL}. Thanks!", GOAL.rsplit(" ", 3)[0],
 ])
-def test_the_goal_or_eight_of_its_words_in_a_row_is_a_copy_of_it(text):
+def test_the_goal_from_its_first_word_on_is_a_copy_of_it(text):
     assert holds_goal(text, GOAL) is True
+
+
+@pytest.mark.parametrize("goal, message", [
+    ("Post the message 'hello all, meeting at 5' on the forum", "hello all, meeting at 5"),
+    ("Post hello all, the meeting is at 5 in room B today, please come", "hello all, the meeting is at 5 in room B today, please come"),
+    ("Send this to support: my order 4411 has not arrived and I would like a refund", "my order 4411 has not arrived and I would like a refund"),
+    ("Fill in the form with the name Ada Lovelace and the comment I agree with all of it", "I agree with all of it"),
+])
+def test_words_that_the_goal_asks_to_send_are_typed(goal, message):
+    assert holds_goal(message, goal) is False
 
 
 def test_a_short_goal_is_a_search_query_itself():
@@ -89,6 +99,13 @@ def test_the_goal_is_typed_into_a_search_field_and_on_a_search_engine(agent):
     agent.hand.get_url.return_value = "https://duckduckgo.com/"
     assert _type(agent, GOAL)["text"] == GOAL
     assert field.fill.call_count == 2
+
+
+def test_a_message_that_the_user_asked_to_post_is_typed_into_a_form(agent):
+    agent._current_goal = "Post the message 'hello all, meeting at 5' on the forum"
+    field = _field(agent, name="comment")
+    assert _type(agent, "hello all, meeting at 5")["text"] == "hello all, meeting at 5"
+    field.fill.assert_called_once()
 
 
 def test_a_short_query_is_typed_into_any_field(agent):

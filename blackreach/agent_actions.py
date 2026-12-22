@@ -186,7 +186,7 @@ class AgentActionsMixin:
             return
         raise InvalidActionArgsError(
             "type",
-            "The goal of the user is never typed into a form of a page. For a search, type a few words of your own",
+            "The whole goal of the user is never typed into a form of a page. Type only the words it asks you to send, or for a search a few words of your own",
         )
 
     def _judge_page_behind_error(self) -> None:

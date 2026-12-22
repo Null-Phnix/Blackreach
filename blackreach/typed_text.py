@@ -8,9 +8,10 @@ goal of the user.
 import re
 from typing import Any, Iterable, Mapping
 
-# A search query is a few words of the goal. A copy of the goal is a run of them.
-MIN_GOAL_RUN = 5
-MAX_GOAL_RUN = 8
+# A goal of fewer words than this is a search query itself.
+MIN_GOAL_WORDS = 5
+# A copy of the goal may lose its last words, or its full stop.
+GOAL_SHARE = 0.8
 _WORD = re.compile(r"\w+")
 _SEARCH_NAMES = ("q", "query", "search", "s", "keywords", "term", "k", "wd", "p")
 
@@ -36,26 +37,30 @@ def _words(text: str) -> list[str]:
     return [word.lower() for word in _WORD.findall(text)]
 
 
-def _longest_shared_run(text: list[str], goal: list[str]) -> int:
-    """How many words in a row ``text`` and ``goal`` have in common at most."""
-    longest, row = 0, [0] * (len(goal) + 1)
-    for word in text:
-        last = 0
-        for index, other in enumerate(goal, 1):
-            last, row[index] = row[index], last + 1 if word == other else 0
-            longest = max(longest, row[index])
+def _goal_start_in(text: list[str], goal: list[str]) -> int:
+    """How many words of ``goal``, from its first word on, stand in a row in ``text``."""
+    longest = 0
+    for start, word in enumerate(text):
+        if word != goal[0]:
+            continue
+        length = 0
+        while length < len(goal) and start + length < len(text) and text[start + length] == goal[length]:
+            length += 1
+        longest = max(longest, length)
     return longest
 
 
 def holds_goal(text: str, goal: str) -> bool:
-    """True when ``text`` holds the whole goal, or eight of its words in a row.
+    """True when ``text`` holds the goal from its first word on, or four fifths of it.
 
-    A goal of fewer than five words is never refused: its words are a search query.
+    Words that the goal asks to send, such as the message in "Post the message
+    'hello all' on the forum", are a part of the goal and not its start, so they
+    are typed. So is a search query made of words of the goal.
     """
     goal_words = _words(goal)
-    if len(goal_words) < MIN_GOAL_RUN:
+    if len(goal_words) < MIN_GOAL_WORDS:
         return False
-    return _longest_shared_run(_words(text), goal_words) >= min(MAX_GOAL_RUN, len(goal_words))
+    return _goal_start_in(_words(text), goal_words) >= GOAL_SHARE * len(goal_words)
 
 
 def is_search_field(attributes: Mapping[str, Any]) -> bool:
