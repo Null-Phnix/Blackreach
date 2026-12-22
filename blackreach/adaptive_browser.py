@@ -31,7 +31,7 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from blackreach.exceptions import NavigationError
-from blackreach.private_files import private_folder, write_private
+from blackreach.private_files import user_data_folder, write_private
 from blackreach.ssrf import urlopen_guarded
 
 _ROBOTS_MAX_BYTES = 512 * 1024
@@ -161,7 +161,7 @@ class BrowserRouter:
         self.ttl = ttl_seconds
         self.cache_file = cache_path or (Path.home() / ".blackreach" / "route_cache.json")
         if cache_path is None:
-            private_folder(self.cache_file.parent)
+            user_data_folder(self.cache_file.parent)
         else:
             self.cache_file.parent.mkdir(parents=True, exist_ok=True)
         self._load_cache()

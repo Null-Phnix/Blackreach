@@ -13,6 +13,7 @@ from blackreach.private_files import (
     NotPrivateError,
     private_database,
     private_folder,
+    user_data_folder,
     write_private,
 )
 from blackreach.screenshot import save_screenshot
@@ -54,21 +55,47 @@ def test_screenshot_is_closed_to_other_users_also_when_it_exists(tmp_path):
         assert (_mode(path), path.read_bytes()) == (0o600, b"image")
 
 
+def _reload_gateway_with(monkeypatch, tmp_path, downloads, during_reload):
+    """Reload the gateway for ``downloads``, call ``during_reload``, and bring the gateway of the other tests back."""
+    import mcp_server.blackreach_http_server as gateway
+
+    try:
+        with monkeypatch.context() as during:
+            during.setenv("BLACKREACH_JOB_STATE_FILE", str(tmp_path / "jobs.json"))
+            during.setenv("BLACKREACH_DOWNLOAD_DIR", str(downloads))
+            during.delenv("BLACKREACH_API_KEY", raising=False)
+            return during_reload(gateway)
+    finally:
+        importlib.reload(gateway)  # With the environment of the other tests again, whatever happened.
+
+
 def test_gateway_closes_its_screenshots_and_leaves_the_download_folder_as_it_is(monkeypatch, tmp_path):
     downloads = tmp_path / "downloads"
     (downloads / "_shots").mkdir(parents=True)
     downloads.chmod(0o755)
     (downloads / "_shots").chmod(0o755)
-    import mcp_server.blackreach_http_server as gateway
 
-    with monkeypatch.context() as during:
-        during.setenv("BLACKREACH_JOB_STATE_FILE", str(tmp_path / "jobs.json"))
-        during.setenv("BLACKREACH_DOWNLOAD_DIR", str(downloads))
-        during.delenv("BLACKREACH_API_KEY", raising=False)
+    def modes(gateway):
         importlib.reload(gateway)
-        modes = (_mode(downloads), _mode(downloads / "_shots"))
-    importlib.reload(gateway)  # With the environment of the other tests again.
-    assert modes == (0o755, 0o700)
+        return _mode(downloads), _mode(downloads / "_shots")
+
+    assert _reload_gateway_with(monkeypatch, tmp_path, downloads, modes) == (0o755, 0o700)
+
+
+def test_gateway_does_not_start_when_its_screenshot_folder_is_a_link(monkeypatch, tmp_path, capsys):
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    unrelated.chmod(0o755)
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    os.symlink(unrelated, downloads / "_shots")
+
+    def start(gateway):
+        with pytest.raises(SystemExit):
+            importlib.reload(gateway)
+
+    _reload_gateway_with(monkeypatch, tmp_path, downloads, start)
+    assert _mode(unrelated) == 0o755 and "is a link" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("beside", ["", "-wal", "-shm", "-journal"])
@@ -90,6 +117,7 @@ def test_nothing_is_stored_in_a_database_of_another_user(tmp_path, monkeypatch):
     database.write_bytes(b"")
     database.chmod(0o666)
     monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)  # The file's owner is not the user who runs this.
+    monkeypatch.setattr(private_files, "_refuse_shared_folder", lambda _folder: None)  # The folder is not the point here.
     opened = []
     monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: opened.append(args))
     with pytest.raises(NotPrivateError, match="belongs to another user"):
@@ -103,32 +131,121 @@ def test_a_folder_of_another_user_is_not_used(tmp_path, monkeypatch):
         private_folder(tmp_path)
 
 
-def test_a_folder_that_exists_is_closed_and_a_link_to_a_folder_of_the_user_is_followed(tmp_path):
-    real = tmp_path / "other-disk"
-    real.mkdir(mode=0o755)
-    real.chmod(0o755)
-    os.symlink(real, tmp_path / "data")
-    private_folder(tmp_path / "data")
-    assert _mode(real) == 0o700
+def test_a_folder_that_exists_is_closed(tmp_path):
+    folder = tmp_path / "skills"
+    folder.mkdir()
+    folder.chmod(0o755)
+    private_folder(folder)
+    assert _mode(folder) == 0o700
 
 
-@pytest.mark.parametrize("answer", ["nothing happens", "EPERM"])
-def test_a_file_system_without_modes_does_not_stop_the_work_and_is_named_once(tmp_path, monkeypatch, caplog, answer):
+def test_a_link_in_the_place_of_a_folder_of_blackreach_is_refused_and_its_target_stays_as_it_is(tmp_path):
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    unrelated.chmod(0o755)
+    os.symlink(unrelated, tmp_path / "_shots")
+    with pytest.raises(NotPrivateError, match="is a link"):
+        private_folder(tmp_path / "_shots")
+    assert _mode(unrelated) == 0o755
+
+
+def test_the_data_folder_of_the_user_may_be_a_link_and_its_target_is_used_as_it_is(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(private_files, "_said_open_data_folder", False)
+    other_disk = tmp_path / "other-disk"
+    other_disk.mkdir()
+    other_disk.chmod(0o755)
+    os.symlink(other_disk, tmp_path / "data")
+    with caplog.at_level("WARNING"):
+        user_data_folder(tmp_path / "data")
+        user_data_folder(tmp_path / "data")
+    assert _mode(other_disk) == 0o755 and caplog.text.count("chmod 700") == 1
+    plain = tmp_path / "plain"
+    user_data_folder(plain)
+    assert _mode(plain) == 0o700
+
+
+def _fchmod_fails(monkeypatch, how):
     def fchmod(_descriptor, _mode):
-        if answer == "EPERM":
+        if how == "EPERM":
             raise PermissionError(1, "Operation not permitted")
 
     monkeypatch.setattr(os, "fchmod", fchmod)
+
+
+@pytest.mark.parametrize("how", ["nothing happens", "EPERM"])
+def test_rights_that_cannot_be_changed_stop_the_write_where_the_file_system_keeps_rights(tmp_path, monkeypatch, how):
+    """A refused chmod does not show a file system without rights: a trial file in the folder does."""
+    _fchmod_fails(monkeypatch, how)
     old = tmp_path / "old.db"
     old.write_bytes(b"")
     old.chmod(0o644)
+    opened = []
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: opened.append(args))
+    with pytest.raises(NotPrivateError, match="could not be changed"):
+        PersistentMemory(old)
+    assert opened == [] and old.read_bytes() == b"" and list(tmp_path.iterdir()) == [old]
+
+
+@pytest.mark.parametrize("how", ["nothing happens", "EPERM"])
+def test_a_file_system_without_rights_does_not_stop_the_work_and_is_named_once(tmp_path, monkeypatch, caplog, how):
+    """As on exFAT: every file shows rights for everybody, also one made for its owner alone."""
+    _fchmod_fails(monkeypatch, how)
+    real_fstat = os.fstat
+
+    def fstat(descriptor):
+        info = list(real_fstat(descriptor))
+        info[0] |= 0o077
+        return os.stat_result(info)
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    old = tmp_path / "old.db"
+    old.write_bytes(b"")
     with caplog.at_level("WARNING"):
-        memory = PersistentMemory(old)
-        memory.add_visit("https://example.com/", "Example")
-        memory.close()
-        old.chmod(0o644)
         private_database(old)
-    assert caplog.text.count("keeps no access rights") == 1
+        private_database(old)
+        write_private(tmp_path / "shot.png", b"image")
+    assert caplog.text.count("keeps no access rights") == 1 and (tmp_path / "shot.png").read_bytes() == b"image"
+
+
+@pytest.mark.parametrize("mode, kept", [(0o777, False), (0o1777, True), (0o775, True), (0o755, True)])
+def test_a_database_is_refused_in_a_folder_where_others_can_swap_names(tmp_path, mode, kept):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    folder.chmod(mode)
+    if kept:
+        private_database(folder / "memory.db")
+        assert _mode(folder / "memory.db") == 0o600
+    else:
+        with pytest.raises(NotPrivateError, match="can replace files"):
+            private_database(folder / "memory.db")
+        assert list(folder.iterdir()) == []
+
+
+def test_a_folder_that_a_group_of_others_may_write_to_is_refused_and_the_users_own_group_is_not(tmp_path, monkeypatch):
+    folder = tmp_path / "team"
+    folder.mkdir()
+    folder.chmod(0o775)
+    private_database(folder / "own-group.db")
+    monkeypatch.setattr(os, "getegid", lambda: os.stat(folder).st_gid + 1)  # The folder's group is not the user's own.
+    with pytest.raises(NotPrivateError, match="can replace files"):
+        private_database(folder / "other-group.db")
+    with pytest.raises(NotPrivateError, match="can replace files"):
+        write_private(folder / "shot.png", b"image")
+    assert not (folder / "other-group.db").exists() and not (folder / "shot.png").exists()
+
+
+def test_a_database_that_is_gone_during_the_check_is_an_error(tmp_path, monkeypatch):
+    database = tmp_path / "memory.db"
+    real_open = os.open
+
+    def open_and_lose(path, flags, *args, **kwargs):
+        if str(path) == str(database) and not flags & os.O_CREAT:
+            database.unlink()
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_and_lose)
+    with pytest.raises(NotPrivateError, match="was removed"):
+        private_database(database)
 
 
 def test_a_new_file_takes_the_place_at_once_and_the_old_one_is_never_written(tmp_path):
@@ -155,10 +272,21 @@ def test_a_write_that_fails_leaves_what_was_there(tmp_path, monkeypatch):
     assert place.read_text() == "old" and [entry.name for entry in tmp_path.iterdir()] == ["cache.json"]
 
 
-def test_a_link_at_the_place_is_replaced_and_not_followed(tmp_path):
+def test_a_link_at_the_place_is_refused_and_stays_as_it_is(tmp_path):
     other = tmp_path / "unrelated.txt"
     other.write_text("keep me")
     os.symlink(other, tmp_path / "shot.png")
-    write_private(tmp_path / "shot.png", b"image")
-    assert other.read_text() == "keep me" and not (tmp_path / "shot.png").is_symlink()
-    assert (tmp_path / "shot.png").read_bytes() == b"image"
+    with pytest.raises(NotPrivateError, match="is a link"):
+        write_private(tmp_path / "shot.png", b"image")
+    assert other.read_text() == "keep me" and (tmp_path / "shot.png").is_symlink()
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["shot.png", "unrelated.txt"]
+
+
+def test_a_file_of_another_user_at_the_place_is_refused_and_stays_as_it_is(tmp_path, monkeypatch):
+    place = tmp_path / "shot.png"
+    place.write_bytes(b"theirs")
+    monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
+    monkeypatch.setattr(private_files, "_refuse_shared_folder", lambda _folder: None)  # The folder is not the point here.
+    with pytest.raises(NotPrivateError, match="belongs to another user"):
+        write_private(place, b"image")
+    assert place.read_bytes() == b"theirs" and [entry.name for entry in tmp_path.iterdir()] == ["shot.png"]
