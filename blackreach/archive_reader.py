@@ -78,13 +78,18 @@ def read(archive: zipfile.ZipFile, packed_bytes: int, bomb_bytes: int, bomb_rati
         megabytes, times = unpacked // (1024 * 1024), unpacked // max(packed_bytes, 1)
         _say(bomb=f"it unpacks to {megabytes} MB, {times} times its own size")
         return
-    if _CONTAINER in names:  # The part every reader of a book opens first comes first here too.
-        _read_entry(archive, _CONTAINER)
+    containers = [entry for entry in entries if entry.filename == _CONTAINER]
+    if len(containers) > 1:
+        # A name finds only one of them, so a reader of the book and this check could each see another.
+        _say(damaged="TwoContainers")
+        return
+    for container in containers:  # The part every reader of a book opens first comes first here too.
+        _read_entry(archive, container)
     # From here on an archive that is ended for its time is one whose rules were all kept.
     _say(ready=True)
     said, number = time.monotonic(), 0
     for entry in entries:
-        if entry.filename != _CONTAINER:
+        if entry not in containers:
             _read_entry(archive, entry)
         number += 1
         if time.monotonic() - said > _SAY_EVERY_SECONDS:

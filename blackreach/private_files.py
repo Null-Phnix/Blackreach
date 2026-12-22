@@ -6,14 +6,16 @@ link, and judged and changed through that open file, so nothing else can
 stand in its place between the look and the change.
 
 Nothing is written where it would not be private: in a file or folder of
-another user, behind a link, in a folder where others can swap names, or
+another user, behind a link, in a folder where others can change names, or
 where the access rights cannot be changed. NotPrivateError says which.
+trusted_folder() is the one rule for "a folder where others can change names".
 
 A file system that keeps no access rights at all, such as exFAT or some
 network shares, is found out by a trial: a new file made for its owner alone
 shows rights for others there. Then the log says so once and the work goes on.
 """
 
+import functools
 import logging
 import os
 import secrets
@@ -81,29 +83,96 @@ def _close_open_file(descriptor: int, path: _Path, mode: int, folder: _Path) -> 
         )
 
 
-def _refuse_shared_folder(folder: _Path) -> None:
-    """Raise NotPrivateError for a folder where another user can put a file in the place of one of ours.
+def _is_link(path: _Path) -> bool:
+    """A symbolic link, or on Windows a junction. Asked on every system."""
+    return os.path.islink(path) or getattr(os.path, "isjunction", lambda _path: False)(path)
 
-    That is a folder of another user, and one that everybody, or a group
-    which is not the user's own, may write to without the sticky bit. A folder
-    for the user's own group, as a umask of 002 makes it, is fine.
+
+@functools.lru_cache(maxsize=None)
+def _group_is_the_users_alone(group: int) -> bool:
+    """Whether nobody but the user, and root, is in ``group``, by the account directory of the system.
+
+    As OpenSSH judges a private group: the group lists no other member, and
+    no other account has it as its main group. A group that is not listed
+    counts as shared.
     """
+    import grp
+    import pwd
+
+    try:
+        members = set(grp.getgrgid(group).gr_mem)
+    except KeyError:
+        return False
+    accounts = pwd.getpwall()
+    trusted = {account.pw_name for account in accounts if account.pw_uid in (0, os.geteuid())}
+    has_it_as_main = {account.pw_name for account in accounts if account.pw_gid == group}
+    return not (members | has_it_as_main) - trusted
+
+
+def _others_may_write(info: os.stat_result) -> bool:
+    """Whether somebody who is not the user or root may put, rename or remove names in this folder."""
+    if info.st_mode & stat.S_IWOTH:
+        return True
+    return bool(info.st_mode & stat.S_IWGRP) and not _group_is_the_users_alone(info.st_gid)
+
+
+def _refuse_folder(folder: str, may_be_sticky: bool) -> None:
     info = os.stat(folder)
-    mode = info.st_mode
-    own_group = os.getegid()  # The group this process runs as, also for a user that no password file lists.
-    # With the sticky bit, as on /tmp, nobody can rename or remove a file of another user.
-    others_may_write = mode & stat.S_IWOTH or (mode & stat.S_IWGRP and info.st_gid != own_group)
-    of_another_user = info.st_uid not in (0, os.geteuid())
-    shared = (of_another_user or others_may_write) and not mode & stat.S_ISVTX
-    if shared:
+    if info.st_uid not in (0, os.geteuid()):
         raise NotPrivateError(
-            f"Other users can replace files in {folder}, so Blackreach stores nothing private there. "
-            "Use a folder that only you can write to"
+            f"{folder} belongs to another user, who can replace what is in it, so Blackreach stores nothing "
+            "private below it. Use a folder of your own"
         )
+    if _others_may_write(info) and not (may_be_sticky and info.st_mode & stat.S_ISVTX):
+        raise NotPrivateError(
+            f"Other users can write to {folder} and replace what is in it, so Blackreach stores nothing "
+            f"private there. Close it with: chmod g-w,o-w {folder}  (or use a folder of your own)"
+        )
+
+
+def trusted_folder(path: _Path) -> str:
+    """The folder that the file ``path`` is in, with every link resolved, when no other user can change a name on the way.
+
+    The folder is resolved once, and everything after uses the place returned
+    here: the open, the files beside it, the temporary file, the replace, and
+    the path SQLite gets. So a link, or ``..`` behind a link, cannot lead
+    somewhere else than what was judged.
+
+    The folder itself must be the user's or root's, and nobody else may write
+    to it. Every folder above it must be the user's or root's, and nobody else
+    may write to it unless it has the sticky bit, where nobody can rename the
+    entry of another. With that no other user can change any name on the
+    path, so the path keeps leading where it led and no open folder has to be held.
+
+    "Nobody else may write" allows the right of a group that is the user's
+    alone. Access lists (ACLs) are not read, and a system whose account
+    directory does not list its users cannot be judged fully.
+
+    Raises NotPrivateError, which names the folder at fault. Without owners
+    and rights, as on Windows, only the links are resolved.
+    """
+    folder = os.path.realpath(os.path.dirname(path) or ".")
+    if not _HAS_RIGHTS:
+        return folder
+    _refuse_folder(folder, may_be_sticky=False)
+    above = os.path.dirname(folder)
+    while True:
+        _refuse_folder(above, may_be_sticky=True)
+        if above == os.path.dirname(above):
+            return folder
+        above = os.path.dirname(above)
 
 
 def _close_file(path: _Path, has_to_exist: bool) -> None:
     """Close a regular file to other users. Raises NotPrivateError for a link, another kind, or a file that is gone."""
+    if _is_link(path):
+        raise NotPrivateError(f"{path} is a link, so it is not used")
+    if not _HAS_RIGHTS:
+        if os.path.lexists(path) and not os.path.isfile(path):
+            raise NotPrivateError(f"{path} is not a file, so it is not used")
+        if has_to_exist and not os.path.lexists(path):
+            raise NotPrivateError(f"{path} was removed while Blackreach opened it, so it is not used")
+        return
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError as exc:
@@ -115,7 +184,7 @@ def _close_file(path: _Path, has_to_exist: bool) -> None:
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise NotPrivateError(f"{path} is not a file, so it is not used")
-        _close_open_file(descriptor, path, 0o600, os.path.dirname(os.path.abspath(path)))
+        _close_open_file(descriptor, path, 0o600, os.path.dirname(path))
     finally:
         os.close(descriptor)
 
@@ -124,17 +193,22 @@ def private_folder(path: _Path) -> None:
     """Make a folder of Blackreach's own that only its owner can open, also when it exists.
 
     Never through a link: what a link leads to is not the folder that was
-    meant, and its rights are not Blackreach's to change.
+    meant, and its rights are not Blackreach's to change. The folder it is in
+    must be a trusted one.
     """
-    os.makedirs(path, mode=0o700, exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    place = os.path.join(trusted_folder(path), os.path.basename(os.path.normpath(path)))
+    if _is_link(place):
+        raise NotPrivateError(f"{place} is a link, so it is not used")
+    os.makedirs(place, mode=0o700, exist_ok=True)
     if not _HAS_RIGHTS:
         return
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        descriptor = os.open(place, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
-        raise NotPrivateError(f"{path} is a link or no folder ({type(exc).__name__}), so it is not used") from exc
+        raise NotPrivateError(f"{place} is a link or no folder ({type(exc).__name__}), so it is not used") from exc
     try:
-        _close_open_file(descriptor, path, 0o700, path)
+        _close_open_file(descriptor, place, 0o700, place)
     finally:
         os.close(descriptor)
 
@@ -146,11 +220,15 @@ def user_data_folder(path: _Path) -> None:
     rights are not changed, and the log says once when others can open it.
     """
     global _said_open_data_folder
-    if not os.path.islink(path):
+    if not _is_link(path):
         private_folder(path)
         return
+    if not os.path.isdir(path):
+        raise NotPrivateError(f"{path} leads to no folder, so it is not used")
+    if not _HAS_RIGHTS:
+        return
     info = os.stat(path)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+    if info.st_uid != os.geteuid():
         raise NotPrivateError(f"{path} leads to no folder of your own, so it is not used")
     if stat.S_IMODE(info.st_mode) & 0o077 and not _said_open_data_folder:
         _said_open_data_folder = True
@@ -160,62 +238,61 @@ def user_data_folder(path: _Path) -> None:
         )
 
 
-def private_database(path: _Path) -> None:
-    """Let only the owner read a SQLite database. Call it before the database is opened.
+def private_database(path: _Path) -> str:
+    """Let only the owner read a SQLite database, and return the path to open it by.
 
-    SQLite opens the database and the files beside it by their names, so the
-    folder has to be one where nobody else can change what a name leads to.
-    SQLite gives the files it makes the permissions of the database. Raises
-    NotPrivateError for such a folder, and when the database or a file beside
-    it is a link, no file, another user's, or gone during the check.
+    Call it before the database is opened, and open what it returns: the
+    database in its trusted folder, with every link resolved. SQLite opens the
+    database and the files beside it by their names, so the folder has to be
+    one where nobody else can change what a name leads to. SQLite gives the
+    files it makes the permissions of the database. Raises NotPrivateError for
+    another folder, and when the database or a file beside it is a link, no
+    file, another user's, or gone during the check.
     """
-    if str(path) == ":memory:" or not _HAS_RIGHTS:
-        return
-    _refuse_shared_folder(os.path.dirname(os.path.abspath(path)))
-    try:
-        os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-    except FileExistsError:
-        pass
-    _close_file(path, has_to_exist=True)
-    for name in (f"{path}-wal", f"{path}-shm", f"{path}-journal"):
+    if str(path) == ":memory:":
+        return ":memory:"
+    place = os.path.join(trusted_folder(path), os.path.basename(path))
+    if not _is_link(place):
+        try:
+            os.close(os.open(place, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
+        except FileExistsError:
+            pass
+    _close_file(place, has_to_exist=True)
+    for name in (f"{place}-wal", f"{place}-shm", f"{place}-journal"):
         _close_file(name, has_to_exist=False)
+    return place
 
 
-def _refuse_foreign_destination(path: Path) -> None:
-    """Raise NotPrivateError when what stands at ``path`` is not a file of the user's own. It stays as it is."""
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        return
-    if not stat.S_ISREG(info.st_mode):
-        raise NotPrivateError(f"{path} is a link or no file, so it is not replaced")
-    if info.st_uid != os.geteuid():
-        raise NotPrivateError(f"{path} belongs to another user, so it is not replaced")
+def _refuse_foreign_destination(place: str) -> None:
+    """Raise NotPrivateError when what stands at ``place`` is not a file of the user's own. It stays as it is."""
+    if _is_link(place) or (os.path.lexists(place) and not os.path.isfile(place)):
+        raise NotPrivateError(f"{place} is a link or no file, so it is not replaced")
+    if _HAS_RIGHTS and os.path.lexists(place) and os.lstat(place).st_uid != os.geteuid():
+        raise NotPrivateError(f"{place} belongs to another user, so it is not replaced")
 
 
 def write_private(path: _Path, data: Union[bytes, str]) -> None:
     """Put ``data`` at ``path`` in a new file that only its owner can read.
 
     What stands there must be a file of the user's own, or nothing, in a
-    folder where nobody else can change that. The file is written beside the
-    place and moved there in one step. A failure leaves what was there, and a
-    reader who had the old file open never sees the new content.
+    trusted folder. The file is written beside the place and moved there in
+    one step. A failure leaves what was there, and a reader who had the old
+    file open never sees the new content.
     """
     if isinstance(data, str):
         data = data.encode("utf-8")
-    path = Path(path)
-    folder = path.parent
-    if _HAS_RIGHTS:
-        _refuse_shared_folder(folder)
-        _refuse_foreign_destination(path)
-    beside = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    folder = trusted_folder(path)
+    place = os.path.join(folder, os.path.basename(path))
+    _refuse_foreign_destination(place)
+    beside = os.path.join(folder, f".{os.path.basename(path)}.{secrets.token_hex(6)}.tmp")
     descriptor = os.open(beside, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(descriptor, "wb") as stream:
             if _HAS_RIGHTS:
-                _close_open_file(descriptor, path, 0o600, folder)
+                _close_open_file(descriptor, place, 0o600, folder)
             stream.write(data)
-        os.replace(beside, path)
+        os.replace(beside, place)
     except BaseException:
-        Path(beside).unlink(missing_ok=True)
+        if os.path.lexists(beside):
+            os.unlink(beside)
         raise

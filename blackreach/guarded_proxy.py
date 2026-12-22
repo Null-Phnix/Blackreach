@@ -218,10 +218,13 @@ class GuardedProxy:
         Every way ends at the site: directly, or through a tunnel of the
         caller's proxy. So the request never names a proxy and never carries a login.
         """
-        lines = [line for line in head.split(b"\r\n")[1:] if line and not line.lower().startswith(_HOP_HEADERS)]
+        dropped = (*_HOP_HEADERS, b"host:")
+        lines = [line for line in head.split(b"\r\n")[1:] if line and not line.lower().startswith(dropped)]
         parts = urlsplit(target)
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-        return b"\r\n".join([f"{method} {path} HTTP/1.1".encode("latin-1"), *lines, b"Connection: close", b"", b""])
+        # The site is told the name that was judged, whatever Host the request carried (RFC 9112, 3.2.2).
+        host = f"Host: {parts.netloc.rpartition('@')[2]}".encode("latin-1")
+        return b"\r\n".join([f"{method} {path} HTTP/1.1".encode("latin-1"), host, *lines, b"Connection: close", b"", b""])
 
     async def _open(self, url: str) -> _Streams:
         """A connection that ends at the site of ``url``.

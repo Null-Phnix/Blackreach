@@ -226,6 +226,30 @@ def test_a_refused_page_over_https_is_named_as_private(hand, monkeypatch):
 
 # ── The caller's own proxy ────────────────────────────────────────────────────
 
+def _headers(client) -> bytes:
+    """Read from ``client`` up to the end of the headers. EOFError when the stream ends first, and at most 5 seconds."""
+    client.settimeout(5)
+    head = b""
+    while b"\r\n\r\n" not in head:
+        more = client.recv(4096)
+        if not more:
+            raise EOFError("The stream ended before the end of the headers")
+        head += more
+    return head
+
+
+def _exactly(client, count) -> bytes:
+    """Read ``count`` bytes. EOFError when the stream ends first."""
+    client.settimeout(5)
+    data = b""
+    while len(data) < count:
+        more = client.recv(count - len(data))
+        if not more:
+            raise EOFError("The stream ended in the middle")
+        data += more
+    return data
+
+
 class _Forwarding(threading.Thread):
     """Stands for the caller's HTTP proxy, and really forwards: it opens the tunnel a CONNECT asks for.
 
@@ -251,10 +275,7 @@ class _Forwarding(threading.Thread):
 
     def _serve(self, client):
         with client:
-            head = b""
-            while b"\r\n\r\n" not in head:
-                head += client.recv(4096)
-            lines = head.decode().split("\r\n")
+            lines = _headers(client).decode().split("\r\n")
             method, target, _ = lines[0].split(" ")
             login = next((line.split(": ", 1)[1] for line in lines if line.lower().startswith("proxy-authorization")), None)
             self.asked.append((method, target, login))
@@ -264,7 +285,7 @@ class _Forwarding(threading.Thread):
                 return
             with socket.create_connection((host, int(port)), timeout=5) as site:
                 client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                site.sendall(client.recv(65536))
+                site.sendall(_headers(client))  # The whole request of these tests: a GET has no body.
                 while data := site.recv(65536):
                     client.sendall(data)
 
@@ -314,7 +335,7 @@ def test_a_plain_request_goes_through_a_tunnel_to_the_approved_address_and_keeps
     login = "Basic " + base64.b64encode(b"me:pass word").decode()
     _proxy, setting = guard(upstream={"server": f"{scheme}://me:pass%20word@127.0.0.1:{own_proxy.port}"})
     line = f"GET http://site.example:{port}/page?q=1 HTTP/1.1"
-    assert _ask(setting, line, host=f"site.example:{port}").split()[1] == "200"
+    assert _ask(setting, line, host="another.example").split()[1] == "200"
     # The proxy was asked for the number, with its login. The site got the name, and no login.
     assert own_proxy.asked == [("CONNECT", f"127.0.0.1:{port}", login)]
     assert origin.hits == [("/page?q=1", f"site.example:{port}", None)]
@@ -347,8 +368,9 @@ def test_the_local_start_never_gets_the_login_of_the_callers_proxy(guard, own_pr
     _proxy, setting = guard(
         upstream={"server": f"http://me:secret@127.0.0.1:{own_proxy.port}"}, local_start=lambda: f"127.0.0.1:{port}",
     )
-    assert _ask(setting, f"GET http://127.0.0.1:{port}/own HTTP/1.1").split()[1] == "200"
-    assert origin.hits == [("/own", "x", None)] and own_proxy.asked == []
+    assert _ask(setting, f"GET http://127.0.0.1:{port}/own HTTP/1.1", host="x").split()[1] == "200"
+    # The site is told the address that was asked for, not the Host that came with the request.
+    assert origin.hits == [("/own", f"127.0.0.1:{port}", None)] and own_proxy.asked == []
 
 
 def test_a_proxy_that_opens_no_tunnel_to_the_approved_address_is_an_error_that_says_so(guard, origin, caplog):
@@ -363,13 +385,6 @@ def test_a_proxy_that_opens_no_tunnel_to_the_approved_address_is_an_error_that_s
         refusing.listener.close()
     assert f"did not open a connection to 127.0.0.1:{port}, the address Blackreach approved for site.example" in caplog.text
     assert "asks a proxy for a tunnel" in caplog.text and origin.hits == []
-
-
-def _exactly(client, count):
-    data = b""
-    while len(data) < count:
-        data += client.recv(count - len(data))
-    return data
 
 
 @pytest.mark.parametrize("scheme", ["socks5", "SOCKS5"])
@@ -396,7 +411,7 @@ def test_a_socks_proxy_gets_the_approved_address_as_a_number_and_the_site_gets_n
             start = _exactly(client, 4)
             asked.append((name, password, start + _exactly(client, (4 if start[3] == 1 else 16) + 2)))
             client.sendall(b"\x05\x00\x00\x01" + bytes(6))
-            sent_on.append(client.recv(4096))
+            sent_on.append(_headers(client))
             client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 
     threading.Thread(target=socks_server, daemon=True).start()

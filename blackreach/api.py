@@ -33,7 +33,9 @@ def safe_browse_error(exc: Exception) -> str:
     """Expose actionable Blackreach errors without echoing arbitrary SDK payloads."""
     from blackreach.exceptions import BlackreachError
     from blackreach.logging import redact_log_text
-    if isinstance(exc, BlackreachError):
+    from blackreach.private_files import NotPrivateError
+    # A place that is not private is named with the command that closes it: the text is Blackreach's own.
+    if isinstance(exc, (BlackreachError, NotPrivateError)):
         return redact_log_text(str(exc))
     return f"Browse execution failed ({type(exc).__name__}); check configuration and the session log."
 

@@ -90,7 +90,7 @@ class DownloadHistory:
             user_data_folder(db_path.parent)
         else:
             db_path.parent.mkdir(parents=True, exist_ok=True)
-        private_database(db_path)
+        self._database = private_database(db_path)  # The path that was judged, with every link resolved.
 
         self._lock = threading.Lock()
         self._init_db()
@@ -122,7 +122,7 @@ class DownloadHistory:
     @contextmanager
     def _get_connection(self) -> Iterator[sqlite3.Connection]:
         """Finish the transaction before releasing its SQLite connection."""
-        with closing(sqlite3.connect(self.db_path, timeout=10.0)) as conn, conn:
+        with closing(sqlite3.connect(self._database, timeout=10.0)) as conn, conn:
             yield conn
 
     def add_entry(

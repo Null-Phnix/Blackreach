@@ -197,8 +197,8 @@ class PersistentMemory:
 
     def _init_db(self):
         """Create database tables if they don't exist."""
-        private_database(self.db_path)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        # The database is opened by the path that was judged, with every link resolved.
+        self._conn = sqlite3.connect(private_database(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row  # Access columns by name
 
         cursor = self._conn.cursor()

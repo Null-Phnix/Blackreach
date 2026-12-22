@@ -85,7 +85,7 @@ class SessionManager:
 
     def __init__(self, db_path: Path):
         self.db_path = db_path
-        private_database(db_path)
+        self._database = private_database(db_path)  # The path that was judged, with every link resolved.
         self._init_db()
         self.current_session: Optional[SessionState] = None
         self.learning_data = LearningData()
@@ -93,7 +93,7 @@ class SessionManager:
 
     def _init_db(self):
         """Initialize the session database."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self._database)
         cursor = conn.cursor()
 
         # Sessions table
@@ -144,7 +144,7 @@ class SessionManager:
         max_steps: int = 50
     ) -> SessionState:
         """Create a new session."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self._database)
         cursor = conn.cursor()
 
         now = datetime.now().isoformat()
@@ -177,7 +177,7 @@ class SessionManager:
         if not session:
             return
 
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self._database)
         cursor = conn.cursor()
 
         # Serialize state
@@ -215,7 +215,7 @@ class SessionManager:
 
     def load_session(self, session_id: int) -> Optional[SessionState]:
         """Load a session from database."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self._database)
         cursor = conn.cursor()
 
         cursor.execute("""
@@ -284,7 +284,7 @@ class SessionManager:
         )
 
         # Save to database
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self._database)
         cursor = conn.cursor()
 
         cursor.execute("""
@@ -314,7 +314,7 @@ class SessionManager:
 
     def restore_snapshot(self, snapshot_id: str) -> Optional[SessionSnapshot]:
         """Restore a session from a snapshot."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self._database)
         cursor = conn.cursor()
 
         cursor.execute("""
@@ -346,7 +346,7 @@ class SessionManager:
 
     def get_resumable_sessions(self, limit: int = 10) -> List[Dict]:
         """Get list of sessions that can be resumed."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self._database)
         cursor = conn.cursor()
 
         cursor.execute("""
@@ -419,7 +419,7 @@ class SessionManager:
 
     def _load_learning_data(self):
         """Load cross-session learning data."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self._database)
         cursor = conn.cursor()
 
         cursor.execute("SELECT key, data_json FROM learning_data")
@@ -441,7 +441,7 @@ class SessionManager:
 
     def save_learning_data(self):
         """Save cross-session learning data."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self._database)
         cursor = conn.cursor()
 
         now = datetime.now().isoformat()

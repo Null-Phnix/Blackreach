@@ -40,6 +40,7 @@ from blackreach.config import (
 )
 from blackreach.exceptions import BlackreachError, ConfigError, SessionNotFoundError
 from blackreach.job_cli import jobs
+from blackreach.private_files import NotPrivateError
 from blackreach.requirement_cli import options_to_requirements, plan_command, requirement_options
 from blackreach.run_status import answer_text, describe_run
 from blackreach.verify_receipt import verify_command
@@ -381,7 +382,7 @@ def run(goal: str, provider: str, model: str, headless: bool, browser: str, step
                   'error': 'Interrupted before a checkpoint was confirmed.'}
     except Exception as exc:
         # Never expose arbitrary request bodies or SDK exception text here.
-        safe = str(exc) if isinstance(exc, (BlackreachError, click.ClickException)) else f'{type(exc).__name__}: run could not start; use blackreach doctor.'
+        safe = str(exc) if isinstance(exc, (BlackreachError, click.ClickException, NotPrivateError)) else f'{type(exc).__name__}: run could not start; use blackreach doctor.'
         result = {'goal': goal, 'success': False, 'status': 'error',
                   'stop_reason': 'startup_error', 'error': safe, 'resumable': False}
     finally:

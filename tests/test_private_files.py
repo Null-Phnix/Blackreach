@@ -117,7 +117,7 @@ def test_nothing_is_stored_in_a_database_of_another_user(tmp_path, monkeypatch):
     database.write_bytes(b"")
     database.chmod(0o666)
     monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)  # The file's owner is not the user who runs this.
-    monkeypatch.setattr(private_files, "_refuse_shared_folder", lambda _folder: None)  # The folder is not the point here.
+    monkeypatch.setattr(private_files, "_refuse_folder", lambda *_args, **_kwargs: None)  # The folder is not the point here.
     opened = []
     monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: opened.append(args))
     with pytest.raises(NotPrivateError, match="belongs to another user"):
@@ -207,31 +207,218 @@ def test_a_file_system_without_rights_does_not_stop_the_work_and_is_named_once(t
     assert caplog.text.count("keeps no access rights") == 1 and (tmp_path / "shot.png").read_bytes() == b"image"
 
 
-@pytest.mark.parametrize("mode, kept", [(0o777, False), (0o1777, True), (0o775, True), (0o755, True)])
-def test_a_database_is_refused_in_a_folder_where_others_can_swap_names(tmp_path, mode, kept):
-    folder = tmp_path / "shared"
+# ── Which folder is safe: one rule ────────────────────────────────────────────
+
+@pytest.fixture
+def folders(monkeypatch):
+    """Say who owns a folder and whether its group is the user's alone, without being root."""
+    owners, private_groups = {}, {"value": True}
+    real_stat = os.stat
+
+    def stat_as(path, *args, **kwargs):
+        info = real_stat(path, *args, **kwargs)
+        owner = owners.get(os.path.realpath(path))
+        if owner is None:
+            return info
+        return os.stat_result((*info[:4], owner, *info[5:]))
+
+    monkeypatch.setattr(os, "stat", stat_as)
+    monkeypatch.setattr(private_files, "_group_is_the_users_alone", lambda _group: private_groups["value"])
+
+    class Folders:
+        def owned_by(self, path, owner):
+            owners[os.path.realpath(path)] = owner
+
+        def group_is_shared(self):
+            private_groups["value"] = False
+
+    return Folders()
+
+
+def _folder(tmp_path, name, mode):
+    folder = tmp_path / name
     folder.mkdir()
     folder.chmod(mode)
-    if kept:
+    return folder
+
+
+def _accepted(folder) -> bool:
+    try:
         private_database(folder / "memory.db")
-        assert _mode(folder / "memory.db") == 0o600
-    else:
-        with pytest.raises(NotPrivateError, match="can replace files"):
-            private_database(folder / "memory.db")
-        assert list(folder.iterdir()) == []
-
-
-def test_a_folder_that_a_group_of_others_may_write_to_is_refused_and_the_users_own_group_is_not(tmp_path, monkeypatch):
-    folder = tmp_path / "team"
-    folder.mkdir()
-    folder.chmod(0o775)
-    private_database(folder / "own-group.db")
-    monkeypatch.setattr(os, "getegid", lambda: os.stat(folder).st_gid + 1)  # The folder's group is not the user's own.
-    with pytest.raises(NotPrivateError, match="can replace files"):
-        private_database(folder / "other-group.db")
-    with pytest.raises(NotPrivateError, match="can replace files"):
         write_private(folder / "shot.png", b"image")
-    assert not (folder / "other-group.db").exists() and not (folder / "shot.png").exists()
+    except NotPrivateError as refusal:
+        assert str(folder) in str(refusal) or "/" in str(refusal)
+        assert sorted(entry.name for entry in folder.iterdir()) == []
+        return False
+    assert _mode(folder / "memory.db") == 0o600
+    return True
+
+
+@pytest.mark.parametrize("mode", [0o700, 0o755, 0o775])
+def test_a_folder_of_the_user_that_only_the_user_or_a_group_of_the_user_alone_may_write_to_is_used(
+    tmp_path, folders, mode
+):
+    assert _accepted(_folder(tmp_path, "mine", mode)) is True
+
+
+def test_a_folder_that_a_shared_group_may_write_to_is_refused_also_when_it_is_the_users_main_group(
+    tmp_path, folders
+):
+    """The same GID as the process says nothing: other accounts can have that group too."""
+    folders.group_is_shared()
+    team = _folder(tmp_path, "team", 0o775)
+    with pytest.raises(NotPrivateError, match=f"chmod g-w,o-w {team}"):
+        private_database(team / "memory.db")
+    assert _accepted(team) is False
+
+
+@pytest.mark.parametrize("owner", ["the user", "root", "another user"])
+def test_a_folder_that_everybody_may_write_to_is_refused_whatever_its_owner_and_its_sticky_bit(
+    tmp_path, folders, owner
+):
+    """Also /tmp itself: there another user can make the name first, or the owner can take it away."""
+    shared = _folder(tmp_path, "shared", 0o1777)
+    if owner != "the user":
+        folders.owned_by(shared, 0 if owner == "root" else os.getuid() + 1)
+    assert _accepted(shared) is False
+    plain = _folder(tmp_path, "plain", 0o777)
+    assert _accepted(plain) is False
+
+
+def test_a_folder_of_another_user_is_refused_also_when_nobody_else_may_write_to_it(tmp_path, folders):
+    theirs = _folder(tmp_path, "theirs", 0o755)
+    folders.owned_by(theirs, os.getuid() + 1)
+    with pytest.raises(NotPrivateError, match="belongs to another user"):
+        private_database(theirs / "memory.db")
+
+
+@pytest.mark.parametrize("parent_mode, parent_owner, usable", [
+    (0o1777, "root", True),          # As a folder of the user's own below /tmp.
+    (0o777, "root", False),          # Anybody can rename the user's folder and put another there.
+    (0o775, "the user", True),       # The group is the user's alone.
+    (0o1777, "another user", False), # The owner of a sticky folder can still rename what is in it.
+    (0o755, "another user", False),
+])
+def test_every_folder_above_must_keep_the_name_of_the_folder_below(
+    tmp_path, folders, parent_mode, parent_owner, usable
+):
+    parent = _folder(tmp_path, "parent", parent_mode)
+    mine = _folder(parent, "mine", 0o700)
+    if parent_owner != "the user":
+        folders.owned_by(parent, 0 if parent_owner == "root" else os.getuid() + 1)
+    assert _accepted(mine) is usable
+
+
+def test_a_shared_group_on_a_folder_above_is_refused_without_the_sticky_bit_and_used_with_it(tmp_path, folders):
+    folders.group_is_shared()
+    assert _accepted(_folder(_folder(tmp_path, "sticky", 0o1775), "mine", 0o700)) is True
+    assert _accepted(_folder(_folder(tmp_path, "open", 0o775), "mine", 0o700)) is False
+
+
+def test_a_link_and_two_dots_lead_to_the_folder_that_is_judged_and_used(tmp_path, folders):
+    """safe/link/../memory.db is in the folder the link leads into, not in safe."""
+    safe = _folder(tmp_path, "safe", 0o700)
+    shared = _folder(tmp_path, "shared", 0o777)
+    inside = _folder(shared, "inside", 0o700)
+    os.symlink(inside, safe / "link")
+    sneaky = safe / "link" / ".." / "memory.db"
+    with pytest.raises(NotPrivateError, match=f"chmod g-w,o-w {shared}"):
+        private_database(sneaky)
+    with pytest.raises(NotPrivateError):
+        write_private(safe / "link" / ".." / "shot.png", b"image")
+    assert sorted(entry.name for entry in shared.iterdir()) == ["inside"] and not (safe / "memory.db").exists()
+
+
+def test_the_database_is_opened_by_the_path_that_was_judged(tmp_path, folders, monkeypatch):
+    real = _folder(tmp_path, "real", 0o700)
+    os.symlink(real, tmp_path / "link")
+    assert private_database(tmp_path / "link" / "memory.db") == str(real / "memory.db")
+    opened = []
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda path, *args, **kwargs: opened.append(path) or real_connect(path, *args, **kwargs))
+    PersistentMemory(tmp_path / "link" / "memory.db").close()
+    assert opened == [str(real / "memory.db")]
+
+
+class _Account:
+    def __init__(self, name, uid, gid):
+        self.pw_name, self.pw_uid, self.pw_gid = name, uid, gid
+
+
+@pytest.mark.parametrize("members, accounts, alone", [
+    ([], [("me", "self", 1000)], True),                                   # A private group, as Debian makes it.
+    (["me"], [("me", "self", 1000), ("root", 0, 0)], True),
+    (["me", "root"], [("me", "self", 1000), ("root", 0, 0)], True),
+    (["bob"], [("me", "self", 1000), ("bob", 2001, 2001)], False),        # Listed as a member.
+    ([], [("me", "self", 1000), ("bob", 2001, 1000)], False),             # Has it as main group.
+    (None, [("me", "self", 1000)], False),                                # A group that is not listed.
+])
+def test_a_group_is_the_users_alone_only_when_the_account_directory_shows_nobody_else(
+    monkeypatch, members, accounts, alone
+):
+    import grp
+    import pwd
+    from types import SimpleNamespace
+
+    def group(_gid):
+        if members is None:
+            raise KeyError("no such group")
+        return SimpleNamespace(gr_mem=members)
+
+    listed = [_Account(name, os.geteuid() if uid == "self" else uid, gid) for name, uid, gid in accounts]
+    monkeypatch.setattr(grp, "getgrgid", group)
+    monkeypatch.setattr(pwd, "getpwall", lambda: listed)
+    assert private_files._group_is_the_users_alone.__wrapped__(1000) is alone
+
+
+def _without_posix(monkeypatch):
+    monkeypatch.setattr(private_files, "_HAS_RIGHTS", False)
+    for name in ("geteuid", "getegid", "fchmod"):
+        monkeypatch.delattr(os, name, raising=False)
+
+
+def test_links_are_refused_where_there_are_no_owners_and_rights(tmp_path, monkeypatch):
+    """As on Windows: no owner is asked, and a link is still not followed."""
+    _without_posix(monkeypatch)
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "file.txt").write_text("keep me")
+    os.symlink(unrelated, tmp_path / "_shots")
+    os.symlink(unrelated / "file.txt", tmp_path / "memory.db")
+    os.symlink(unrelated / "file.txt", tmp_path / "shot.png")
+    with pytest.raises(NotPrivateError, match="is a link"):
+        private_folder(tmp_path / "_shots")
+    with pytest.raises(NotPrivateError, match="is a link"):
+        private_database(tmp_path / "memory.db")
+    with pytest.raises(NotPrivateError, match="is a link"):
+        write_private(tmp_path / "shot.png", b"image")
+    assert (unrelated / "file.txt").read_text() == "keep me"
+
+
+def test_files_are_made_and_the_data_folder_may_be_a_link_where_there_are_no_owners_and_rights(tmp_path, monkeypatch):
+    _without_posix(monkeypatch)
+    other_disk = tmp_path / "other-disk"
+    other_disk.mkdir()
+    os.symlink(other_disk, tmp_path / "data")
+    user_data_folder(tmp_path / "data")
+    private_folder(tmp_path / "skills")
+    assert private_database(tmp_path / "memory.db") == str(tmp_path / "memory.db")
+    write_private(tmp_path / "shot.png", b"image")
+    assert (tmp_path / "shot.png").read_bytes() == b"image" and (tmp_path / "skills").is_dir()
+
+
+def test_the_refusal_reaches_the_user_as_its_own_words(tmp_path, folders):
+    from click.testing import CliRunner
+
+    from blackreach.api import safe_browse_error
+    from blackreach.cli import cli
+
+    shared = _folder(tmp_path, "shared", 0o777)
+    with pytest.raises(NotPrivateError) as refusal:
+        PersistentMemory(shared / "memory.db")
+    assert f"chmod g-w,o-w {shared}" in safe_browse_error(refusal.value)
+    answer = CliRunner().invoke(cli, ["run", "read the page", "--memory-db", str(shared / "memory.db"), "--json"])
+    assert f"chmod g-w,o-w {shared}" in answer.output and "Traceback" not in answer.output
 
 
 def test_a_database_that_is_gone_during_the_check_is_an_error(tmp_path, monkeypatch):
@@ -286,23 +473,7 @@ def test_a_file_of_another_user_at_the_place_is_refused_and_stays_as_it_is(tmp_p
     place = tmp_path / "shot.png"
     place.write_bytes(b"theirs")
     monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
-    monkeypatch.setattr(private_files, "_refuse_shared_folder", lambda _folder: None)  # The folder is not the point here.
+    monkeypatch.setattr(private_files, "_refuse_folder", lambda *_args, **_kwargs: None)  # The folder is not the point here.
     with pytest.raises(NotPrivateError, match="belongs to another user"):
         write_private(place, b"image")
     assert place.read_bytes() == b"theirs" and [entry.name for entry in tmp_path.iterdir()] == ["shot.png"]
-
-
-@pytest.mark.parametrize("mode, usable", [(0o1777, True), (0o755, False)])
-def test_a_folder_of_another_user_is_usable_only_with_the_sticky_bit_as_on_tmp(tmp_path, monkeypatch, mode, usable):
-    """A root-owned /tmp shows as another user's in a container without a mapped root."""
-    if os.getuid() == 0:
-        pytest.skip("As root every folder made here is root's, which counts as trusted")
-    folder = tmp_path / "tmp"
-    folder.mkdir()
-    folder.chmod(mode)
-    monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
-    if usable:
-        private_files._refuse_shared_folder(folder)
-    else:
-        with pytest.raises(NotPrivateError, match="can replace files"):
-            private_files._refuse_shared_folder(folder)

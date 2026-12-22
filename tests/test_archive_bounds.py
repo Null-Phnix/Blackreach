@@ -7,6 +7,7 @@ import io
 import os
 import sys
 import zipfile
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -192,14 +193,13 @@ def test_a_limit_that_the_system_refuses_means_that_nothing_is_read(agent, monke
 
 @pytest.mark.parametrize("platform, reads", [("linux", False), ("darwin", True), ("win32", True)])
 def test_without_a_limit_only_a_system_that_has_none_reads_the_archive(monkeypatch, capsys, platform, reads):
-    import resource
-
     from blackreach import archive_reader
 
     def denied(*_args):
         raise OSError(1, "Operation not permitted")
 
-    monkeypatch.setattr(resource, "setrlimit", denied)
+    # A stand-in for the module, which Windows does not have.
+    monkeypatch.setitem(sys.modules, "resource", SimpleNamespace(RLIMIT_AS=9, setrlimit=denied))
     monkeypatch.setattr(archive_reader.sys, "platform", platform)
     opened = []
     monkeypatch.setattr(archive_reader, "check", lambda *args: opened.append(args))
@@ -210,13 +210,14 @@ def test_without_a_limit_only_a_system_that_has_none_reads_the_archive(monkeypat
 
 
 def test_a_limit_that_is_accepted_and_does_not_hold_counts_as_none(monkeypatch):
-    import resource
-
     from blackreach import archive_reader
 
-    monkeypatch.setattr(resource, "setrlimit", lambda *_args: None)
-    monkeypatch.setattr(resource, "getrlimit", lambda _which: (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    unchanged = SimpleNamespace(RLIMIT_AS=9, setrlimit=lambda *_args: None, getrlimit=lambda _which: (-1, -1))
+    monkeypatch.setitem(sys.modules, "resource", unchanged)
     assert archive_reader._limit_memory(64) == 0
+    held = SimpleNamespace(RLIMIT_AS=9, setrlimit=lambda *_args: None, getrlimit=lambda _which: (64 << 20, 64 << 20))
+    monkeypatch.setitem(sys.modules, "resource", held)
+    assert archive_reader._limit_memory(64) == 64 << 20
 
 
 @pytest.mark.parametrize("broken", ["no room for the copy", "no process"])
@@ -276,3 +277,40 @@ def test_the_first_part_of_a_book_is_read_once_and_in_pieces(monkeypatch, capsys
     monkeypatch.setattr(zipfile.ZipFile, "read", lambda *_args: pytest.fail("an entry was read whole"))
     archive_reader.check(io.BytesIO(book), 1000, 10**12, 10**6)
     assert opened.count("META-INF/container.xml") == 1 and '"done": true' in capsys.readouterr().out
+
+
+def _two_containers() -> bytes:
+    """A book with two entries named META-INF/container.xml. A lookup by name finds the last."""
+    import warnings
+
+    data = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns of the duplicate name, which is the point.
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("mimetype", "application/epub+zip")
+            archive.writestr("META-INF/container.xml", "<container>first, to be damaged</container>" * 50)
+            archive.writestr("book.opf", "<package/>")
+            archive.writestr("chapter.xhtml", os.urandom(6000))
+            archive.writestr("META-INF/container.xml", "<container>last and readable</container>" * 50)
+    return data.getvalue()
+
+
+@pytest.mark.parametrize("damaged", [True, False])
+def test_a_book_with_two_containers_is_refused_whether_the_one_not_found_by_name_is_damaged_or_not(agent, damaged):
+    agent._current_goal = "Download the EPUB"
+    book = _two_containers()
+    if damaged:
+        book = _damage(book, b"META-INF/container.xml")  # The first one, which no lookup by name opens.
+    result, path = _save(agent, book, "epub")
+    assert _refused(agent, result, path) and result["reason"] == "corrupted"
+
+
+def test_the_container_is_read_by_its_own_entry_and_every_other_entry_is_read_too(monkeypatch, capsys):
+    from blackreach import archive_reader
+
+    book = _epub({"chapter.xhtml": "<p>text</p>"})
+    read = []
+    monkeypatch.setattr(archive_reader, "_read_entry", lambda _archive, entry: read.append(entry))
+    archive_reader.check(io.BytesIO(book), 1000, 10**12, 10**6)
+    assert all(isinstance(entry, zipfile.ZipInfo) for entry in read)
+    assert [entry.filename for entry in read] == ["META-INF/container.xml", "mimetype", "book.opf", "chapter.xhtml"]

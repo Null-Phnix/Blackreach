@@ -100,11 +100,35 @@ can change. The files can contain private goals, URLs, results and screenshots.
 The gateway closes the `_shots` folder to other users of the machine (`0700`),
 and the memory database and each screenshot too (`0600`), also when they
 exist. The download folder itself keeps the mode you gave it, so another
-program can still read the files a job saved. A file or folder of another user, a link in the place of a file or
-of `_shots`, access rights that cannot be changed, and a memory database in a
-folder that everybody or a group of others may write to, stop the gateway or
-the job with an error that names the path. On a file system that keeps no
-access rights the log says so once and the work goes on. The folder of the memory database is left as it is, because
+program can still read the files a job saved. A file of another user, a link in the place of a file or of
+`_shots`, and access rights that cannot be changed stop the gateway or the
+job with an error that names the path. On a file system that keeps no access
+rights the log says so once and the work goes on.
+
+**Which folder is safe.** The memory database, the screenshots and the caches
+are stored only in a folder where no other user can change a name. One rule
+decides it (`trusted_folder` in `blackreach/private_files.py`):
+
+- The folder is resolved first, with every link, and that place is the one
+  that is used afterwards.
+- The folder itself belongs to you or to root, and nobody else may write to
+  it. The sticky bit does not help here: `/tmp` is refused.
+- Every folder above it belongs to you or to root, and nobody else may write
+  to it, or it has the sticky bit. So a folder of your own below `/tmp` is fine.
+- "Nobody else may write" means no right for everybody, and no right for a
+  group unless that group is yours alone: it lists no other member, and no
+  other account has it as its main group. A folder with mode 0775 and your own
+  private group, as a umask of 002 makes it, is accepted.
+
+A refusal names the folder at fault and the command that closes it, such as
+`chmod g-w,o-w /srv/shared`. It is the error of the job, of `blackreach run`
+and of the MCP tool, not a traceback. `./memory.db` in `/tmp`, or in any other
+folder that everybody can write to, is therefore refused: start the gateway
+in a folder of your own, or set `BLACKREACH_MEMORY_DB`.
+
+Limits: access lists (ACLs) are not read. On a system whose account directory
+does not list its users, a group cannot be shown to be yours alone. In a
+container where root's folders show as another user, every path is refused. The folder of the memory database is left as it is, because
 by default it is the folder the gateway was started in.
 
 A job may not start on a private address such as `http://127.0.0.1:8080/`,
