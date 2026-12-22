@@ -23,6 +23,7 @@ except Exception:
     CDP_AVAILABLE = False
 import hashlib
 import logging
+import os
 import random
 import time
 from contextlib import ExitStack, suppress
@@ -37,6 +38,7 @@ from blackreach.cloudflare_bypass import CloudflareBypasser
 from blackreach.detection import SiteDetector, SiteType, get_site_characteristics
 from blackreach.download_transport import fetch_download, sanitize_filename, save_browser_download
 from blackreach.exceptions import (
+    BrowserError,
     BrowserNotReadyError,
     DownloadError,
     ElementNotFoundError,
@@ -95,6 +97,25 @@ HUMAN_CLICK_POST_DELAY = (0.2, 0.5)
 
 # Compatibility import used by blackreach.browser and existing callers.
 _sanitize_filename = sanitize_filename
+
+
+_UNPROVEN_BROWSERS = ("firefox", "webkit")
+
+
+def _refuse_unproven_browser(browser_type: str) -> None:
+    """Raise BrowserError for a browser whose guard was never proven, unless the operator allows it.
+
+    Firefox and WebKit get the same guard as Chromium, but no test has shown
+    that every one of their connections passes it: a frame, a WebSocket, a
+    loopback address. Chromium is the browser that was attacked and held.
+    """
+    allowed = {name.strip().lower() for name in os.environ.get("BLACKREACH_UNPROVEN_BROWSERS", "").split(",")}
+    if browser_type in _UNPROVEN_BROWSERS and browser_type not in allowed:
+        raise BrowserError(
+            f"Blackreach does not start {browser_type} by default. Its guard against private addresses is "
+            f"tested with Chromium only, so a page in {browser_type} might reach this machine or the local "
+            f"network. Use chromium, or set BLACKREACH_UNPROVEN_BROWSERS={browser_type} to start it anyway."
+        )
 
 
 class Hand:
@@ -375,13 +396,13 @@ class Hand:
             "--no-pings",
         ]
 
+        _refuse_unproven_browser(self.browser_type)
         proxy_config = self._get_proxy_config()  # Priority: rotator > direct proxy > stealth config
-        if self.browser_type == "chromium":
-            # Every connection of the browser passes the guard, whatever on a page asked for it.
-            self._guard = GuardedProxy(proxy_config, lambda: local_endpoint(self._requested_url))
-            proxy_config = self._guard.start()
-            # WebRTC sends UDP past every proxy, so past the guard too.
-            launch_args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+        # Every connection of the browser passes the guard, whatever on a page asked for it.
+        self._guard = GuardedProxy(proxy_config, lambda: local_endpoint(self._requested_url))
+        proxy_config = self._guard.start()
+        # WebRTC sends UDP past every proxy, so past the guard too.
+        launch_args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
 
         # Leave Playwright's temporary transfers in its own browser-managed
         # area. Only verified staged files get published in download_dir.
@@ -393,6 +414,8 @@ class Hand:
                     "dom.webdriver.enabled": False,
                     "useAutomationExtension": False,
                     "privacy.resistFingerprinting": False,  # We handle this ourselves
+                    # Firefox sends loopback addresses past a proxy unless it is told not to.
+                    "network.proxy.allow_hijacking_localhost": True,
                 },
             )
         elif self.browser_type == "webkit":

@@ -324,3 +324,43 @@ def test_a_name_that_would_lead_the_browser_to_loopback_is_dialed_where_it_was_j
             browser.page.goto(f"http://rebind.test:{port}/secret", timeout=5000)
     assert not isinstance(failed.value, PrivateNetworkError)
     assert secret.hits == [] and dialed and set(map(str, dialed)) == {str((["93.184.216.34"], port))}
+
+
+# ── Browsers whose guard was never proven ─────────────────────────────────────
+
+@pytest.mark.parametrize("browser_type", ["firefox", "webkit"])
+def test_a_browser_whose_guard_was_never_proven_does_not_start_by_default(tmp_path, monkeypatch, browser_type):
+    from blackreach.exceptions import BrowserError
+
+    monkeypatch.delenv("BLACKREACH_UNPROVEN_BROWSERS", raising=False)
+    browser = Hand(headless=True, browser_type=browser_type, download_dir=tmp_path / "downloads")
+    with pytest.raises(BrowserError, match=f"BLACKREACH_UNPROVEN_BROWSERS={browser_type}"):
+        browser.wake()
+    assert browser.is_awake is False and browser._guard is None
+
+
+@pytest.mark.parametrize("browser_type", ["firefox", "webkit"])
+def test_a_browser_the_operator_allows_starts_behind_the_guard(tmp_path, monkeypatch, browser_type):
+    """Neither browser is installed here, so the launch is recorded and not made."""
+    from playwright.sync_api import BrowserType
+
+    monkeypatch.setenv("BLACKREACH_UNPROVEN_BROWSERS", "firefox, webkit")
+    launched = []
+
+    class LaunchedError(Exception):
+        pass
+
+    def launch(self, **options):
+        launched.append((self.name, options))
+        raise LaunchedError()
+
+    monkeypatch.setattr(BrowserType, "launch", launch)
+    browser = Hand(headless=True, browser_type=browser_type, download_dir=tmp_path / "downloads")
+    guards = []
+    real_start = GuardedProxy.start
+    monkeypatch.setattr(GuardedProxy, "start", lambda self: guards.append(self) or real_start(self))
+    with pytest.raises(LaunchedError):
+        browser.wake()
+    assert [name for name, _ in launched] == [browser_type] and len(guards) == 1
+    if browser_type == "firefox":
+        assert launched[0][1]["firefox_user_prefs"]["network.proxy.allow_hijacking_localhost"] is True

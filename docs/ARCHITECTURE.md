@@ -107,8 +107,10 @@ on this machine and the connection then goes to your proxy, which looks it up
 again. WebRTC may not send UDP past the proxy. A plain HTTP request opens its
 own connection through the guard. An HTTPS connection is judged once.
 
-The guard does not stand before a Chrome that Blackreach attaches to over CDP,
-or before Firefox and WebKit. The StarSearch gateway refuses the address
+The guard does not stand before a Chrome that Blackreach attaches to over CDP.
+Firefox and WebKit get the same guard, but it is tested with Chromium only, so
+Blackreach does not start them unless `BLACKREACH_UNPROVEN_BROWSERS=firefox`
+(or `webkit`, or both with a comma) is set. The StarSearch gateway refuses the address
 before it connects.
 
 **After a visit.** A redirect, a click or a script can still take a page to a
@@ -134,7 +136,7 @@ judged by the name of its final address, not by the IP that served it.
 | Adapter | What is judged |
 | --- | --- |
 | Playwright with Chromium | Every connection, by the guard described above, before it is made. Every main-frame document since the last check, by its address. Documents are told apart by Chromium's loader id over a CDP session. |
-| Playwright with Firefox or WebKit | These browsers have no CDP, so no server address. On a direct connection every web page is refused. Use Chromium, or a proxy, where only the address is judged. |
+| Playwright with Firefox or WebKit | Not started by default, because the guard is tested with Chromium only. With `BLACKREACH_UNPROVEN_BROWSERS` set they run behind the same guard, and every main-frame document is judged by its address. |
 | StarSearch | The location after each navigation. One that cannot be read is asked for again for up to five seconds and then counts as private. The daemon's egress gateway refuses private addresses before it connects. Each check also records the daemon's id for the document it judged. Every agent read (HTML, address, title, script) names that id, and the daemon refuses a read from any other document. A refused read is dropped and the page is judged again. A daemon whose `status` does not list `document_id` is not read at all. |
 
 Two answers of the StarSearch daemon end a step, and the run goes on. Both
