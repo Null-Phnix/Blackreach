@@ -72,6 +72,28 @@ def test_chat_compatibility_preserved(provider, model):
     llm._client.responses.create.assert_not_called()
 
 
+def _xai_request(**settings):
+    llm = make_llm(provider="xai", **settings)
+    llm._client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="ok", refusal=None))])
+    assert llm.generate("system", "user") == "ok"
+    return llm._client.chat.completions.create.call_args.kwargs
+
+
+@pytest.mark.parametrize("model", ["grok-4.3", "grok-4.5", "grok-4.6", "grok-4.7", "grok-4.7-latest"])
+def test_grok_models_with_effort_levels_get_the_configured_effort(model):
+    assert _xai_request(model=model, reasoning_effort="high")["reasoning_effort"] == "high"
+
+
+@pytest.mark.parametrize("model", ["grok-3", "grok-4-fast-reasoning", "grok-4.20-reasoning"])
+def test_grok_models_without_effort_levels_get_none(model):
+    assert "reasoning_effort" not in _xai_request(model=model, reasoning_effort="high")
+
+
+def test_the_priority_lane_is_asked_for_only_when_it_is_set():
+    assert _xai_request(model="grok-4.7", service_tier="priority")["service_tier"] == "priority"
+    assert "service_tier" not in _xai_request(model="grok-4.7")
+
+
 def test_explicit_chat_reasoning_uses_current_token_parameter():
     llm = make_llm(api_mode="chat")
     llm._client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="ok", refusal=None))])
@@ -191,6 +213,7 @@ def test_unknown_exception_does_not_retry_or_echo():
     {"timeout_seconds": 0}, {"timeout_seconds": float("inf")}, {"retry_delay": -1},
     {"api_mode": "invalid"}, {"reasoning_effort": "invalid"},
     {"provider": "xai", "api_mode": "responses"},
+    {"provider": "xai", "service_tier": "fast"}, {"provider": "openai", "service_tier": "priority"},
 ])
 def test_invalid_request_settings_fail_before_client_init(settings):
     with patch.object(LLM, "_init_client") as init, pytest.raises(ProviderError):

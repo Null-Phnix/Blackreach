@@ -9,6 +9,9 @@ from typing import Any
 from blackreach.exceptions import ProviderError
 
 REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+SERVICE_TIERS = {"default", "priority"}
+# The Grok families that take a reasoning effort. grok-4.20 and older ones do not.
+GROK_EFFORT_MODELS = ("grok-4.3", "grok-4.5", "grok-4.6", "grok-4.7")
 
 
 def settings_errors(settings: Any) -> list[str]:
@@ -29,6 +32,11 @@ def settings_errors(settings: Any) -> list[str]:
         errors.append("api_mode must be auto, chat, or responses")
     if not isinstance(settings.reasoning_effort, str) or settings.reasoning_effort not in REASONING_EFFORTS:
         errors.append("reasoning_effort must be none, minimal, low, medium, high, xhigh, or max")
+    tier = getattr(settings, "service_tier", "default")
+    if not isinstance(tier, str) or tier not in SERVICE_TIERS:
+        errors.append("service_tier must be default or priority")
+    elif tier != "default" and settings.provider.lower() != "xai":
+        errors.append("service_tier=priority requires provider=xai")
     if settings.api_mode == "responses" and settings.provider.lower() != "openai":
         errors.append("api_mode=responses requires provider=openai")
     return errors

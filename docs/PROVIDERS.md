@@ -29,6 +29,20 @@ out to let Ollama fit as many as the free GPU memory holds. A number forces that
 many, and `0` runs on the CPU only. Forcing all layers fails with out of memory
 when other programs hold part of the GPU.
 
+For xAI, `reasoning_effort` is sent to `grok-4.3`, `grok-4.5`, `grok-4.6` and
+`grok-4.7`, and to no other Grok model, because xAI refuses it elsewhere. The
+default is `grok-4.7` at `high`. `service_tier: priority` asks xAI to serve the
+request ahead of standard traffic, at twice the token price. It is off by
+default. xAI's own "Grok 4.7 Fast" is not on its API.
+
+```yaml
+providers:
+  xai:
+    default_model: grok-4.7
+    reasoning_effort: high
+    service_tier: priority
+```
+
 This excerpt is not a replacement for your configuration. Keep credentials in
 an environment variable or the supported keyring workflow; do not paste them
 into diagnostics or public reports. Model choices shown here require account access.

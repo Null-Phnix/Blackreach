@@ -12,6 +12,7 @@ from typing import Any, Optional
 from blackreach.decisions import LLMResponse, parse_action
 from blackreach.exceptions import ProviderError, ProviderNotInstalledError
 from blackreach.provider_support import (
+    GROK_EFFORT_MODELS,
     classify_error,
     is_reasoning_model,
     provider_error,
@@ -33,6 +34,7 @@ class LLMConfig:
     timeout_seconds: float = 60.0  # Per-attempt transport timeout
     reasoning_effort: str = "low"
     api_mode: str = "auto"  # OpenAI only: auto, chat, or responses
+    service_tier: str = "default"  # xAI only: default or priority
     use_gpu: bool = True  # Ollama only: False sends no layer count, whatever num_gpu_layers says
     # Ollama only: None lets Ollama fit as many layers as the free GPU memory holds.
     # A number forces that many layers onto the GPU, and 0 runs on the CPU only.
@@ -288,6 +290,12 @@ class LLM:
                 kwargs["reasoning_effort"] = self.config.reasoning_effort
         else:
             kwargs.update(temperature=self.config.temperature, max_tokens=self.config.max_tokens)
+        if self.config.provider.lower() == "xai":
+            # xAI refuses an effort on a model that has no levels, so only these get one.
+            if self.config.model.lower().startswith(GROK_EFFORT_MODELS):
+                kwargs["reasoning_effort"] = self.config.reasoning_effort
+            if self.config.service_tier != "default":
+                kwargs["service_tier"] = self.config.service_tier
         response = self._client.chat.completions.create(**kwargs)
         choices = response.choices
         if not choices:

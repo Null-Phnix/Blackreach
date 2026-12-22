@@ -256,13 +256,14 @@ class TestGetAgentBrainSelection:
             BlackreachAPI()._get_agent()
         return captured["llm_config"]
 
-    def test_saved_xai_default_uses_grok_4_5(self, monkeypatch):
+    def test_saved_xai_default_uses_grok_4_7(self, monkeypatch):
         monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
         self._fake_config_manager(monkeypatch, default_provider="xai", xai_api_key="test-xai-key")
 
         llm_config = self._selected_llm_config()
         assert llm_config.provider == "xai"
-        assert llm_config.model == "grok-4.5"
+        assert llm_config.model == "grok-4.7"
+        assert llm_config.reasoning_effort == "high"
         assert llm_config.api_key == "test-xai-key"
 
     def test_saved_xai_default_ignores_deepseek_shortcut(self, monkeypatch):

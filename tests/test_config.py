@@ -206,10 +206,11 @@ class TestConfigValidation:
         assert hasattr(config, 'xai')
         assert isinstance(config.xai, ProviderConfig)
 
-    def test_xai_default_model_is_grok_4_5(self):
-        """xai provider's default_model is grok-4.5 (the sanctioned reasoning brain)."""
+    def test_xai_default_is_grok_4_7_at_high_effort_and_the_normal_price(self):
         config = Config()
-        assert config.xai.default_model == "grok-4.5"
+        assert config.xai.default_model == "grok-4.7"
+        assert config.xai.reasoning_effort == "high"
+        assert config.xai.service_tier == "default"
 
     def test_default_provider_code_default_is_ollama(self):
         """Top-level default_provider code default stays 'ollama' (sovereign default)."""
@@ -245,11 +246,10 @@ class TestAvailableModelsContent:
         """AVAILABLE_MODELS includes xAI."""
         assert "xai" in AVAILABLE_MODELS
 
-    def test_xai_has_grok_4_5(self):
-        """AVAILABLE_MODELS['xai'] includes grok-4.5, listed first."""
+    def test_xai_lists_grok_4_7_first(self):
         models = AVAILABLE_MODELS.get("xai", [])
+        assert models[0] == "grok-4.7"
         assert "grok-4.5" in models
-        assert models[0] == "grok-4.5"
 
     def test_xai_has_grok_4_3(self):
         """AVAILABLE_MODELS['xai'] includes grok-4.3."""
@@ -777,7 +777,7 @@ class TestProviderRequestSettings:
         assert config.openai.default_model == "custom-model"
         assert config.openai.api_key == "fixture-key"
         assert config.openai.base_url == "https://example.test/v1"
-        assert config.openai.llm_settings() == dict(max_tokens=4096, timeout_seconds=60.0, max_retries=3, retry_delay=1.0, reasoning_effort="low", api_mode="auto", num_gpu_layers=None)
+        assert config.openai.llm_settings() == dict(max_tokens=4096, timeout_seconds=60.0, max_retries=3, retry_delay=1.0, reasoning_effort="low", api_mode="auto", service_tier="default", num_gpu_layers=None)
 
     def test_settings_round_trip_without_credentials_or_keyring(self, monkeypatch):
         monkeypatch.setattr("blackreach.config.KEYRING_AVAILABLE", False)
@@ -793,7 +793,7 @@ class TestProviderRequestSettings:
         assert manager._dict_to_config({"providers": {"openai": {}}}).openai.default_model == Config().openai.default_model
         assert manager._dict_to_config({"providers": {"openai": {"default_model": ""}}}).openai.default_model == ""
 
-    @pytest.mark.parametrize("field,value", [("max_tokens", 0), ("max_retries", 0), ("timeout_seconds", float("nan")), ("retry_delay", -1), ("api_mode", "bogus"), ("reasoning_effort", "bogus")])
+    @pytest.mark.parametrize("field,value", [("max_tokens", 0), ("max_retries", 0), ("timeout_seconds", float("nan")), ("retry_delay", -1), ("api_mode", "bogus"), ("reasoning_effort", "bogus"), ("service_tier", "bogus")])
     def test_validate_for_run_rejects_unbounded_or_invalid_settings(self, field, value):
         config = Config()
         setattr(config.ollama, field, value)

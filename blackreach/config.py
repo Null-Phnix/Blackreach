@@ -51,13 +51,14 @@ class ProviderConfig:
     retry_delay: float = 1.0
     reasoning_effort: str = "low"
     api_mode: str = "auto"
+    service_tier: str = "default"  # xAI only: "priority" is served sooner, at twice the token price
     num_gpu_layers: Optional[int] = None  # Ollama only: None lets Ollama choose
 
     def llm_settings(self) -> Dict[str, Any]:
         """Request settings shared with LLMConfig; credentials are passed separately."""
         return {name: getattr(self, name) for name in (
             "max_tokens", "timeout_seconds", "max_retries", "retry_delay", "reasoning_effort", "api_mode",
-            "num_gpu_layers",
+            "service_tier", "num_gpu_layers",
         )}
 
 
@@ -81,7 +82,7 @@ class Config:
         default_model="gemini-2.5-flash"
     ))
     xai: ProviderConfig = field(default_factory=lambda: ProviderConfig(
-        default_model="grok-4.5"
+        default_model="grok-4.7", reasoning_effort="high"
     ))
 
     # Agent settings
@@ -138,6 +139,8 @@ AVAILABLE_MODELS = {
         "gemini-2.0-flash",
     ],
     "xai": [
+        "grok-4.7",
+        "grok-4.6",
         "grok-4.5",
         "grok-4.3",
         "grok-4-1-fast-reasoning",
