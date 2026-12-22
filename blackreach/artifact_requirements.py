@@ -4,7 +4,7 @@ import re
 from dataclasses import asdict, dataclass
 
 from blackreach.content_verify import FileType
-from blackreach.goal_requirements import goal_needs_download, requested_clauses
+from blackreach.goal_requirements import requirements_for
 
 
 @dataclass(frozen=True)
@@ -49,46 +49,9 @@ class ArtifactRequirement:
         return cls(**value)
 
 
-_OBTAIN = re.compile(r"\b(?:download|fetch|save|get|grab)\b")
-_EXCLUDE = re.compile(r"\b(?:no|except|excluding|exclude|skip|rather than|other than)\b")
-_JOIN = re.compile(r"\b(?:and|or|plus)\b|,\s+|[&/+]")
-_END_OBJECT = re.compile(
-    r"\b(?:from|about|on|of|for|with|using|via|containing|that|which|"
-    r"then|summari[sz]e|compare|explain|read|open|view|cite|discuss|see|inspect)\b"
-)
-_REFERENCE = re.compile(
-    r"\b(?:metadata|titles?|authors?|urls?|links?|references?|summar(?:y|ies)|"
-    r"abstracts?|instructions?|counts?|formatting|tutorials?)\b"
-)
-_FORMAT = re.compile(
-    r"\b(pdf|epub|mobi|azw3|djvu|html|zip|txt|image|photo|picture|wallpaper|"
-    r"text(?=\s+(?:files?|documents?|format)\b))s?\b"
-)
-_ALIASES = {"txt": "text", "photo": "image", "picture": "image", "wallpaper": "image"}
-
-
 def infer_artifact_type(goal: str) -> str | None:
-    """Infer only a shared format named in affirmative download objects.
-
-    References to the source, topic or a follow-up reading task do not select
-    a type. A second object with an unspecified format makes a run-wide rule
-    ambiguous, even when only one of the formats happens to be supported.
-    """
-    if not goal_needs_download(goal):
-        return None
-    formats = set()
-    for clause in requested_clauses(goal).split(". "):
-        for obj in _OBTAIN.split(clause)[1:]:
-            positive = _EXCLUDE.split(obj, maxsplit=1)[0]
-            for part in _JOIN.split(positive):
-                target = _END_OBJECT.split(part, maxsplit=1)[0].strip(" ,.-:")
-                if not target:
-                    continue
-                kinds = _FORMAT.findall(target)
-                if not kinds or _REFERENCE.search(target):
-                    return None
-                formats.update(_ALIASES.get(kind, kind) for kind in kinds)
-    return formats.pop() if len(formats) == 1 else None
+    """The format every requested file shares, or None when they differ or one names none."""
+    return requirements_for(goal).shared_format
 
 
 def artifact_requirement_for_goal(

@@ -368,6 +368,7 @@ class BlackreachAPI:
                 "sources": result.get("sources", []),
                 "requirements": result.get("requirements"),
                 "completion_plan": result.get("completion_plan"),
+                "unmatched_names": result.get("unmatched_names", []),
             },
             **outcome,
         )

@@ -25,6 +25,7 @@ from blackreach.adaptive_browser import BrowserMode as BrowserMode
 from blackreach.adaptive_browser import BrowserRouter, _require_web_url
 from blackreach.agent_actions import AgentActionsMixin
 from blackreach.agent_format import AgentFormatMixin
+from blackreach.artifact_requirements import ArtifactRequirement
 from blackreach.browser import Hand
 from blackreach.checkpoint_guard import (
     CheckpointBusyError,
@@ -49,6 +50,7 @@ from blackreach.exceptions import (
     SessionNotFoundError,
 )
 from blackreach.goal_engine import GoalDecomposition, get_goal_engine
+from blackreach.goal_progress import Missing, SavedFile
 from blackreach.goal_requirements import download_quota as download_quota
 from blackreach.goal_requirements import goal_needs_download as goal_needs_download
 from blackreach.knowledge import (
@@ -180,6 +182,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         self._run_requirements: Optional[RunRequirements] = None
         self._completion_plan: Optional[CompletionPlan] = None
         self._artifact_requirement = None
+        self._formats_by_digest: Dict[tuple, frozenset] = {}
 
         # Browser, observer, and detector (reuse instances for performance)
         self.hand: Optional[Hand] = None
@@ -439,6 +442,29 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         memory.downloaded_files = list(verified)
         memory.download_hashes = verified
 
+    def _still_missing(self, plan: CompletionPlan) -> Missing:
+        """Compare the plan with the credited files. Call it after a reconcile to finish."""
+        hashes = self.session_memory.download_hashes
+        return plan.missing([
+            SavedFile(name, self._formats_of(name, hashes.get(name, ""), plan))
+            for name in self.session_memory.downloaded_files
+        ])
+
+    def _formats_of(self, name: str, digest: str, plan: CompletionPlan) -> frozenset:
+        """The requested formats a saved file passes, read once for each digest."""
+        wanted = plan.goal.formats
+        if not wanted or not digest:
+            return frozenset()
+        if plan.artifact.expected_type and plan.artifact == self._artifact_requirement:
+            return frozenset(wanted)  # Every credited file has already passed this check.
+        key = (digest, wanted)
+        if key not in self._formats_by_digest:
+            self._formats_by_digest[key] = frozenset(
+                kind for kind in wanted
+                if matches_download(self.config.download_dir, name, digest, ArtifactRequirement(kind))
+            )
+        return self._formats_by_digest[key]
+
     def _record_failure(self, url: str, action: str, error: str) -> None:
         """Record a failure to both memory systems and source manager."""
         self.session_memory.add_failure(error)
@@ -631,6 +657,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         """Keep a previous goal's failures and observations out of a new run."""
         self._page_cache = {"url": None, "html": None, "parsed": None, "elements": None}
         self._run_requirements = self._completion_plan = self._artifact_requirement = None
+        self._formats_by_digest = {}
         self._recent_urls, self._action_history = [], []
         self._page_evidence = {}
         self._sources = ObservedSources()
@@ -1106,7 +1133,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         if status == "success" and self.session_memory.downloaded_files:
             self._reconcile_downloads()
             plan = getattr(self, "_completion_plan", None)
-            if plan and len(self.session_memory.downloaded_files) < plan.goal.minimum_files:
+            if plan and self._still_missing(plan).files:
                 status, stop_reason = "error", "artifact_changed"
                 error = "A required download disappeared or changed during browser shutdown."
                 try:
@@ -1149,6 +1176,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             "sources": sources or [],
             "requirements": self._run_requirements.to_dict() if getattr(self, "_run_requirements", None) else None,
             "completion_plan": self._completion_plan.describe() if getattr(self, "_completion_plan", None) else None,
+            "unmatched_names": self._unmatched_names(),
             "downloads": self.session_memory.downloaded_files,
             "download_hashes": self.session_memory.download_hashes,
             "runtime": _RUNTIME.copy(),
@@ -1174,6 +1202,13 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 result["error"] = redact_log_text("; ".join(filter(None, [error, f"Session logging failed: {exc}"])))
         self._emit("on_complete", result["success"], result)
         return result
+
+    def _unmatched_names(self) -> list[str]:
+        """Requested file names and ids no saved file carries. A mirror may have renamed them."""
+        plan = getattr(self, "_completion_plan", None)
+        if not plan or not any(item.names for item in plan.goal.items):
+            return []
+        return list(self._still_missing(plan).names)
 
     def _interrupt_run(self, goal: str) -> Dict[str, Any]:
         """Release keys and checkpoint on interruption before normal finalization."""
@@ -1534,11 +1569,10 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                     url = self.hand.get_url()
                     title = self.hand.get_title()
 
-        goal_lower_check = goal.lower()
-        is_download_goal = any(word in goal_lower_check for word in [
-            'download', 'fetch', 'save', 'epub', 'pdf', 'wallpaper',
-        ])
-        if is_download_goal:
+        # Standalone decisions can also run outside a saved session.
+        plan = self._completion_plan or RunRequirements().resolve(goal)
+        requirements = plan.goal
+        if requirements.minimum_files:
             download_landing = self.detector.detect_download_landing(html, url)
             if download_landing.detected:
                 log("  [Download landing page detected - look for download button]")
@@ -1568,9 +1602,6 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             title = dom_result.get("title", title)
         # Only the DOM's own URL and raw readable text can establish provenance.
         # A formatted placeholder or the original requested URL is not enough.
-        # Standalone decisions can also run outside a saved session.
-        plan = self._completion_plan or RunRequirements().resolve(goal)
-        requirements = plan.goal
         readable = _readable_text(dom_result)
         if readable:
             self._remember_page_evidence(url, title, text_summary)
@@ -1750,16 +1781,9 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
             self._refusal_count += 1
             log(f"  [REFUSAL #{self._refusal_count} DETECTED - forcing continue]")
             download_count = len(self.session_memory.downloaded_files)
-            goal_lower = goal.lower()
-
-            # Check if goal requires downloads
-            needs_download = any(word in goal_lower for word in [
-                'download', 'fetch', 'save', 'epub', 'pdf',
-                'wallpaper', 'picture', 'photo',
-            ])
 
             # If we need downloads and have none, override whatever action the LLM chose
-            if needs_download and download_count == 0:
+            if requirements.minimum_files and download_count == 0:
                 self._record_failure(url, "llm_refusal", "The model declined the request.")
 
                 # Use knowledge base to get alternate sources
@@ -1807,10 +1831,10 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
         if action == "done":
             self._reconcile_downloads()
             reason = args.get("reason", thought or "Goal complete")
-            download_count = len(self.session_memory.downloaded_files)
+            missing = self._still_missing(plan)
 
-            if download_count < requirements.minimum_files:
-                message = f"Only {download_count} of {requirements.minimum_files} required files verified."
+            if missing.files:
+                message = missing.explain(requirements.minimum_files)
                 log(f"  [BLOCKED: {message}]")
                 self._record_failure(url, "premature_done", message)
                 return {"done": False, "blocked": True, "reason": "Premature done blocked"}
@@ -1829,12 +1853,11 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                 self._logger.act(step_num, "done", {"reason": reason}, success=True)
             return {"done": True, "reason": reason, "result": answer, "sources": sources}
 
-        target = requirements.auto_complete_at
-        if target is not None and len(self.session_memory.downloaded_files) >= target:
+        if plan.ends_with(self._still_missing(plan)):
             self._reconcile_downloads()
             download_count = len(self.session_memory.downloaded_files)
-            if download_count >= target:
-                log(f" [AUTO-COMPLETE: Downloaded {download_count}/{target}]")
+            if plan.ends_with(self._still_missing(plan)):
+                log(f" [AUTO-COMPLETE: Downloaded {download_count}/{requirements.minimum_files}]")
                 return {"done": True, "reason": f"Downloaded {download_count} files"}
 
         # Track target for action tracking

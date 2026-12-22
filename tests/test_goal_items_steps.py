@@ -164,3 +164,46 @@ def test_caller_count_ends_an_open_request(step):
     criteria = RunRequirements(minimum_files=2)
     assert step("Download several PDFs", ["a.pdf"], requirements=criteria).get("done") is not True
     assert step("Download several PDFs", ["a.pdf", "b.pdf"], requirements=criteria)["done"] is True
+
+
+# One list of requested files decides when a run ends.
+
+
+@pytest.mark.parametrize(
+    ("goal", "names"),
+    [
+        ("Download both papers", ["a.pdf"]),
+        ("Download the PDF and the EPUB", ["a.pdf"]),
+        ("Download the PDF and the EPUB", ["a.pdf", "b.pdf"]),
+        ("Download paper.pdf and slides.pdf", ["paper.pdf"]),
+        ("Download 2 PDFs and 3 EPUBs", ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"]),
+        ("Download PDF or EPUB", ["a.png"]),
+    ],
+)
+def test_neither_the_run_nor_the_model_can_finish_early(step, goal, names):
+    assert step(goal, names).get("done") is not True
+    assert step(goal, names, DONE)["blocked"] is True
+
+
+@pytest.mark.parametrize(
+    ("goal", "names"),
+    [
+        ("Download the Windows 11 PDF", ["windows.pdf"]),
+        ("Read 5 papers and download one PDF", ["a.pdf"]),
+        ("Download both papers", ["a.pdf", "b.pdf"]),
+        ("Download the PDF and the EPUB", ["a.epub", "b.pdf"]),
+        ("Download paper.pdf and slides.pdf", ["slides.pdf", "paper.pdf"]),
+        ("Download the RFC 9110 document", ["rfc9110.pdf"]),
+    ],
+)
+def test_the_requested_files_end_the_run(step, goal, names):
+    assert step(goal, names)["done"] is True
+
+
+def test_another_name_stops_the_automatic_end_but_not_the_model(step):
+    goal = "Download paper.pdf"
+    assert step(goal, ["mirror-copy.pdf"]).get("done") is not True
+    assert step(goal, ["mirror-copy.pdf"], DONE)["done"] is True
+    # A run stores its plan. The report of a finished run reads it.
+    step(goal, ["mirror-copy.pdf"], DONE, requirements=RunRequirements())
+    assert step.agent._unmatched_names() == ["paper.pdf"]

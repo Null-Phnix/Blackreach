@@ -267,7 +267,7 @@ def _include_file_proof(data: dict, result: dict, token: str) -> None:
     ):
         raise _JobError("invalid_response")
     try:
-        policy, minimum = receipt_criteria(data, metadata)
+        policy, minimum, items = receipt_criteria(data, metadata)
     except (TypeError, ValueError):
         raise _JobError("invalid_response") from None
     if token and policy.sha256 and token in policy.sha256:
@@ -275,6 +275,11 @@ def _include_file_proof(data: dict, result: dict, token: str) -> None:
     result["download_hashes"] = {name: digest.lower() for name, digest in hashes.items()}
     if minimum is not None:
         result["completion_plan"] = {**policy.to_dict(), "minimum_files": minimum}
+        if any(item.types for item in items) and not policy.expected_type:
+            # `blackreach verify` needs the formats. Names and goal text stay private.
+            result["completion_plan"]["items"] = [
+                {"minimum": item.minimum, "types": list(item.types)} for item in items
+            ]
 
 
 def _summary(data: dict, token: str) -> dict:

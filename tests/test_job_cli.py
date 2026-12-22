@@ -481,6 +481,24 @@ def test_receipt_is_not_rebound_to_a_sanitized_or_different_name(transport, name
     assert "download_hashes" not in response and "private" not in response["error"]
 
 
+def test_mixed_formats_are_exported_without_names_or_goal_text(transport):
+    item = {"exact": True, "names": ["hidden-annotation"], "text": "hidden-annotation"}
+    items = [
+        {"minimum": 1, "types": ["pdf"], **item},
+        {"minimum": 2, "types": ["epub"], **item},
+    ]
+    plan = {"minimum_files": 3, "expected_type": None, "items": items}
+    metadata = {"download_hashes": {"paper.pdf": "a" * 64}, "completion_plan": plan}
+    job = {"job_id": JOB, "status": "done", "run_status": "success", "success": True}
+    transport.responses.append((200, {**job, "downloads": ["paper.pdf"], "metadata": metadata}))
+    response = as_json("status", JOB)
+    assert response["completion_plan"]["items"] == [
+        {"minimum": 1, "types": ["pdf"]},
+        {"minimum": 2, "types": ["epub"]},
+    ]
+    assert "hidden-annotation" not in str(response)
+
+
 def test_receipt_exports_no_extra_worker_fields(transport):
     name = "paper.pdf"
     transport.responses.append(

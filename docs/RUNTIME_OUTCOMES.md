@@ -93,15 +93,16 @@ or citation support. An explicit `done: false` by itself is never a completion.
 
 Planning and both completion paths use the same interpretation in
 `blackreach/goal_requirements.py`. “Get the PDF” requires one verified file.
-“Download three PDFs” requires three. A grouped number such as 1,000 is a
+“Download three PDFs” requires three. “Download the PDF and the EPUB” requires
+one of each. See [how a request is read](COMPLETION_CHECKS.md#how-a-request-is-read). A grouped number such as 1,000 is a
 single count. A large request produces one download subtask carrying that
 count, so the planner can start without allocating one object per file.
 
-For a year naming a document, a dotted paper ID, an unexpanded range or a
-vague quantity, the engine requires at least one file and waits for an explicit
-completion decision. It cannot prove all parts of a range were covered. Counts
-apply to distinct file contents. They do not establish which titles were
-requested. These English rules describe progress and grant no permissions.
+For a year naming one document, a bare paper ID, a range or a vague quantity,
+the engine requires the lowest reasonable number of files and waits for an
+explicit completion decision. It cannot prove all parts of a range were covered.
+Counts apply to distinct file contents. A requested file name or ID is compared
+with the saved names only. It does not establish what a file contains. These English rules describe progress and grant no permissions.
 
 ## Compare a terminal with a worker
 

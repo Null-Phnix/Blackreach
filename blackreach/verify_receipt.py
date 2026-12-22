@@ -10,8 +10,10 @@ from blackreach.artifact_files import ArtifactRejectedError, DownloadRoot
 from blackreach.artifact_requirements import ArtifactRequirement
 from blackreach.content_verify import verify_open_download
 from blackreach.download_transport import download_byte_limit
+from blackreach.goal_items import FileItem
+from blackreach.goal_progress import SavedFile, still_missing
 from blackreach.logging import redact_log_text
-from blackreach.run_requirements import RunRequirements
+from blackreach.run_requirements import RunRequirements, read_item
 
 _MAX_RESULT_BYTES = 4 * 1024 * 1024
 _DIGEST = re.compile(r"[0-9a-fA-F]{64}")
@@ -22,6 +24,7 @@ _PLAN_FIELDS = {
     "require_answer",
     "auto_complete_at",
     "file_count_uncertain",
+    "items",
     "expected_type",
     "sha256",
 }
@@ -147,8 +150,21 @@ def _unpack(document: dict, report: dict) -> tuple[dict, dict]:
     return result, metadata
 
 
-def receipt_criteria(result: dict, metadata: dict) -> tuple[ArtifactRequirement, int | None]:
-    """Validate the saved plan and return its file policy and optional file minimum."""
+def _receipt_items(plan: dict) -> tuple[FileItem, ...]:
+    """The saved list of requested files. Older receipts have only a total."""
+    raw = plan.get("items", [])
+    if not isinstance(raw, list):
+        raise ValueError("Invalid requested files")
+    items = tuple(read_item(item) for item in raw)
+    if "items" in plan and sum(item.minimum for item in items) != plan.get("minimum_files"):
+        raise ValueError("Requested files conflict with their total")
+    return items
+
+
+def receipt_criteria(
+    result: dict, metadata: dict
+) -> tuple[ArtifactRequirement, int | None, tuple[FileItem, ...]]:
+    """Validate the saved plan. Return its file policy, optional minimum and requested files."""
     if not isinstance(result, dict) or not isinstance(metadata, dict):
         raise ValueError("Expected a result and metadata object")
     raw = _field(result, metadata, "requirements")
@@ -184,7 +200,7 @@ def receipt_criteria(result: dict, metadata: dict) -> tuple[ArtifactRequirement,
         or (policy.expected_type and minimum == 0)
     ):
         raise ValueError("Inconsistent requirements")
-    return policy, minimum
+    return policy, minimum, _receipt_items(plan)
 
 
 def is_receipt_filename(name: object) -> bool:
@@ -220,6 +236,22 @@ def _check_file(root, name, digest, policy, limit, item):
         return "unreadable"
 
 
+def _formats_of(root, name, digest, items, policy) -> frozenset[str]:
+    """The requested formats these bytes pass, for a request that mixes formats."""
+    if policy.expected_type:
+        return frozenset({policy.expected_type})
+    passed = set()
+    for kind in {kind for item in items for kind in item.types}:
+        try:
+            with root.open(name) as artifact:
+                verify_open_download(artifact, digest, ArtifactRequirement(kind))
+        except Exception:
+            # A failed check here means another format. Integrity has its own verdict.
+            continue
+        passed.add(kind)
+    return frozenset(passed)
+
+
 def verify_receipt(result: dict, download_dir: Path) -> dict:
     """Verify each declared download, independently of the original goal outcome."""
     report = _report()
@@ -231,7 +263,7 @@ def verify_receipt(result: dict, download_dir: Path) -> dict:
         issues.append("invalid_result")
         return report
     try:
-        policy, minimum = receipt_criteria(result, metadata)
+        policy, minimum, items = receipt_criteria(result, metadata)
         report["minimum_files"] = minimum
     except (TypeError, ValueError, RecursionError):
         issues.append("invalid_requirements")
@@ -258,6 +290,7 @@ def verify_receipt(result: dict, download_dir: Path) -> dict:
         issues.append("unlisted_hash")
 
     checked_names, verified = set(), set()
+    saved: list[SavedFile] = []
     for index, name in enumerate(names, 1):
         item = {"index": index}
         if not is_receipt_filename(name):
@@ -277,6 +310,8 @@ def verify_receipt(result: dict, download_dir: Path) -> dict:
                 if verdict == "verified":
                     if digest in verified:
                         verdict = "duplicate_bytes"
+                    else:
+                        saved.append(SavedFile(name, _formats_of(root, name, digest, items, policy)))
                     verified.add(digest)
             checked_names.add(name)
         item["verdict"] = verdict
@@ -286,7 +321,9 @@ def verify_receipt(result: dict, download_dir: Path) -> dict:
     report.update(
         integrity="failed" if issues else "verified",
         distinct_verified=len(verified),
-        minimum_met=len(verified) >= minimum if minimum is not None else None,
+        minimum_met=None if minimum is None else (
+            len(verified) >= minimum and not still_missing(items, saved).files
+        ),
     )
     return report
 

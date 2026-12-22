@@ -65,6 +65,39 @@ def options_to_requirements(
     return requirements if requirements.to_dict() else None
 
 
+_MAX_ROWS = 20
+
+
+def _requested_rows(items: list[dict]) -> list[str]:
+    """One line for each requested file. A single plain item adds nothing to the total."""
+    if len(items) < 2 and not any(item["names"] or len(item["types"]) > 1 for item in items):
+        return []
+    rows = []
+    for item in items[:_MAX_ROWS]:
+        amount = f"{item['minimum']:,}" if item["exact"] else f"At least {item['minimum']:,}"
+        kind = " or ".join(kind.upper() for kind in item["types"]) or "any format"
+        name = f", named {' or '.join(item['names'])}" if item["names"] else ""
+        rows.append(f"{amount}, {kind}{name}")
+    hidden = len(items) - _MAX_ROWS
+    return rows + ([f"{hidden:,} more"] if hidden > 0 else [])
+
+
+def _finish_rule(values: dict) -> str:
+    """When the run may stop, and which words of the goal leave the count open."""
+    if values["file_count_uncertain"]:
+        unclear = [item["text"] for item in values["items"] if not item["exact"] and item["text"]]
+        where = f' for "{unclear[0]}"' if unclear else ""
+        return (
+            f"The count is unclear{where}.\n"
+            "Automatic completion is off. Set --min-files for a known count."
+        )
+    if not values["auto_complete_at"]:
+        return "The agent must report completion."
+    if _requested_rows(values["items"]):
+        return "The run can finish automatically once every requested file has a saved match."
+    return "The run can finish automatically once the verified file count is met."
+
+
 def render_plan(preview: dict, console=None) -> None:
     """Render the same completion checks locally and in the interactive terminal."""
     from rich.console import Console
@@ -88,23 +121,18 @@ def render_plan(preview: dict, console=None) -> None:
         answer = (
             "Written answer required" if values["require_answer"] else "No written answer required"
         )
-    if values["file_count_uncertain"]:
-        finish = (
-            "The count is unclear. Automatic completion is off. Set --min-files for a known count."
-        )
-    elif values["auto_complete_at"]:
-        finish = "The run can finish automatically once the verified file count is met."
-    else:
-        finish = "The agent must report completion."
     table = Table.grid(padding=(0, 2), expand=True)
     table.add_column(style="cyan", no_wrap=True)
     table.add_column(ratio=1)
     table.add_row("Goal", Text(preview["goal"]))
     table.add_row("Files", Text(files))
+    requested = _requested_rows(values["items"])
+    if requested:
+        table.add_row("Requested", Text("\n".join(requested)))
     if values["sha256"]:
         table.add_row("SHA-256", Text(values["sha256"]))
     table.add_row("Answer", Text(answer))
-    table.add_row("Finish", Text(finish))
+    table.add_row("Finish", Text(_finish_rule(values)))
     console.print("Completion checks", style="bold")
     console.print(table)
     console.print("Offline preview. No browser or model was started.", style="dim")

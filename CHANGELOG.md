@@ -57,6 +57,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Add a controlled localhost recovery walkthrough with real Chromium and SQLite, plus negative-path regressions.
 - Existing provider settings and credentials remain unchanged. No broad web reliability or model/account access guarantee is implied.
 
+### Fixed
+
+- Read a download goal as one list of requested files. "The Windows 11 PDF" is one file, "both papers" is two, and "2 PDFs and 3 EPUBs" needs its own files for each format. `minimum_files` from the caller now replaces the number read from the goal, and `unmatched_names` reports requested names that no saved file carries.
+
 ---
 
 ## [5.0.0-beta.2] - 2026-05-08
