@@ -51,6 +51,10 @@ and in `completion_plan.items`:
 | `Download at least 6 PDFs` | 6 or more, not exact |
 | `Download up to 5 PDFs` | 1 or more, not exact |
 | `Download all the PDFs` | 1 or more, not exact |
+| `Download a PDF about 2 datasets and 3 images` | 1 PDF. The topic keeps its numbers |
+| `Save 6 JPGs of Paris and 2 of Rome` | 8 images |
+| `How many PDFs are on the page?` | No file. An answer is enough |
+| `Can you download 3 PDFs?` | 3 PDFs |
 
 The run ends by itself only when every item is exact, all files are verified
 and each requested name matches a saved file. If one item is not exact, the

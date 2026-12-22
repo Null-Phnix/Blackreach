@@ -442,6 +442,8 @@ def _bound_at(tokens: list[Token], index: int) -> tuple[int, Token]:
     if token.low in _AMOUNTS and (counted or article):
         value, exact = _AMOUNTS[token.low]
         return 1 + counted, Token(token.text, NUMBER, value, exact)
-    if token.kind == WORD and (token.low in _VAGUE or counted and token.low in _VAGUE_OF):
+    measure = index > 0 and tokens[index - 1].low == "the"  # "the number of PDFs" is a fact.
+    vague = token.low in _VAGUE or (counted and token.low in _VAGUE_OF and not measure)
+    if token.kind == WORD and vague:
         return 1 + counted, Token(token.text, NUMBER, 1, exact=False)
     return 1, token

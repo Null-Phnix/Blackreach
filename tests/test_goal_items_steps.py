@@ -200,6 +200,11 @@ def test_the_requested_files_end_the_run(step, goal, names):
     assert step(goal, names)["done"] is True
 
 
+def test_an_answer_alone_finishes_a_question_about_files(step):
+    answer = {"action": "done", "args": {"reason": "counted", "result": "There are 7."}}
+    assert step("How many EPUBs are on this page?", [], answer)["done"] is True
+
+
 def test_another_name_stops_the_automatic_end_but_not_the_model(step):
     goal = "Download paper.pdf"
     assert step(goal, ["mirror-copy.pdf"]).get("done") is not True

@@ -23,7 +23,19 @@ _OBTAIN_NOTHING = re.compile(
     r"\s*(?:nothing\b(?!\s+(?:but|except)\b)|no\s+(?:files?|downloads?)\b)"
 )
 _FILE_REQUEST = re.compile(r"\b(?:epubs?|pdfs?|wallpapers?|pictures?|photos?)\b")
-_INFORMATION = re.compile(r"\b(?:list|find|search|show|read|open|view|visit|inspect)\b|\bget the\b")
+_INFORMATION = re.compile(
+    r"\b(?:list|find|search|show|read|open|view|visit|inspect|tell|count|check|verify|confirm|see)\b"
+    r"|\bget the\b|\b(?:number|size|total) of\b"
+)
+# "How many PDFs are there?" asks about files. "How to Cook epub" is a title.
+_QUESTION = re.compile(
+    r"(?:[,;:]\s*|\band\s+)(?:how (?:many|much|big|large|long)|what)\b"
+    r"|(?:^|\.\s+)(?:how\b(?!\s+to\b)|(?:what|which|whose|who|when|where|why)\b|(?:is|are|was|were|does|did|has)\b"
+    r"|(?:do|have)\s+(?:you|we|i|they|the|these|those|any|all)\b"
+    r"|(?:can|could|will|would|should)\s+(?!you\b|i\b|we\b|u\b))"
+)
+_ANY_LEFT = re.compile(r"\bany\b[^.?!]{0,200}\?", re.IGNORECASE)
+_TITLE_AND_FORMAT = re.compile(r"\b[A-Z]\w*\s+(?i:epub|pdf|mobi)\W*$")
 # Remove rankings before looking for a request. "Fetch the download count"
 # asks for a metric. "Download the most downloaded PDF" still asks for a PDF.
 _METRIC_REQUEST = re.compile(
@@ -72,23 +84,31 @@ class GoalRequirements:
         return only[0] if len(only) == 1 else None
 
 
-def _requested_files(text: str, answer: bool, requested: RequestedFiles) -> bool:
+def _is_question(goal: str, text: str) -> bool:
+    if "?" not in goal and _TITLE_AND_FORMAT.search(goal):
+        return False
+    return bool(_QUESTION.search(text) or _ANY_LEFT.search(goal))
+
+
+def _requested_files(goal: str, text: str, answer: bool, requested: RequestedFiles) -> bool:
     if _METRIC_REQUEST.search(text):
         return False
+    question = _is_question(goal, text)
     remaining = _STATISTIC.sub(" ", text)
     for match in _OBTAIN.finditer(remaining):
-        if not _OBTAIN_NOTHING.match(remaining, match.end()):
+        verb = requested.downloads or not question  # "Is there a download link?" has none.
+        if verb and not _OBTAIN_NOTHING.match(remaining, match.end()):
             return True
     if requested.get_files:
         return True
-    if answer or _OBTAIN.search(text) or _STATISTIC.search(text) or _INFORMATION.search(text):
+    if question or answer or _OBTAIN.search(text) or _STATISTIC.search(text) or _INFORMATION.search(text):
         return False
     return bool(_FILE_REQUEST.search(text))
 
 
 def requested_items(goal: str, text: str, answer: bool) -> tuple[FileItem, ...]:
     requested = read_items(goal)
-    if not _requested_files(text, answer, requested):
+    if not _requested_files(goal, text, answer, requested):
         return ()
     if requested.found:
         return requested.items

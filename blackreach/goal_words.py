@@ -33,7 +33,7 @@ AFTER_VERB = _words(
 NOT_A_VERB_AFTER = _words("a an any each every free latest my of per that the this your")
 NOT_A_VERB_BEFORE = _words(
     "area button buttons count counts directory folder icon limit link links manager menu option "
-    "options page pages section site speed tab url"
+    "options page pages section site size speed tab url"
 )
 # Words that may stand between a clause start and its verb.
 LEAD_IN = _words(
@@ -71,6 +71,7 @@ NOT_THE_FILE = _words(
     "abstract app author converter count editor formatting instruction link list manager metadata "
     "name plugin price reader reference size software summary title tool tutorial url viewer"
 )
+MEASURES = _words("amount count number size total")  # "the number of PDFs" is not a PDF.
 ANY_KIND = _words("copy edition file format one version")
 UNITS = _words(
     "bit character day dpi gb gib hour inch kb line mb megabyte mib min minute month p page pg "
@@ -105,6 +106,7 @@ AFTER_NOUN = _words(
 )
 NAMED_BY = _words("called doi entitled filename for id identifier is named number of titled")
 SOURCES = _words("at from in via")
+QUESTIONS = _words("how what when where which who whose why")
 RELATIVES = _words("that where which while who whose")
 ASIDES = _words("each especially ideally like preferably such")
 CONDITIONS = _words("else failing if otherwise unless")

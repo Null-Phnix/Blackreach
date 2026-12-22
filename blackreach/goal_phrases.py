@@ -21,6 +21,7 @@ from blackreach.goal_words import (
     DETERMINERS,
     EACH,
     FILE_NOUNS,
+    MEASURES,
     NAMED_BY,
     NOT_THE_FILE,
     NTH,
@@ -58,6 +59,8 @@ class Phrase:
     per_each: bool = False
     formatted: bool = False  # "in PDF": the format is the object of a preposition.
     formats_all: bool = False  # "as PDFs" after a list is the format of the whole list.
+    part_of: bool = False  # "2 of Rome" and "2 of the PDFs".
+    counted_topic: bool = False  # "about 2 datasets": the topic starts with a number.
     pronoun: str = ""  # "them" in "download them".
     share: Optional[tuple[int, bool]] = None  # Amount read from the whole list.
 
@@ -89,8 +92,18 @@ def read_phrase(tokens: list[Token]) -> Phrase:
     end = _read_head(phrase, tokens, start)
     if end < len(tokens):
         phrase.preposition = tokens[end].low
+        phrase.counted_topic = _starts_with_number(tokens[end + 1 :])
         _read_tail(phrase, tokens[end:])
     return phrase
+
+
+def _starts_with_number(tokens: list[Token]) -> bool:
+    for token in tokens:
+        if token.kind == NUMBER:
+            return not token.year
+        if token.low not in SKIPPED:
+            return False
+    return False
 
 
 def _after_source(phrase: Phrase, tokens: list[Token], start: int) -> int:
@@ -126,7 +139,7 @@ def _read_front(phrase: Phrase, tokens: list[Token]) -> int:
             if phrase.number is None and previous.low in ONE_OF:
                 phrase.number, only_one = Token(previous.text, NUMBER, 1), True
             elif phrase.number is not None:
-                only_one = True
+                only_one = phrase.part_of = True
             index += 1
             while index < len(tokens) and tokens[index].low in DETERMINERS - PRONOUNS:
                 index += 1
@@ -230,7 +243,10 @@ def _read_tail(phrase: Phrase, tail: list[Token]) -> None:
                 plural = phrase.plural
                 _add_name(phrase, token)
                 phrase.plural = plural
+    measured = bool(phrase.head) and phrase.head[-1].low in MEASURES
     titled = phrase.preposition in ("of", "to") and not phrase.names_a_file and len(tail) > 2
+    if measured:
+        return
     if not titled or tail[-2].low in DETERMINERS or tail[-2].kind == NUMBER:
         return
     last = tail[-1]

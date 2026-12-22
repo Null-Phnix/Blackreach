@@ -36,6 +36,7 @@ from blackreach.goal_words import (
     OTHER_VERBS,
     PARTS,
     PLAIN_FILES,
+    QUESTIONS,
     RELATIVES,
     SOURCES,
     STRONG_VERBS,
@@ -60,6 +61,7 @@ class FileItem:
 class RequestedFiles:
     items: tuple[FileItem, ...] = ()
     found: bool = False  # True when a download verb had a readable object, even "0 files".
+    downloads: bool = False  # True when a verb such as "download" was read as a verb.
     get_files: bool = False  # True when the verb was "get", which also asks for facts.
 
 
@@ -74,6 +76,7 @@ class _ObjectReader:
         self.previous: Optional[Phrase] = None
         self.before_last: Optional[Phrase] = None
         self.topic = ""  # The preposition whose phrase is still open.
+        self.counted_topic = False  # "about 2 datasets" also owns "and 3 images".
         self.whole: Optional[int] = None  # Index of the total in "3 files: 2 PDFs and ...".
         self.guessed = False  # True while only a matching sum can prove that parts are parts.
         self.examples = False  # True for "including", which leaves a total open.
@@ -181,6 +184,8 @@ class _ObjectReader:
             return
         if self.items and separator == "," and phrase.number and self.whole is None:
             self._start_described_parts(phrase)
+        if phrase.part_of and self._repeats_noun(phrase):
+            phrase = replace(phrase, head=[], preposition="of")
         amount = self._amount(phrase, separator)
         first, self.before_last, self.previous = self.previous is None, self.previous, phrase
         if first and amount:
@@ -189,7 +194,7 @@ class _ObjectReader:
         if amount is None:
             self._add_leftover(phrase, separator)
             return
-        self.topic = phrase.preposition
+        self.topic, self.counted_topic = phrase.preposition, phrase.counted_topic
         if phrase.share and not amount[0] and not (phrase.number and phrase.number.value == 0):
             return
         types = tuple(phrase.types)
@@ -209,6 +214,12 @@ class _ObjectReader:
         if phrase.formats_all:
             self.items = [replace(item, types=item.types or types) for item in self.items]
 
+    def _repeats_noun(self, phrase: Phrase) -> bool:
+        """True for "2 of Rome" after "6 photos of Paris", which means 2 more photos."""
+        if not (self.items and phrase.head) or phrase.names_a_file:
+            return False
+        return singular(phrase.head[-1].low) not in NOT_THE_FILE
+
     def _add_leftover(self, phrase: Phrase, separator: str) -> None:
         """Use the format of a part that is no file by itself: "Dune and Emma as EPUB"."""
         if not self.items:
@@ -218,8 +229,6 @@ class _ObjectReader:
         if "or" in separator and singular(last) in TYPES and phrase.head and not phrase.types:
             # "in PDF or Word format": the engine cannot check the other format.
             self.items[-1] = replace(item, types=(), exact=False)
-            return
-        if self.topic:
             return
         if phrase.formatted and not item.types:
             self.items[-1] = replace(item, types=tuple(phrase.types))
@@ -289,7 +298,8 @@ class _ObjectReader:
         if separator == "," and phrase.noun in ("edition", "version") and phrase.numbered:
             return None  # "the report, version 3"
         if self.topic and not self._starts_new_item(phrase):
-            if self.topic in SOURCES and phrase.noun:
+            document = phrase.noun and (phrase.noun == "file" or set(phrase.types) - {"image"})
+            if (self.topic in SOURCES and phrase.noun) or (phrase.number and document):
                 self._mark_unclear(phrase.text)
             return None
         if phrase.share:
@@ -323,6 +333,10 @@ class _ObjectReader:
         same = bool(phrase.preposition) and phrase.preposition == self.topic
         if same and (phrase.noun or phrase.determined or (phrase.number and not phrase.head)):
             return True  # "one PDF from this site and HTML from the other"
+        if self.counted_topic and self.topic not in SOURCES and not phrase.determined:
+            return False  # "about 2 datasets and 3 images" is one topic.
+        if phrase.part_of and not phrase.head:
+            return True
         return bool(phrase.noun and (phrase.determined or phrase.number))
 
     def _counted(self, phrase: Phrase) -> Optional[tuple[int, bool]]:
@@ -502,7 +516,7 @@ def read_items(goal: str) -> RequestedFiles:
     items: list[FileItem] = []
     mentioned: list[FileItem] = []
     verbless: list[FileItem] = []
-    found = get_files = False
+    found = downloads = get_files = False
     for tokens in read_clauses(goal):
         for verb, words in _share_objects(_objects(_drop_line_wraps(tokens))):
             strong = verb in STRONG_VERBS
@@ -514,9 +528,13 @@ def read_items(goal: str) -> RequestedFiles:
             reader = _ObjectReader(strong, mentioned, items)
             new = reader.read(words, stores=verb == "save" and bool(items))
             found = found or bool(new) or reader.refers_back
+            # "What PDFs can I download?" asks for no file.
+            asks = tokens[0].low in QUESTIONS and not (new or reader.refers_back)
+            downloads = downloads or (strong and not asks)
             get_files = get_files or (verb == "get" and reader.asks_for_files)
             items += new
             mentioned = [] if new else mentioned
     if not found:
         items = verbless
-    return RequestedFiles(tuple(i for i in items if i.minimum), bool(items) or found, get_files)
+    wanted = tuple(item for item in items if item.minimum)
+    return RequestedFiles(wanted, bool(items) or found, downloads, get_files)

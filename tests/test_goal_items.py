@@ -102,6 +102,76 @@ def test_goal_is_read_as_a_list_of_files(goal, items, count):
 
 
 @pytest.mark.parametrize(
+    "goal",
+    [
+        "Are there any EPUBs on this site?",
+        "Which of the 4 wallpapers is the largest?",
+        "When was the PDF last updated?",
+        "Is there a download link for the PDF?",
+        "What PDFs can I download from this page?",
+        "On this page, how many photos are there?",
+        "Tell me how many EPUBs the author has",
+        "Get the number of PDFs on the page",
+        "Can the PDF be opened without a password?",
+    ],
+)
+def test_question_about_files_needs_no_file(goal):
+    assert read(goal) == ([], 0)
+
+
+@pytest.mark.parametrize(
+    ("goal", "minimum"),
+    [
+        ("Could you fetch both EPUBs?", 2),
+        ("Can I get the PDF?", 1),
+        ("How many PDFs are there? Download 2 of them", 2),
+        ("Which PDF is the newest? Find it and download", 1),
+        ("Is the PDF free, and can you download it?", 1),
+        ("3 PDFs about bees please?", 3),
+        ("How to Cook epub", 1),
+        ("Who Moved My Cheese pdf", 1),
+    ],
+)
+def test_request_in_the_form_of_a_question_still_needs_its_files(goal, minimum):
+    assert requirements_for(goal).file_count == minimum
+
+
+@pytest.mark.parametrize(
+    ("goal", "items", "count"),
+    [
+        ("Download a report on 5 cities and 4 photos", [(1, "")], 1),
+        ("Download the PDF of 5 poems and 2 stories", [(1, "pdf")], 1),
+        ("Download an EPUB about 2 wars, 3 kings and 4 maps", [(1, "epub")], 1),
+        # The second number could be a request, so the lower count stays open.
+        ("Download 2 PDFs on 3 topics and 1 EPUB", [(2, "pdf")], OPEN),
+        # A topic without its own number, an article or the same preposition ends it.
+        ("Download an EPUB about kings and 4 maps", [(1, "epub"), (4, "")], 5),
+        ("Download a PDF about 2 wars and the EPUB", [(1, "pdf"), (1, "epub")], 2),
+        ("Download one PDF on 2 wars and one on 3 kings", [(1, "pdf"), (1, "pdf")], 2),
+        ("Download 2 PDFs from 3 sites and 4 photos", [(2, "pdf"), (4, "image")], 6),
+    ],
+)
+def test_numbers_in_a_counted_topic_belong_to_the_topic(goal, items, count):
+    assert read(goal) == (items, count)
+
+
+@pytest.mark.parametrize(
+    ("goal", "items", "count"),
+    [
+        ("Grab 4 photos of cats and 3 of dogs", [(4, "image"), (3, "image")], 7),
+        ("Fetch 5 songs by Abba, 2 of Queen and 1 of Blur", [(5, ""), (2, ""), (1, "")], 8),
+        ("Download a photo of Rome and one of the Eiffel Tower", [(1, "image")] * 2, 2),
+        ("Download several photos of Oslo and 2 of Rome", [(1, "image"), (2, "image")], OPEN),
+        # "of" with a noun or a pronoun names its own files.
+        ("Download 2 PDFs about bees and 3 of the images", [(2, "pdf"), (3, "image")], 5),
+        ("Download 4 PDFs and 2 of them as EPUB", [(2, "epub"), (2, "pdf")], 4),
+    ],
+)
+def test_bare_number_before_of_repeats_the_noun(goal, items, count):
+    assert read(goal) == (items, count)
+
+
+@pytest.mark.parametrize(
     ("goal", "names"),
     [
         ("Download paper.pdf and slides.pdf", ["paper.pdf", "slides.pdf"]),
@@ -208,7 +278,7 @@ def test_checkpoint_of_the_first_version_is_still_read(count, auto):
     [
         "1", "1,", "a,", "a.", "a-", "1-2-", "one ", "hundred and ", "a dozen ", "\n- ", "(", ")",
         "' ", '" ', "the PDF and ", "or the PDF ", "rfc 911 and ", "a.pdf ", "10.1000/", "a/b/",
-        "between 1 and ", "at least ", "no. 3 ", "download 3 PDFs ", ": 2 files, ", "as ", "of ",
+        "any ", "how ", "about 2 ", "2 of a ", "between 1 and ", "at least ", "no. 3 ", "download 3 PDFs ", ": 2 files, ", "as ", "of ",
     ],
 )  # fmt: skip
 def test_long_goal_is_read_in_linear_time(piece):
