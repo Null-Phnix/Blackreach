@@ -69,7 +69,7 @@ def gateway(monkeypatch, tmp_path):
         return loaded
 
     yield load
-    monkeypatch.delenv("BLACKREACH_LOCAL_STARTS")
+    monkeypatch.undo()  # The environment of the other tests comes back before the gateway reads it again.
     importlib.reload(module)
 
 

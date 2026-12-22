@@ -131,7 +131,11 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 # Per-job page screenshots, captured each step so clients (Mimir) can show a
 # live view of what the agent is doing.
 _SHOT_DIR = DOWNLOAD_DIR / "_shots"
-private_folder(_SHOT_DIR)
+try:
+    private_folder(_SHOT_DIR)
+except OSError as exc:
+    print(f"Blackreach did not start. The folder for screenshots cannot be used: {exc}.", file=sys.stderr)
+    raise SystemExit(78) from None
 _JOB_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 _CHECKPOINT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _MAX_STEPS = 200
