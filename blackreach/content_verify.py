@@ -104,7 +104,8 @@ def _read_archive(data: bytes) -> dict:
     """What archive_reader.py found out about ``data`` within its memory and the time limit.
 
     The facts of all its lines, in one dict. ``ended`` says how it ended:
-    "done", "damaged", "bomb", "memory", "time", or "failed" when it said nothing.
+    "done", "damaged", "bomb", "memory", "unlimited" (no memory limit held, so
+    nothing was read), "time" (ended from outside after "ready"), or "failed".
     """
     command = [
         sys.executable, "-I", "-S", str(_READER),
@@ -112,6 +113,7 @@ def _read_archive(data: bytes) -> dict:
     ]
     with tempfile.TemporaryFile() as archive:
         archive.write(data)
+        archive.flush()
         archive.seek(0)
         reader = subprocess.Popen(command, stdin=archive, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
@@ -137,13 +139,20 @@ def _facts_said(said: bytes, in_time: bool) -> dict:
         except ValueError:
             break  # The line that was being written when the process was ended.
     ended = next((name for name in ("done", "damaged", "bomb", "memory") if name in facts), None)
-    facts["ended"] = ended or ("failed" if in_time or "entries" not in facts else "time")
+    if facts.get("limit") == "refused":
+        ended = "unlimited"
+    # Only after "ready" were the bomb rule and the first part of a book passed.
+    facts["ended"] = ended or ("failed" if in_time or "ready" not in facts else "time")
     return facts
 
 
 def _judge_archive(data: bytes, kind: FileType) -> Tuple[Optional[VerificationResult], dict, str]:
     """Read an archive in its own process. A refusal or None, the facts, and what to say when not all was read."""
-    facts = _read_archive(data)
+    try:
+        facts = _read_archive(data)
+    except OSError as exc:
+        # No room for the copy the reader gets, or no process for it.
+        return _unchecked_archive(kind, f"the reader could not be started ({type(exc).__name__})"), {}, ""
     ended = facts["ended"]
     if ended == "damaged":
         return _unreadable_archive(kind), facts, ""
@@ -152,8 +161,11 @@ def _judge_archive(data: bytes, kind: FileType) -> Tuple[Optional[VerificationRe
     if ended == "memory":
         reason = f"reading it takes more than the {_READER_MEMORY_MB} MB of memory that an archive may take"
         return _unchecked_archive(kind, reason), facts, ""
+    if ended == "unlimited":
+        return _unchecked_archive(kind, "this system gave the reader no memory limit"), facts, ""
     if ended == "failed":
-        return _unchecked_archive(kind, f"its list could not be read in {_MAX_CHECK_SECONDS:g} seconds"), facts, ""
+        reason = f"its list and first parts could not be read in {_MAX_CHECK_SECONDS:g} seconds"
+        return _unchecked_archive(kind, reason), facts, ""
     if ended == "time":
         not_all = f"read {_MAX_CHECK_SECONDS:g} s of it, not all ({facts.get('read', 0)} of {facts['entries']} entries)"
         return None, facts, not_all

@@ -5,6 +5,7 @@ The byte bound is made small here, so that a megabyte stands for 512 MB.
 
 import io
 import os
+import sys
 import zipfile
 from unittest.mock import Mock
 
@@ -105,7 +106,7 @@ def test_a_bomb_is_refused_for_its_ratio_and_none_of_it_is_unpacked(agent):
 
 SLOW_READER = """
 import json, sys, time
-print(json.dumps({"entries": 4, "unpacked": 10, "mimetype": "missing", "container": False, "content": False}), flush=True)
+print(json.dumps({"limit": 1, "entries": 4, "unpacked": 10, "mimetype": "missing", "container": False, "content": False}), flush=True)
 %s
 time.sleep(600)
 """
@@ -124,7 +125,7 @@ def slow_reader(tmp_path, monkeypatch):
 
 
 def test_an_archive_whose_reading_is_ended_at_the_time_limit_is_kept_and_says_how_much_was_read(agent, slow_reader):
-    slow_reader('print(json.dumps({"read": 1}), flush=True)')
+    slow_reader('print(json.dumps({"ready": True}), flush=True); print(json.dumps({"read": 1}), flush=True)')
     data = _zip({f"part{n}.bin": os.urandom(1000) for n in range(4)})
     verdict = ContentVerifier().verify_data(data, expected_type=content_verify.FileType.ZIP)
     assert verdict.message == "ZIP archive appears valid, read 2 s of it, not all (1 of 4 entries)"
@@ -136,23 +137,100 @@ def test_an_archive_whose_list_is_not_read_in_time_is_not_checked(agent, slow_re
     slow_reader()
     monkeypatch.setattr(content_verify, "_MAX_CHECK_SECONDS", 0.0)  # Ended before it says anything.
     result, path = _save(agent, _zip({"a.txt": "notes " * 2000}))
-    assert _refused(agent, result, path) and "its list could not be read" in result["verification"]
+    assert _refused(agent, result, path) and "could not be read in 0 seconds" in result["verification"]
 
 
+def test_an_archive_ended_after_its_list_and_before_its_rules_were_passed_is_not_checked(agent, slow_reader):
+    """The list alone says nothing yet: the bomb rule and the first part of a book come after it."""
+    slow_reader()
+    result, path = _save(agent, _zip({"a.txt": "notes " * 2000}))
+    assert _refused(agent, result, path) and "could not be read in 2 seconds" in result["verification"]
+
+
+ON_LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux has a memory limit that holds")
+
+
+@ON_LINUX
+def test_the_reader_reads_under_the_memory_limit_it_was_given(monkeypatch):
+    monkeypatch.setattr(content_verify, "_READER_MEMORY_MB", 96)
+    facts = content_verify._read_archive(_zip({"a.txt": "notes " * 2000}))
+    assert (facts["limit"], facts["ended"]) == (96 << 20, "done")
+
+
+@ON_LINUX
 def test_a_list_of_entries_that_needs_too_much_memory_is_not_checked(agent, monkeypatch):
     """Whatever the archive declares: the list is read under the limit, and empty entries count too."""
     monkeypatch.setattr(content_verify, "_READER_MEMORY_MB", 48)
-    result, path = _save(agent, _zip({f"{n}": "" for n in range(70_000)}, zipfile.ZIP_STORED))
+    data = _zip({f"{n}": "" for n in range(70_000)}, zipfile.ZIP_STORED)
+    assert content_verify._read_archive(data)["limit"] == 48 << 20
+    result, path = _save(agent, data)
     assert _refused(agent, result, path) and "MB of memory" in result["verification"]
 
 
+@ON_LINUX
 @pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
-def test_an_entry_whose_method_unpacks_a_whole_block_at_once_stays_under_the_memory_limit(monkeypatch, method):
+def test_an_entry_whose_method_unpacks_a_whole_block_at_once_is_read_under_the_limit(monkeypatch, method):
+    """The limit is the kernel's, so it is enough to see that it holds in the reader: then
+    the entry is read within it, or the reader runs out of memory and the file is not checked."""
     monkeypatch.setattr(content_verify, "_READER_MEMORY_MB", 64)
     data = _zip({"zeros.bin": b"\0" * (200 * MB)}, method)
+    facts = content_verify._read_archive(data)
+    assert facts["limit"] == 64 << 20 and facts["ended"] in ("memory", "done")
     verdict = ContentVerifier().verify_data(data, expected_type=content_verify.FileType.ZIP)
     assert (verdict.status.value, "MB of memory" in verdict.message) in {("unknown", True), ("valid", False)}
-    assert content_verify._read_archive(data)["ended"] in ("memory", "done")
+
+
+@ON_LINUX
+def test_a_limit_that_the_system_refuses_means_that_nothing_is_read(agent, monkeypatch):
+    monkeypatch.setattr(content_verify, "_READER_MEMORY_MB", 2**70)  # More than any system takes.
+    data = _zip({"a.txt": "notes " * 2000})
+    facts = content_verify._read_archive(data)
+    assert facts["limit"] == "refused" and "entries" not in facts
+    result, path = _save(agent, data)
+    assert _refused(agent, result, path) and "no memory limit" in result["verification"]
+
+
+@pytest.mark.parametrize("platform, reads", [("linux", False), ("darwin", True), ("win32", True)])
+def test_without_a_limit_only_a_system_that_has_none_reads_the_archive(monkeypatch, capsys, platform, reads):
+    import resource
+
+    from blackreach import archive_reader
+
+    def denied(*_args):
+        raise OSError(1, "Operation not permitted")
+
+    monkeypatch.setattr(resource, "setrlimit", denied)
+    monkeypatch.setattr(archive_reader.sys, "platform", platform)
+    opened = []
+    monkeypatch.setattr(archive_reader, "check", lambda *args: opened.append(args))
+    with open(__file__, "rb") as stream:
+        archive_reader.main(["64", "1", "1"], stream)
+    said = capsys.readouterr().out
+    assert bool(opened) is reads and ('"refused"' in said) is not reads
+
+
+def test_a_limit_that_is_accepted_and_does_not_hold_counts_as_none(monkeypatch):
+    import resource
+
+    from blackreach import archive_reader
+
+    monkeypatch.setattr(resource, "setrlimit", lambda *_args: None)
+    monkeypatch.setattr(resource, "getrlimit", lambda _which: (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    assert archive_reader._limit_memory(64) == 0
+
+
+@pytest.mark.parametrize("broken", ["no room for the copy", "no process"])
+def test_a_reader_that_cannot_be_started_means_not_checked_and_no_error(agent, monkeypatch, broken):
+    def fail(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    target = "TemporaryFile" if broken == "no room for the copy" else None
+    if target:
+        monkeypatch.setattr(content_verify.tempfile, "TemporaryFile", fail)
+    else:
+        monkeypatch.setattr(content_verify.subprocess, "Popen", fail)
+    result, path = _save(agent, _zip({"a.txt": "notes " * 2000}))
+    assert _refused(agent, result, path) and "the reader could not be started" in result["verification"]
 
 
 def _epub(extra: dict) -> bytes:
@@ -173,3 +251,28 @@ def test_a_book_whose_first_part_is_damaged_is_refused(agent):
     book = _damage(_epub({f"image{n}.jpg": os.urandom(MB // 2) for n in range(3)}), b"META-INF/container.xml")
     result, path = _save(agent, book, "epub")
     assert _refused(agent, result, path) and result["reason"] == "corrupted"
+
+
+def test_a_book_with_nothing_but_its_marks_is_refused(agent):
+    """The container says where the book is. It is not the book."""
+    agent._current_goal = "Download the EPUB"
+    empty = _zip({"mimetype": "application/epub+zip", "META-INF/container.xml": "<container/>", "pad.bin": os.urandom(6000)})
+    result, path = _save(agent, empty, "epub")
+    assert _refused(agent, result, path) and "no content files" in result["verification"]
+
+
+def test_the_first_part_of_a_book_is_read_once_and_in_pieces(monkeypatch, capsys):
+    from blackreach import archive_reader
+
+    book = _epub({"chapter.xhtml": "<p>text</p>"})
+    opened = []
+    real_open = zipfile.ZipFile.open
+
+    def note(archive, name, *args, **kwargs):
+        opened.append(getattr(name, "filename", name))
+        return real_open(archive, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", note)
+    monkeypatch.setattr(zipfile.ZipFile, "read", lambda *_args: pytest.fail("an entry was read whole"))
+    archive_reader.check(io.BytesIO(book), 1000, 10**12, 10**6)
+    assert opened.count("META-INF/container.xml") == 1 and '"done": true' in capsys.readouterr().out

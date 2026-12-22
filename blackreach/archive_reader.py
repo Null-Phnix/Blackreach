@@ -4,7 +4,8 @@ content_verify.py runs this file as a process of its own, because a web page
 chose the archive. A small one can list hundreds of thousands of entries or
 unpack to gigabytes, in ways no rule about its numbers foresees. So the
 process gets a memory limit, `archive_reader.py <MB> <bomb bytes> <bomb ratio>`,
-and whoever started it ends it when it takes too long. Each line is JSON and
+and whoever started it ends it when it takes too long. On Linux it reads
+nothing when the limit does not hold. Each line is JSON and
 stands for itself, so what was written before the end still counts.
 """
 
@@ -20,13 +21,35 @@ _CONTENT_ENDINGS = (".xhtml", ".html", ".xml", ".opf")
 _CONTAINER = "META-INF/container.xml"
 
 
-def _limit_memory(megabytes: int) -> None:
-    try:
-        import resource
+def _limit_memory(megabytes: int) -> int:
+    """Give this process ``megabytes`` of memory at most. The limit that holds afterwards, or 0 for none.
 
-        resource.setrlimit(resource.RLIMIT_AS, (megabytes << 20, megabytes << 20))
-    except (ImportError, ValueError, OSError):
-        pass  # Windows and macOS have no such limit. The time limit still ends the process.
+    It is read back, because a sandbox can accept the call and change nothing.
+    Raises OSError or ValueError when the system refuses the limit.
+    """
+    import resource
+
+    wanted = megabytes << 20
+    resource.setrlimit(resource.RLIMIT_AS, (wanted, wanted))
+    held = resource.getrlimit(resource.RLIMIT_AS)[0]
+    return held if held == wanted else 0
+
+
+def _memory_is_limited(megabytes: int) -> bool:
+    """Set the limit and say which one holds. False when this archive may not be read.
+
+    Linux has the limit, so there no limit means no reading. Windows and
+    macOS have none that works, and there the time limit alone ends the process.
+    """
+    try:
+        held = _limit_memory(megabytes)
+    except (ImportError, ValueError, OSError, OverflowError):
+        held = 0
+    if not held and sys.platform.startswith("linux"):
+        _say(limit="refused")
+        return False
+    _say(limit=held)
+    return True
 
 
 def _say(**facts) -> None:
@@ -47,8 +70,8 @@ def read(archive: zipfile.ZipFile, packed_bytes: int, bomb_bytes: int, bomb_rati
     names = {entry.filename for entry in entries}
     unpacked = sum(entry.file_size for entry in entries)
     _say(
-        entries=len(entries), unpacked=unpacked, mimetype=_mimetype(archive, names),
-        container=_CONTAINER in names, content=any(name.endswith(_CONTENT_ENDINGS) for name in names),
+        entries=len(entries), unpacked=unpacked, mimetype=_mimetype(archive, names), container=_CONTAINER in names,
+        content=any(name.endswith(_CONTENT_ENDINGS) for name in names - {_CONTAINER}),
     )
     # A large archive is ordinary. One that is large and unpacks to far more than its own size is not.
     if unpacked > bomb_bytes and unpacked > bomb_ratio * packed_bytes:
@@ -56,16 +79,25 @@ def read(archive: zipfile.ZipFile, packed_bytes: int, bomb_bytes: int, bomb_rati
         _say(bomb=f"it unpacks to {megabytes} MB, {times} times its own size")
         return
     if _CONTAINER in names:  # The part every reader of a book opens first comes first here too.
-        archive.read(_CONTAINER)
-    said = time.monotonic()
-    for number, entry in enumerate(entries):
-        with archive.open(entry) as member:
-            while member.read(_READ_BYTES):
-                pass
+        _read_entry(archive, _CONTAINER)
+    # From here on an archive that is ended for its time is one whose rules were all kept.
+    _say(ready=True)
+    said, number = time.monotonic(), 0
+    for entry in entries:
+        if entry.filename != _CONTAINER:
+            _read_entry(archive, entry)
+        number += 1
         if time.monotonic() - said > _SAY_EVERY_SECONDS:
             said = time.monotonic()
-            _say(read=number + 1)
+            _say(read=number)
     _say(done=True)
+
+
+def _read_entry(archive: zipfile.ZipFile, entry) -> None:
+    """Read one entry to its end, a piece at a time. A damaged one raises."""
+    with archive.open(entry) as member:
+        while member.read(_READ_BYTES):
+            pass
 
 
 def check(stream, packed_bytes: int, bomb_bytes: int, bomb_ratio: int) -> None:
@@ -82,6 +114,11 @@ def check(stream, packed_bytes: int, bomb_bytes: int, bomb_ratio: int) -> None:
         _say(damaged=type(exc).__name__)
 
 
+def main(arguments: list, stream) -> None:
+    megabytes, bomb_bytes, bomb_ratio = (int(number) for number in arguments)
+    if _memory_is_limited(megabytes):
+        check(stream, os.fstat(stream.fileno()).st_size, bomb_bytes, bomb_ratio)
+
+
 if __name__ == "__main__":
-    _limit_memory(int(sys.argv[1]))
-    check(sys.stdin.buffer, os.fstat(0).st_size, int(sys.argv[2]), int(sys.argv[3]))
+    main(sys.argv[1:4], sys.stdin.buffer)
