@@ -93,7 +93,8 @@ def _refuse_shared_folder(folder: _Path) -> None:
     own_group = os.getegid()  # The group this process runs as, also for a user that no password file lists.
     # With the sticky bit, as on /tmp, nobody can rename or remove a file of another user.
     others_may_write = mode & stat.S_IWOTH or (mode & stat.S_IWGRP and info.st_gid != own_group)
-    shared = info.st_uid not in (0, os.geteuid()) or (others_may_write and not mode & stat.S_ISVTX)
+    of_another_user = info.st_uid not in (0, os.geteuid())
+    shared = (of_another_user or others_may_write) and not mode & stat.S_ISVTX
     if shared:
         raise NotPrivateError(
             f"Other users can replace files in {folder}, so Blackreach stores nothing private there. "

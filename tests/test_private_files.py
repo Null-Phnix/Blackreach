@@ -290,3 +290,19 @@ def test_a_file_of_another_user_at_the_place_is_refused_and_stays_as_it_is(tmp_p
     with pytest.raises(NotPrivateError, match="belongs to another user"):
         write_private(place, b"image")
     assert place.read_bytes() == b"theirs" and [entry.name for entry in tmp_path.iterdir()] == ["shot.png"]
+
+
+@pytest.mark.parametrize("mode, usable", [(0o1777, True), (0o755, False)])
+def test_a_folder_of_another_user_is_usable_only_with_the_sticky_bit_as_on_tmp(tmp_path, monkeypatch, mode, usable):
+    """A root-owned /tmp shows as another user's in a container without a mapped root."""
+    if os.getuid() == 0:
+        pytest.skip("As root every folder made here is root's, which counts as trusted")
+    folder = tmp_path / "tmp"
+    folder.mkdir()
+    folder.chmod(mode)
+    monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
+    if usable:
+        private_files._refuse_shared_folder(folder)
+    else:
+        with pytest.raises(NotPrivateError, match="can replace files"):
+            private_files._refuse_shared_folder(folder)
