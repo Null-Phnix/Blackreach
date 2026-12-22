@@ -5,10 +5,13 @@ The browser backends call this before urllib reads a URL. Hostnames such as
 localhost, but connecting to them still reaches this machine.
 """
 
+import http.client
 import ipaddress
 import socket
 import urllib.parse
 import urllib.request
+
+from blackreach.exceptions import PrivateNetworkError
 
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
 
@@ -196,8 +199,25 @@ def is_private_landing(landed_url: str, requested_url: str, peer_address: str | 
     return False
 
 
+def refuse_private_visit(url: str, start_url: str) -> None:
+    """Raise PrivateNetworkError unless the agent may open ``url``.
+
+    The model, a page or a checkpoint can have picked the address, so it is
+    judged before the browser connects. A private one is allowed only when
+    ``start_url``, the caller's own start address, is private too. A host that
+    does not resolve is refused, as everywhere in this module.
+    """
+    if isinstance(start_url, str) and _names_private_host(start_url):
+        return
+    try:
+        _is_ssrf_safe(url)
+    except ValueError as exc:
+        reason = f"{exc}. The address is on a private network or cannot be checked"
+        raise PrivateNetworkError(url, reason=reason) from exc
+
+
 def peer_is_refused(peer_address: str) -> bool:
-    """True when the IP a browser reports for a response is private or not an IP.
+    """True when the IP a connection reports for its server is private or not an IP.
 
     It needs no lookup, so it gives the same answer every time it is asked.
     """
@@ -295,10 +315,49 @@ class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, target)
 
 
+class _GuardedHTTPConnection(http.client.HTTPConnection):
+    """Judge the server that answered before a byte is sent to it.
+
+    The connection looks the name up again, and a rebinding nameserver can
+    answer that lookup differently from the one the guard judged.
+    """
+
+    def connect(self) -> None:
+        super().connect()
+        peer = self.sock.getpeername()[0]
+        if peer_is_refused(peer):
+            self.close()
+            raise ValueError(f"SSRF blocked: {self.host} connected to non-public IP {peer}")
+
+
+# HTTPSConnection.connect() opens the socket through super(), which is the
+# guarded class here, and only then starts TLS with the usual name check.
+class _GuardedHTTPSConnection(http.client.HTTPSConnection, _GuardedHTTPConnection):
+    pass
+
+
+# Through a proxy from the environment the peer is the proxy, which is the
+# owner's choice and often local. The proxy does the lookup then, so only the
+# address can be judged.
+class _GuardedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return super().http_open(req) if req.has_proxy() else self.do_open(_GuardedHTTPConnection, req)
+
+
+class _GuardedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        # has_proxy() is False for a proxied https request, which tunnels.
+        if req.has_proxy() or req._tunnel_host:
+            return super().https_open(req)
+        return self.do_open(_GuardedHTTPSConnection, req, context=self._context)
+
+
 def urlopen_guarded(request: urllib.request.Request, timeout: float):
-    """Open ``request`` after checking the URL and every redirect hop."""
+    """Open ``request`` after checking the URL and the server of every hop."""
     _is_ssrf_safe(request.full_url)
-    opener = urllib.request.build_opener(_GuardedRedirectHandler)
+    opener = urllib.request.build_opener(
+        _GuardedRedirectHandler, _GuardedHTTPHandler, _GuardedHTTPSHandler
+    )
     return opener.open(request, timeout=timeout)
 
 

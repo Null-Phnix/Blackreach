@@ -107,16 +107,17 @@ class NavigationError(BrowserError):
 
 
 class PrivateNetworkError(NavigationError):
-    """The browser landed on a private-network page the caller did not ask for.
+    """The page is on a private network and the caller did not ask for it.
 
-    The run can try another page, but this navigation must not be retried:
-    a retry sends the same request to the private address again.
+    Raised before a visit, or when the browser landed there all the same. The
+    run can try another page, but this navigation must not be retried: a
+    retry sends the same request to the private address again.
     """
 
-    def __init__(self, url: str):
+    def __init__(self, url: str, reason: str = "SSRF blocked: page is on a private network"):
         # Name only the host. A redirect target can carry tokens in its path,
         # query or user info.
-        super().__init__(url_origin(url), reason="SSRF blocked: page is on a private network")
+        super().__init__(url_origin(url), reason=reason)
 
 
 def url_origin(url: object) -> str:
@@ -148,7 +149,7 @@ class FileDownloadAddressError(NavigationError):
 
 
 class BrowserSessionClosedError(BrowserError):
-    """The browser's daemon closed the session, so the step did not finish.
+    """The browser's daemon closed the session, or the connection to it failed.
 
     The hand has let the session go. The next action opens a new one, and its
     page is judged before anything is read from it.

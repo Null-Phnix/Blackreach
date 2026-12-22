@@ -1,17 +1,22 @@
 """SSRF guard regressions for direct HTTP fetches."""
 
+import datetime
 import socket
+import ssl
 import threading
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from blackreach.exceptions import PrivateNetworkError
 from blackreach.ssrf import (
     _GuardedRedirectHandler,
     _is_ssrf_safe,
     assert_download_url_safe,
     is_private_landing,
+    refuse_private_visit,
     urlopen_guarded,
 )
 
@@ -380,6 +385,8 @@ class TestRedirects:
                 return real_check(url)
 
             monkeypatch.setattr("blackreach.ssrf._is_ssrf_safe", allow_redirector_only)
+            # The redirector stands for a public server, so its peer passes too.
+            monkeypatch.setattr("blackreach.ssrf.peer_is_refused", lambda peer: False)
             with pytest.raises(ValueError, match="SSRF"):
                 urlopen_guarded(urllib.request.Request(start), timeout=3)
         finally:
@@ -439,6 +446,7 @@ class TestRedirects:
             return real_check(url)
 
         monkeypatch.setattr("blackreach.ssrf._is_ssrf_safe", allow_redirector_only)
+        monkeypatch.setattr("blackreach.ssrf.peer_is_refused", lambda peer: False)
         try:
             router = BrowserRouter(cache_path=tmp_path / "route_cache.json")
             score, reasons = router._probe_headers(start)
@@ -552,3 +560,178 @@ class TestPrivateLandingFailsClosed:
     @pytest.mark.parametrize("requested", ["http://127.0.0.1/", "https://8.8.8.8/start"])
     def test_location_with_no_host_is_refused_even_for_a_private_request(self, landed, requested):
         assert is_private_landing(landed, requested) is True
+
+
+class TestPrivateVisit:
+    """What the agent asks before it opens an address that is not the caller's."""
+
+    @pytest.mark.parametrize("start", ["https://8.8.8.8/", "", None, "about:blank"])
+    @pytest.mark.parametrize("url", [
+        "http://127.0.0.1:8080/admin", "http://localhost/", "http://[::1]/", "http://10.0.0.5/",
+        "http://169.254.169.254/latest/meta-data/", "http://2130706433/", "http://127.0.0.1\\@8.8.8.8/",
+    ])
+    def test_private_address_is_refused_from_any_other_start(self, url, start):
+        with pytest.raises(PrivateNetworkError, match="SSRF blocked"):
+            refuse_private_visit(url, start)
+
+    @pytest.mark.parametrize("start", ["http://localhost:3000/", "http://192.168.1.10/", "http://127.0.0.1/"])
+    def test_private_start_address_allows_private_pages(self, start):
+        refuse_private_visit("http://127.0.0.1:8080/admin", start)
+
+    def test_public_address_is_allowed(self):
+        refuse_private_visit("https://8.8.4.4/page", "https://8.8.8.8/")
+
+    def test_name_that_does_not_resolve_is_refused_and_says_so(self, monkeypatch):
+        def no_record(*args, **kwargs):
+            raise socket.gaierror(-2, "Name or service not known")
+
+        monkeypatch.setattr(socket, "getaddrinfo", no_record)
+        with pytest.raises(PrivateNetworkError, match="cannot resolve nowhere.example") as refused:
+            refuse_private_visit("https://nowhere.example/a?token=SECRET", "https://8.8.8.8/")
+        assert "SECRET" not in str(refused.value) and refused.value.recoverable is True
+
+
+def _names_on_loopback(monkeypatch):
+    """The guard's lookup, which names no port, says public. The connection's says loopback."""
+    def lookup(host, port, *args, **kwargs):
+        address = "93.184.216.34" if port is None else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+
+
+@pytest.fixture
+def recording_server():
+    """Notes the first bytes of each connection, and answers with a redirect or a body."""
+    seen, sockets = [], []
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            sockets.append(connection)
+            connection.settimeout(5)
+            data = connection.recv(65536)
+            seen.append(data)
+            if data.startswith(b"GET /redirect"):
+                connection.sendall(
+                    b"HTTP/1.1 302 Found\r\nLocation: /secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            elif data:
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nSECRET")
+            connection.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    yield listener.getsockname()[1], seen
+    listener.close()
+
+
+class TestConnectedPeer:
+    """The server a direct fetch connected to is judged, not only the name."""
+
+    @pytest.fixture(autouse=True)
+    def no_proxy(self, monkeypatch):
+        for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+
+    @pytest.mark.parametrize("scheme", ["http", "https"])
+    def test_rebinding_name_gets_no_byte(self, monkeypatch, recording_server, scheme):
+        port, seen = recording_server
+        _names_on_loopback(monkeypatch)
+
+        with pytest.raises(ValueError, match="SSRF blocked: rebind.example connected to non-public IP 127.0.0.1"):
+            urlopen_guarded(urllib.request.Request(f"{scheme}://rebind.example:{port}/x"), timeout=3)
+
+        # The connection opened and closed. Not even a TLS hello was sent.
+        assert not any(seen)
+
+    def test_server_is_judged_again_after_a_redirect(self, monkeypatch, recording_server):
+        port, seen = recording_server
+        _names_on_loopback(monkeypatch)
+        verdicts = iter([False])  # The first server passes for a public one.
+        monkeypatch.setattr("blackreach.ssrf.peer_is_refused", lambda peer: next(verdicts, True))
+
+        with pytest.raises(ValueError, match="SSRF blocked"):
+            urlopen_guarded(urllib.request.Request(f"http://rebind.example:{port}/redirect"), timeout=3)
+
+        assert [data.split(b" ")[1] for data in seen if data] == [b"/redirect"]
+
+    def test_public_server_is_read(self, monkeypatch, recording_server):
+        port, _ = recording_server
+        _names_on_loopback(monkeypatch)
+        monkeypatch.setattr("blackreach.ssrf.peer_is_refused", lambda peer: False)
+        with urlopen_guarded(urllib.request.Request(f"http://site.example:{port}/x"), timeout=3) as response:
+            assert response.read() == b"SECRET"
+
+    @pytest.mark.parametrize("scheme", ["http", "https"])
+    def test_proxy_from_the_environment_is_not_judged_as_the_site(self, monkeypatch, recording_server, scheme):
+        port, seen = recording_server
+        _names_on_loopback(monkeypatch)
+        monkeypatch.setenv(f"{scheme}_proxy", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("no_proxy", "")
+        request = urllib.request.Request(f"{scheme}://site.example/x")
+        if scheme == "http":
+            with urlopen_guarded(request, timeout=3) as response:
+                assert response.read() == b"SECRET"
+            assert seen[0].startswith(b"GET http://site.example/x")
+        else:
+            # The fake proxy opens no tunnel, so TLS cannot start. It was asked.
+            with pytest.raises(OSError):
+                urlopen_guarded(request, timeout=3)
+            assert seen[0].startswith(b"CONNECT site.example:443")
+
+    def test_tls_still_checks_the_name(self, monkeypatch, tmp_path):
+        port, certificate = _tls_server(tmp_path, "right.example")
+        monkeypatch.setenv("SSL_CERT_FILE", str(certificate))
+        _names_on_loopback(monkeypatch)
+        monkeypatch.setattr("blackreach.ssrf.peer_is_refused", lambda peer: False)
+
+        with urlopen_guarded(urllib.request.Request(f"https://right.example:{port}/"), timeout=5) as response:
+            assert response.read() == b"TLS"
+        with pytest.raises(urllib.error.URLError, match="wrong.example"):
+            urlopen_guarded(urllib.request.Request(f"https://wrong.example:{port}/"), timeout=5)
+
+
+def _tls_server(tmp_path, name):
+    """A local HTTPS server with its own certificate for ``name``."""
+    x509 = pytest.importorskip("cryptography.x509")
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+        .public_key(key.public_key()).serial_number(1)
+        .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    path = tmp_path / "server.pem"
+    path.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        + certificate.public_bytes(serialization.Encoding.PEM)
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "3")
+            self.end_headers()
+            self.wfile.write(b"TLS")
+
+        def log_message(self, fmt, *args):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(path)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.handle_error = lambda *args: None  # The refused handshake is expected.
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_address[1], path
