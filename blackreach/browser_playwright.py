@@ -805,11 +805,11 @@ class Hand:
         raise PrivateNetworkError(landing.url)
 
     def _watch_landings(self) -> None:
-        # Behind a proxy the server address is the proxy's, and a borrowed
-        # browser over CDP can have a proxy this process does not know about.
+        # A browser Blackreach starts is behind its guard, and a borrowed one
+        # over CDP can have a proxy this process does not know about. Either
+        # way the server address a page reports is a proxy's, so it is not judged.
         self._landings = LandingLog()
-        direct = self._current_proxy is None and self._guard is None and not self.use_cdp
-        self._landings.watch(self._page, lambda: self._requested_url, judge_peer=direct)
+        self._landings.watch(self._page, lambda: self._requested_url, judge_peer=False)
 
     def _quick_content_ready_check(self, min_links: int = MIN_LINKS_FOR_READY, min_text: int = MIN_TEXT_LENGTH_FOR_READY) -> bool:
         """

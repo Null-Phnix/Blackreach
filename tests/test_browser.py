@@ -3229,7 +3229,7 @@ class TestPrivateLandingRestart:
 
 
 class TestPrivateLandingDocuments:
-    """Every document the page showed is judged by the server Chromium reported."""
+    """Every document the page showed is judged by its address. The server is the guard's, and is not."""
 
     @pytest.fixture(autouse=True)
     def public_dns(self, monkeypatch):
@@ -3239,15 +3239,13 @@ class TestPrivateLandingDocuments:
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
         ])
 
-    def _hand(self, proxy=False, attempts=1):
+    def _hand(self, attempts=1):
         from tests.fake_cdp import attach
 
         hand = Hand(retry_config=RetryConfig(max_attempts=attempts, base_delay=0))
         hand._page = MagicMock()
         hand._popups = MagicMock()
         hand._page.url = "about:blank"
-        if proxy:
-            hand._current_proxy = MagicMock()
         cdp = attach(hand._page)
         hand._watch_landings()
         return hand, cdp
@@ -3268,24 +3266,24 @@ class TestPrivateLandingDocuments:
 
         hand._page.goto.side_effect = goto
 
-    def test_document_from_a_loopback_server_under_a_public_name_is_refused(self):
+    def test_document_on_a_private_address_reached_from_a_public_one_is_refused(self):
         hand, cdp = self._hand()
-        self._goto(hand, cdp, lambda c: c.load("https://rebind.example/", ip="127.0.0.1"))
+        self._goto(hand, cdp, lambda c: c.load("http://10.0.0.5/admin"))
 
-        with pytest.raises(PrivateNetworkError, match="rebind.example"):
+        with pytest.raises(PrivateNetworkError, match="10.0.0.5"):
             hand.goto("https://rebind.example/")
         assert hand._page.url == "about:blank"
         hand._page.title.assert_not_called()
 
-    def test_behind_a_proxy_the_proxy_address_is_not_judged(self):
-        hand, cdp = self._hand(proxy=True)
+    def test_the_server_address_is_not_judged(self):
+        hand, cdp = self._hand()
         cdp.load("https://rebind.example/", ip="127.0.0.1")
         hand._requested_url = "https://rebind.example/"
         hand.refuse_private_landing()
 
-    def test_load_that_commits_then_times_out_is_judged_by_its_server(self):
+    def test_load_that_commits_then_times_out_is_judged_by_its_address(self):
         hand, cdp = self._hand()
-        self._goto(hand, cdp, lambda c: c.load("https://rebind.example/", ip="127.0.0.1"), None)
+        self._goto(hand, cdp, lambda c: c.load("http://10.0.0.5/admin"), None)
 
         with pytest.raises(PrivateNetworkError):
             hand.goto("https://rebind.example/")
@@ -3294,7 +3292,7 @@ class TestPrivateLandingDocuments:
 
     def test_refused_load_is_not_retried(self):
         hand, cdp = self._hand(attempts=3)
-        self._goto(hand, cdp, lambda c: c.load("https://rebind.example/", ip="127.0.0.1"), None)
+        self._goto(hand, cdp, lambda c: c.load("http://10.0.0.5/admin"), None)
 
         with pytest.raises(PrivateNetworkError):
             hand.goto("https://rebind.example/")
@@ -3314,20 +3312,20 @@ class TestPrivateLandingDocuments:
         with pytest.raises(PlaywrightError, match="Timeout"):
             hand.goto("https://rebind.example/")
 
-        cdp.load("https://rebind.example/", ip="127.0.0.1")
+        cdp.load("http://10.0.0.5/admin")
         with pytest.raises(PrivateNetworkError):
             hand.refuse_private_landing()
         assert hand._page.url == "about:blank"
 
-    def test_read_through_a_private_server_is_refused_and_names_it(self):
+    def test_read_through_a_private_page_is_refused_and_names_it(self):
         hand, cdp = self._hand()
         hand._requested_url = "https://one.example/"
         cdp.load("https://one.example/")
         hand.refuse_private_landing()
-        cdp.load("https://two.example/secret", ip="127.0.0.1")
+        cdp.load("http://10.0.0.5/secret")
         cdp.load("https://one.example/")
 
-        with pytest.raises(PrivateNetworkError, match="two.example"):
+        with pytest.raises(PrivateNetworkError, match="10.0.0.5"):
             hand.refuse_private_landing()
         # The page shows the public document again, so it is left as it is.
         hand._page.goto.assert_not_called()
@@ -3337,18 +3335,18 @@ class TestPrivateLandingDocuments:
         # Every later check must refuse it again.
         hand, cdp = self._hand()
         hand._requested_url = "https://rebind.example/"
-        cdp.load("https://rebind.example/", ip="127.0.0.1")
+        cdp.load("http://10.0.0.5/admin")
         hand._page.goto.side_effect = PlaywrightError("Target crashed")
         hand._page.close.side_effect = PlaywrightError("Target crashed")
 
         for _ in range(3):
-            with pytest.raises(PrivateNetworkError, match="rebind.example"):
+            with pytest.raises(PrivateNetworkError, match="10.0.0.5"):
                 hand.refuse_private_landing()
 
     def test_page_that_cannot_be_blanked_is_closed(self):
         hand, cdp = self._hand()
         hand._requested_url = "https://rebind.example/"
-        cdp.load("https://rebind.example/", ip="127.0.0.1")
+        cdp.load("http://10.0.0.5/admin")
         hand._page.goto.side_effect = PlaywrightError("Target crashed")
 
         with pytest.raises(PrivateNetworkError):

@@ -75,7 +75,7 @@ def hand(tmp_path):
         yield browser
 
 
-def _serve_public(hand, secret_url, monkeypatch, public_peer=True):
+def _serve_public(hand, secret_url, monkeypatch):
     """Answer public.test with a redirect or a page that links to the secret.
 
     The guard looks up the landing host, and judges the IP that served the
@@ -90,17 +90,16 @@ def _serve_public(hand, secret_url, monkeypatch, public_peer=True):
         return real_lookup(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
-    if public_peer:
-        real_peer = browser_landing.LandingLog._peer
+    real_peer = browser_landing.LandingLog._peer
 
-        def peer(log, document):
-            # Only a document with a real response gets the public address.
-            # A document with none keeps failing as it would in production.
-            if log._judge_peer and document.url.startswith(PUBLIC) and document.loader in log._served:
-                return "93.184.216.34"
-            return real_peer(log, document)
+    def peer(log, document):
+        # Only a document with a real response gets the public address.
+        # A document with none keeps failing as it would in production.
+        if log._judge_peer and document.url.startswith(PUBLIC) and document.loader in log._served:
+            return "93.184.216.34"
+        return real_peer(log, document)
 
-        monkeypatch.setattr(browser_landing.LandingLog, "_peer", peer)
+    monkeypatch.setattr(browser_landing.LandingLog, "_peer", peer)
 
     def respond(route):
         url = route.request.url
@@ -278,32 +277,6 @@ def test_failed_load_shows_an_error_page_with_no_server_and_keeps_its_error(hand
     with pytest.raises(Exception) as caught:
         hand.goto(f"http://127.0.0.1:{port}/")
     assert not isinstance(caught.value, PrivateNetworkError)
-
-
-def test_firefox_on_a_direct_connection_refuses_a_page_it_cannot_verify(secret_url, monkeypatch, tmp_path):
-    # Firefox has no CDP, so no server address: a public page fails closed.
-    browser = Hand(
-        headless=True,
-        browser_type="firefox",
-        stealth_config=StealthConfig(
-            min_delay=0.0, max_delay=0.01, randomize_viewport=False,
-            randomize_user_agent=False, human_mouse=False,
-        ),
-        retry_config=RetryConfig(max_attempts=1, base_delay=0.1),
-        download_dir=tmp_path / "downloads",
-    )
-    try:
-        browser.wake()
-    except Exception as exc:
-        if "Executable doesn't exist" not in str(exc):
-            raise
-        pytest.skip("The Firefox build is not installed")
-    try:
-        _serve_public(browser, secret_url, monkeypatch, public_peer=False)
-        with pytest.raises(PrivateNetworkError):
-            browser.goto(f"{PUBLIC}/index.html")
-    finally:
-        browser.sleep()
 
 
 # ── the agent's own steps: an address the model, a page or a checkpoint picked ──
