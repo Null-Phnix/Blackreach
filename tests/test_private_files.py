@@ -1,5 +1,6 @@
 """What Blackreach writes about jobs, pages and memory is for its own user only."""
 
+import errno
 import importlib
 import os
 import shlex
@@ -501,20 +502,25 @@ def test_a_path_that_names_no_folder_of_its_own_changes_nothing(tmp_path, folder
 
 
 @pytest.mark.parametrize("make", [private_folder, user_data_folder])
-def test_a_link_that_cannot_be_looked_at_does_not_lead_to_the_folder_it_is_in(tmp_path, folders, monkeypatch, make):
-    """link/.. is the folder above the target. Without the link it would be the folder of the link."""
+@pytest.mark.parametrize("fails", [True, False], ids=["the resolution fails", "it leads to another folder"])
+def test_a_link_that_cannot_be_followed_does_not_lead_to_the_folder_it_is_in(tmp_path, folders, monkeypatch, make, fails):
+    """link/.. is the folder above the target. A resolution that skips the link gives the folder of the link."""
     work, outer = _folder(tmp_path, "work", 0o755), _folder(tmp_path, "outer", 0o755)
     os.symlink(_folder(outer, "inner", 0o755), work / "link")
-    look = os.lstat
+    asked, resolve = [], os.path.realpath
 
-    def broken(path, *args, **kwargs):
-        if os.fspath(path) == str(work / "link"):
-            raise OSError(5, "Input/output error")
-        return look(path, *args, **kwargs)
+    def without_the_link(path, *, strict=False):
+        if os.fspath(path) != f"{work}/link/..":
+            return resolve(path, strict=strict)
+        asked.append(path)
+        if fails and strict:  # Without strict, realpath skips what it cannot look at.
+            raise OSError(errno.EIO, "Input/output error")
+        return str(work)
 
-    monkeypatch.setattr(os, "lstat", broken)
-    with pytest.raises(OSError):
+    monkeypatch.setattr(os.path, "realpath", without_the_link)
+    with pytest.raises(OSError, match="Input/output error" if fails else "was replaced"):
         make(f"{work}/link/..")
+    assert len(asked) == 1
     assert (_mode(work), _mode(outer)) == (0o755, 0o755)
 
 
