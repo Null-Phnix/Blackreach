@@ -33,6 +33,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Logs and error messages also redact xAI and Google keys, `?key=` in addresses, and passwords in SOCKS proxy addresses.
 - One scroll moves at most 10,000 pixels. A model that asked for 100,000,000 held the only worker for hours.
 - Reading a site's `robots.txt` stops at 512 KB or 5 seconds in all, whichever comes first.
+- `get_page` and `POST /v1/page` return the page's visible text, its links with whole absolute addresses, and its images with alt text. They returned empty fields before, and on Playwright the browser was never started. A page that shows nothing is now an error, and a page that looks like a bot check has `challenge` set.
 - File counts written as words, ranges and numbers with separators are read correctly in download goals.
 - Downloads saved under a linked parent folder can be verified, and a text file that quotes an "unavailable" error is no longer rejected.
 - Model replies with null fields, leading text or a plain string action are accepted.

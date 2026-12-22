@@ -667,11 +667,8 @@ class TestAPISSRFProtection:
         api._agent = agent
         api._initialized = True
 
-        with patch(
-            "blackreach.dom_walker.walk_dom",
-            return_value={"text_preview": "public article", "links": [], "images": []},
-        ):
-            result = api.get_page("https://example.com/start")
+        hand.page.evaluate.return_value = {"text": "public article", "links": [], "images": []}
+        result = api.get_page("https://example.com/start")
 
         assert result["text"] == "public article"
         assert result["title"] == "Article"
