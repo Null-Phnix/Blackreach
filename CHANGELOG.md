@@ -11,7 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **`blackreach brief QUESTION`**: reads pages through Huginn, writes a short cited brief and checks every quote against the page text. A claim whose quote, number or date does not match its source is dropped and named. See [docs/BRIEF.md](docs/BRIEF.md).
+- **`blackreach brief QUESTION`**: reads pages through Huginn, writes a short cited brief and checks every quote against the page text. A claim whose quote, number or date does not match its source is dropped and named. A table row can be the quote. A hosted model reads up to 8,000 characters of each page, Ollama 2,500. See [docs/BRIEF.md](docs/BRIEF.md).
 - **xAI settings**: the configured `reasoning_effort` now reaches xAI, for the Grok models that take one. `service_tier: priority` asks for xAI's faster lane at twice the token price and is off by default. New xAI configs use `grok-4.7`.
 - **`num_gpu_layers`** for Ollama. Left empty, Ollama decides how much of a model fits on the GPU.
 

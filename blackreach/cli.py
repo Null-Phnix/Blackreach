@@ -689,12 +689,15 @@ def brief_command(question, output, pdf, force, sources, urls, provider, model):
             api_key = api._huginn_api_key()
         except RuntimeError as exc:
             raise brief.BriefError(str(exc)) from None
-        evidence = brief.fetch_evidence(question, base_url=api.HUGINN_URL, api_key=api_key,
-                                        max_sources=sources, urls=list(urls) or None)
+        local = provider == "ollama"
+        evidence = brief.fetch_evidence(
+            question, base_url=api.HUGINN_URL, api_key=api_key, max_sources=sources, urls=list(urls) or None,
+            chars_per_source=brief.OLLAMA_CHARS_PER_SOURCE if local else brief.HOSTED_CHARS_PER_SOURCE,
+        )
         # Copying quotes wants the least invention the provider allows.
         llm_config = dataclasses.replace(_make_llm_config(provider, model, config), temperature=0.0)
         limit = None
-        if provider == "ollama":
+        if local:
             # Only Ollama gets a context size, and its reply must fit the room kept for it.
             # A hosted model keeps its own output budget and has room for every source.
             limit = brief.OLLAMA_CONTEXT_LIMIT
