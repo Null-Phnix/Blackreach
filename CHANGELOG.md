@@ -50,7 +50,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - `::127.0.0.1`, `::ffff:0:7f00:1` and the site-local addresses `fec0::/10` are refused as private. A redirect to `ftp://` is not followed, and only `http:` and `https:` addresses pass the guard.
 - A downloaded file keeps no character that is not drawn, such as the right-to-left override that shows `exe.pdf` for a name ending in `fdp.exe`, and no `-` at its start.
 - Page text cannot pose as a heading of the agent's prompt. Each heading carries a random token that the page cannot know.
-- The agent does not type the whole goal into a form of a page, and never types or sends the token of the headings. The step fails and the model is told why. Words that the goal asks to send, such as a message to post, are typed. A search engine, and a field that a page offers for a search, still take the whole goal. Not stopped: a part of the goal, and a page that talks the model into putting the goal into an address.
+- The agent never types or sends the token of the prompt's headings. The step fails and the model is told why. Not stopped: a page that talks the model into typing words of the goal.
 - The agent opens a private-network address only when the caller's own start address is private. An address the model picks is refused before the visit, and the run goes on.
 - A resumed run no longer reopens a saved private page its start address does not allow. It goes on from the start page.
 - The page is judged again after the last read of a step and after each action, so a page that moved to a private address is not sent to the model or kept.

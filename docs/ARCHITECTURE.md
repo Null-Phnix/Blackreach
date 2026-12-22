@@ -157,6 +157,15 @@ A start page on a private address, such as a local test page, is allowed,
 and so are other pages on its host and port. A redirect or a click from there
 to another private address is refused, and so is one from a public page.
 
+### What a page can ask of the model
+
+Text of a page is data. Each heading of the prompt carries a random token, so
+page text cannot pose as a heading, and code refuses any action whose text or
+address holds that token. Nothing else in a typed text is refused. A page
+that talks the model into it can get words of the goal typed into its form or
+put into an address: whether a field is a search field, or a text is one the
+user asked to send, cannot be told from what the page says of itself.
+
 See [setup and live browser checks](START_HERE.md) to verify a particular
 installation. Two launchers can point to different checkouts even when their
 version strings match.
