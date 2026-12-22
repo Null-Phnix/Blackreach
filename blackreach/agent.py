@@ -74,6 +74,7 @@ from blackreach.search_intel import (
 )
 from blackreach.site_handlers import get_site_hints
 from blackreach.source_manager import get_source_manager
+from blackreach.ssrf import refuse_private_visit
 from blackreach.stuck_detector import RecoveryStrategy, StuckDetector, compute_content_hash
 from blackreach.timeout_manager import get_timeout_manager
 
@@ -317,8 +318,20 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         # Both backends require a real document URL. Neither accepts per-call
         # headers here. Retrying a TypeError could repeat a completed navigation.
-        self.hand.goto(url)
+        self._goto(url)
         return True
+
+    def _goto(self, url: str, **options) -> None:
+        """Open ``url`` in the browser. Every visit of the agent goes through here.
+
+        goto() takes each address as the caller's own choice, but the model, a
+        page or a checkpoint can have picked this one. Only the start address
+        is the caller's, so any other is judged against it before the visit.
+        """
+        start_url = self.config.start_url
+        if url != start_url:
+            refuse_private_visit(url, start_url)
+        self.hand.goto(url, **options)
 
     # ------------------------------------------------------------------
     # Domain skills (v5.0+) — learned selectors per site
@@ -334,6 +347,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         try:
             self.hand.click(sel)
         except Exception as exc:
+            self._judge_page_behind_error()
             self._skill_manager.record_failure(domain, action_hint, str(exc))
             # An ambiguous failure may follow a completed click.
             if isinstance(exc, ElementNotFoundError):
@@ -508,7 +522,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         if success and navigate_to:
             try:
-                self.hand.goto(navigate_to)
+                self._goto(navigate_to)
             except (NavigationError, BrowserError, OSError) as e:
                 logger.debug("Best-effort post-restart navigation failed: %s", redact_log_text(str(e)))
 
@@ -823,7 +837,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 return self._finish_run(self._current_goal, "error", "navigation_failed",
                                         "Saved session has no navigable source URL", preserve_checkpoint=True)
             log(f"Navigating to saved URL: {saved_url}")
-            self.hand.goto(saved_url)
+            self._reopen_saved_page(saved_url, log)
         except KeyboardInterrupt:
             return self._interrupt_run(self._current_goal)
         except Exception as exc:
@@ -832,6 +846,23 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         # Continue running from saved step
         return self._run_loop(self._current_goal, start_step=self._current_step + 1, quiet=quiet)
+
+    def _reopen_saved_page(self, saved_url: str, log) -> None:
+        """Open the page a checkpoint names, or the start page when it is refused.
+
+        A page can have led the earlier run to a private address. That must
+        not make the run impossible to resume.
+        """
+        start_url = self._navigable_http_url(self.config.start_url)
+        try:
+            self._goto(saved_url)
+        except PrivateNetworkError as exc:
+            if not start_url or start_url == saved_url:
+                raise
+            log(f"  [{exc}]")
+            self._recent_urls = [url for url in self._recent_urls if url != saved_url]
+            self.session_memory.add_failure(str(exc))
+            self._goto(start_url)
 
     def run(
         self, goal: str, quiet: bool = False, start_url: Optional[str] = None, *,
@@ -1270,6 +1301,33 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             return {"done": False, "error": str(exc), "recoverable": True}
         return None
 
+    def _title_after_action(self) -> str:
+        """The page's title for the action history, once the page is judged.
+
+        The action can have landed on a private page. That raises here, before
+        a title, a callback or a log takes anything from it.
+        """
+        try:
+            title = self.hand.get_title()
+        except PageMovedDuringReadError:
+            title = ""  # The page the action opened took over during the read.
+        self.hand.refuse_private_landing()
+        return title
+
+    def _judge_failed_action(self, error: Exception) -> tuple[Exception, str]:
+        """The error to report for a failed action, and the page's title.
+
+        A private page found now replaces the error, which can quote it.
+        """
+        try:
+            if self.hand.is_awake:
+                return error, self._title_after_action()
+        except PrivateNetworkError as refused:
+            return refused, ""
+        except Exception as exc:
+            logger.debug("No title after a failed action: %s", type(exc).__name__)
+        return error, ""
+
     def _refuse_unreadable_browser(self, log) -> Optional[Dict[str, Any]]:
         """A step result that ends the run on a browser the agent does not read, else None."""
         unreadable = self._unreadable_browser()
@@ -1303,7 +1361,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             if self._recent_urls:
                 last_url = self._recent_urls[-1]
                 try:
-                    self.hand.goto(last_url, wait_for_content=False)
+                    self._goto(last_url, wait_for_content=False)
                 except (NavigationError, BrowserError, OSError) as e:
                     logger.debug("Best-effort navigation after restart failed: %s", redact_log_text(str(e)))
 
@@ -1362,7 +1420,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 backtrack_url = self.stuck_detector.get_backtrack_url()
                 if backtrack_url:
                     log(f"  [BACKTRACKING to: {backtrack_url[:50]}]")
-                    self.hand.goto(backtrack_url)
+                    self._goto(backtrack_url)
                     self.stuck_detector.record_recovery_attempt(strategy)
                     self.stuck_detector.soft_reset(recovered_url=url)
                     # Re-fetch page state
@@ -1401,7 +1459,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 self.stuck_detector.reset()
                 self._recent_urls = []
                 try:
-                    self.hand.goto(self.config.start_url)
+                    self._goto(self.config.start_url)
                 except Exception:
                     pass
                 html = self.hand.get_html()
@@ -1442,7 +1500,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                 )
                 log(f"  [{challenged_engine.value} challenged the bot → switching to "
                     f"{fallback_engine.value} immediately: {fallback_url[:60]}]")
-                self.hand.goto(fallback_url)
+                self._goto(fallback_url)
                 html = self.hand.get_html()
                 challenge = self.detector.detect_challenge(html)
 
@@ -1480,7 +1538,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                         if failover:
                             source, next_url = failover
                             log(f"  [SMART FAILOVER: {source.name} at {next_url}]")
-                            self.hand.goto(next_url)
+                            self._goto(next_url)
                             self._consecutive_challenges = 0
                             html = self.hand.get_html()
                         else:
@@ -1499,7 +1557,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                                     continue  # All URLs for this source have failed
                                 next_url = available_urls[0]
                                 log(f"  [SWITCHING TO: {source.name} at {next_url}]")
-                                self.hand.goto(next_url)
+                                self._goto(next_url)
                                 self._consecutive_challenges = 0
                                 html = self.hand.get_html()
                                 found_working = True
@@ -1529,7 +1587,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
                         query, exclude=[blocked_engine]
                     )
                     log(f"  [Switching to {fallback_engine.value}: {fallback_url[:60]}]")
-                    self.hand.goto(fallback_url)
+                    self._goto(fallback_url)
                     html = self.hand.get_html()
                     url = self.hand.get_url()
                     title = self.hand.get_title()
@@ -1556,6 +1614,13 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             time.sleep(delay)
             html = self.hand.get_html()
             dom_result = walk_dom(self.hand.page, context_size=context_size)
+
+        # This was the last read of the page for this step. The recovery and
+        # challenge waits above gave it time to move, so judge every document
+        # it showed since the first check before anything read is kept or sent.
+        refused = self._refuse_private_page(log)
+        if refused:
+            return refused
 
         elements = format_elements(dom_result, context_size=context_size)
         text_summary = format_text_summary(dom_result, context_size=context_size)
@@ -1616,7 +1681,7 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
             # Force reset after being stuck too many times
             if self._stuck_counter >= 5:
                 log("  [FORCE RESET - returning to start URL]")
-                self.hand.goto(self.config.start_url)
+                self._goto(self.config.start_url)
                 self._stuck_counter = 0
                 self._recent_urls = []
                 return {"done": False, "reset": True}
@@ -1785,7 +1850,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                         search_url, _engine = get_search_fallback_url(f"{search_query} free download")
                         log(f"  [FALLBACK SEARCH: {search_url[:50]}]")
 
-                self.hand.goto(search_url)
+                self._goto(search_url)
                 self._record_visit(search_url)
 
                 return {"done": False, "override": True, "reason": "LLM refusal overridden"}
@@ -1853,6 +1918,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
         self.session_memory.action_count += 1
         try:
             result = self._execute_action(action, args)
+            page_title = self._title_after_action()
             self._last_action = action
 
             completed = not result.get("skipped") and not result.get("error")
@@ -1862,7 +1928,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                     target=target,
                     success=completed,
                     domain=domain,
-                    context=self.hand.get_title() if self.hand else ""
+                    context=page_title
                 )
             if completed:
                 self._consecutive_failures = 0
@@ -1881,6 +1947,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                 self._logger.act(step_num, action, result, success=completed)
 
         except Exception as e:
+            e, page_title = self._judge_failed_action(e)
             # A browser error can echo all or part of the submitted value.
             # Keep the original exception in the live recovery path only.
             error_msg = (
@@ -1907,7 +1974,7 @@ Example 4 - Research complete: {"thought":"I read all 3 HN discussions and can n
                 target=target,
                 success=False,
                 domain=domain,
-                context=self.hand.get_title() if self.hand else "",
+                context=page_title,
                 error=error_msg
             )
 

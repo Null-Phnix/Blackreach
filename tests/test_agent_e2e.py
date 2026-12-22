@@ -158,6 +158,7 @@ class TestAgentInitialization:
 class TestActionExecution:
     """Tests for individual action execution."""
 
+    @pytest.mark.usefixtures("public_dns")
     def test_navigate_action(self, temp_dir, mock_browser):
         """Navigate action calls browser.goto()."""
         config = AgentConfig(

@@ -797,3 +797,19 @@ class TestDebugToolsGenerateFilename:
         """_generate_filename creates path in output_dir."""
         result = debug_tools._generate_filename("test", "png")
         assert temp_output_dir in result.parents or result.parent == temp_output_dir
+
+
+def test_a_snapshot_keeps_nothing_of_a_private_page(tmp_path):
+    from blackreach.exceptions import PrivateNetworkError
+
+    browser = Mock(is_awake=True)
+    browser.get_url.return_value = "http://127.0.0.1/admin"
+    browser.get_title.return_value = browser.get_html.return_value = "SECRET"
+    browser.refuse_private_landing.side_effect = PrivateNetworkError("http://127.0.0.1/admin")
+    browser.screenshot.side_effect = PrivateNetworkError("http://127.0.0.1/admin")
+
+    snapshot = DebugTools(DebugConfig(output_dir=tmp_path)).capture_snapshot(browser)
+
+    assert (snapshot.url, snapshot.title) == ("", "")
+    assert snapshot.html_path is None and snapshot.screenshot_path is None
+    assert list(tmp_path.iterdir()) == []

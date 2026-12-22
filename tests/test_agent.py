@@ -1186,6 +1186,7 @@ class TestBrowserManagement:
             assert result is True
             MockHand.assert_called_once()
 
+    @pytest.mark.usefixtures("public_dns")
     def test_restart_browser_navigates_to_url_after_restart(self, tmp_path):
         """restart_browser navigates to specified URL after restart."""
         config = AgentConfig(memory_db=tmp_path / "test.db")
@@ -1648,6 +1649,7 @@ class TestStepMethod:
 
         assert result["done"] is True
 
+    @pytest.mark.usefixtures("public_dns")
     def test_step_detects_refusal_language(self, tmp_path):
         """_step detects refusal language in LLM response."""
         config = AgentConfig(memory_db=tmp_path / "test.db")
@@ -1844,6 +1846,7 @@ class TestStepMethod:
 class TestExecuteAction:
     """Tests for _execute_action() method."""
 
+    @pytest.mark.usefixtures("public_dns")
     def test_execute_action_normalizes_aliases(self, tmp_path):
         """_execute_action normalizes action aliases."""
         config = AgentConfig(memory_db=tmp_path / "test.db")
@@ -2133,6 +2136,7 @@ class TestChallengeDetection:
             for host in ("annas-archive", "gutenberg.org", "libgen.", "archive.org")
         )
 
+    @pytest.mark.usefixtures("public_dns")
     def test_challenge_failover_follows_a_wallpaper_goal(self, tmp_path):
         """A wallpaper download leaves a challenged page for Wallhaven, not GitHub or an ebook library."""
         config = AgentConfig(memory_db=tmp_path / "test.db")
@@ -2225,6 +2229,7 @@ class TestExecuteActionType:
 class TestExecuteActionNavigate:
     """Tests for navigate action in _execute_action."""
 
+    @pytest.mark.usefixtures("public_dns")
     def test_execute_action_navigate_resolves_relative_url(self, tmp_path):
         """_execute_action resolves relative URLs in navigate."""
         config = AgentConfig(memory_db=tmp_path / "test.db")
@@ -2410,6 +2415,7 @@ class TestResumeExtended:
         assert agent._current_goal == "test goal"
         assert agent.config.max_steps == 100
 
+    @pytest.mark.usefixtures("public_dns")
     def test_resume_navigates_to_saved_url(self, tmp_path):
         """resume navigates to saved current URL."""
         config = AgentConfig(memory_db=tmp_path / "test.db")

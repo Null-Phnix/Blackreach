@@ -13,6 +13,7 @@ Tests the new browser lifecycle management methods:
 
 from unittest.mock import Mock, PropertyMock, patch
 
+import pytest
 from playwright.sync_api import Error as PlaywrightError
 
 from blackreach.agent import Agent, AgentConfig
@@ -396,6 +397,7 @@ class TestAgentRestartBrowser:
 
         assert result is False
 
+    @pytest.mark.usefixtures("public_dns")
     def test_restart_browser_navigates_to_url(self, tmp_path):
         """restart_browser navigates to provided URL after restart."""
         config = AgentConfig(memory_db=tmp_path / "test.db")

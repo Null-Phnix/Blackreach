@@ -66,7 +66,7 @@ def test_starsearch_navigation_does_not_probe_the_url_outside_the_session(tmp_pa
     agent = Agent.__new__(Agent)
     agent.hand = star.Hand(download_dir=tmp_path)
     agent.hand.goto = MagicMock()
-    agent.config = SimpleNamespace(use_adaptive=True)
+    agent.config = SimpleNamespace(use_adaptive=True, start_url="https://example.org/document")
     agent._router = MagicMock()
     assert agent._navigate_with_scan("https://example.org/document")
     agent.hand.goto.assert_called_once_with("https://example.org/document")

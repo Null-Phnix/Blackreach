@@ -104,6 +104,7 @@ def test_a_late_writer_cannot_delete_or_overwrite_newer_progress(checkpoint, fin
         assert not db.get_session_by_id(sid)["success"]
 
 
+@pytest.mark.usefixtures("public_dns")
 def test_busy_session_does_not_block_an_unrelated_session(checkpoint):
     cfg, sid, revision = checkpoint
     agent = agent_for(cfg)
@@ -171,6 +172,7 @@ def test_failed_checkpoint_save_does_not_leave_old_actions_resumable(checkpoint,
         assert db.load_session_state(sid) is None
 
 
+@pytest.mark.usefixtures("public_dns")
 def test_concurrent_calls_on_one_api_cannot_interleave_agent_state(checkpoint):
     from blackreach.api import BlackreachAPI
 

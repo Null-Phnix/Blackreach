@@ -67,6 +67,22 @@ def debug_output_dir(temp_dir):
     return path
 
 
+@pytest.fixture
+def public_dns(monkeypatch):
+    """Every name has a public address, so a visit needs no real lookup.
+
+    The agent judges an address before it opens it, also with a mock browser.
+    """
+    lookup = socket.getaddrinfo
+
+    def answer(host, port, *args, **kwargs):
+        if isinstance(host, str) and any(char.isalpha() for char in host) and host != "localhost" and ":" not in host:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 0))]
+        return lookup(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", answer)
+
+
 # =============================================================================
 # FIXTURES: Mock HTML pages
 # =============================================================================

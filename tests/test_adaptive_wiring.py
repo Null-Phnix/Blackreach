@@ -42,6 +42,7 @@ def agent(monkeypatch):
 # _navigate_with_scan
 # ---------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("public_dns")
 class TestNavigateWithScan:
 
     def test_when_adaptive_disabled_uses_plain_goto(self, agent):
@@ -203,6 +204,7 @@ class TestClickWiring:
         # Should record failure
         agent._skill_manager.record_failure.assert_called()
 
+    @pytest.mark.usefixtures("public_dns")
     def test_navigate_routed_through_scan(self, agent):
         """navigate action should use _navigate_with_scan."""
         plan = RoutePlan(

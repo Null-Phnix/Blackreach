@@ -142,6 +142,8 @@ class DebugTools:
         try:
             path = self._generate_filename(prefix, "html")
             html = browser.get_html(wait_for_load=False)
+            # Judged after the read, so a private page is never written.
+            browser.refuse_private_landing()
             path.write_text(html, encoding="utf-8")
             return path
         except Exception as e:
@@ -180,8 +182,9 @@ class DebugTools:
             if browser.is_awake:
                 url = browser.get_url()
                 title = browser.get_title()
+                browser.refuse_private_landing()
         except Exception:
-            pass
+            url = title = ""
 
         # Capture screenshot
         screenshot_path = self.capture_screenshot(browser, f"{prefix}_screenshot")

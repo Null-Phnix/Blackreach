@@ -141,6 +141,15 @@ class AgentActionsMixin:
             raise ElementNotFoundError(selector=selector)
         return selector, locator.first
 
+    def _judge_page_behind_error(self) -> None:
+        """Refuse a private page before the text of a browser error is kept.
+
+        A browser error can quote the page, and the text goes to memory, the
+        skill files and the next prompt. A hand with no session shows no page.
+        """
+        if self.hand.is_awake:
+            self.hand.refuse_private_landing()
+
     def _execute_action(self, action: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a browser action."""
         action = normalize_action(action)
@@ -175,6 +184,7 @@ class AgentActionsMixin:
                 else:
                     raise InvalidActionArgsError("click", "Must provide element ID, text, or selector")
             except Exception as exc:
+                self._judge_page_behind_error()
                 self._record_skill(domain, "click", element_id, selector, success=False, error=str(exc))
                 raise
             self._record_skill(domain, "click", element_id, selector, success=True)
@@ -333,6 +343,7 @@ class AgentActionsMixin:
             except ArtifactRejectedError as exc:
                 return _reject_download(self, exc)
             except (DownloadError, BrowserError, NetworkError, OSError) as e:
+                self._judge_page_behind_error()
                 error_str = str(e)
                 current_url = self.hand.get_url()
                 self._record_failure(current_url, "download", error_str)

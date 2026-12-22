@@ -31,6 +31,7 @@ def agent(tmp_path, monkeypatch):
     return a
 
 
+@pytest.mark.usefixtures("public_dns")
 def test_lightweight_uses_source_navigation(agent):
     agent._router = MagicMock()
     agent._router.plan_for.return_value = SimpleNamespace(mode=BrowserMode.LIGHTWEIGHT)
@@ -160,6 +161,7 @@ def test_pause_keeps_recorded_page_when_browser_is_blank(agent):
     assert agent.persistent_memory.save_session_state.call_args.kwargs["current_url"] == "https://example.org/article"
 
 
+@pytest.mark.usefixtures("public_dns")
 def test_resume_blank_checkpoint_reopens_last_recorded_page(agent, monkeypatch):
     memory = SessionMemory(visited_urls=["https://example.org/start", "https://example.org/article"])
     agent.persistent_memory.load_session_state.return_value = {
