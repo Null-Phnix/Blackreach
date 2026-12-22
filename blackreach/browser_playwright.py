@@ -45,6 +45,7 @@ from blackreach.exceptions import (
     UnknownActionError,
     url_origin,
 )
+from blackreach.guarded_proxy import GuardedProxy
 from blackreach.resilience import (
     PopupHandler,
     RetryConfig,
@@ -57,6 +58,7 @@ from blackreach.ssrf import (
     _is_ssrf_safe,
     assert_download_url_safe,
     is_private_landing,
+    local_endpoint,
     urlopen_guarded,
 )
 from blackreach.stealth import Stealth, StealthConfig
@@ -177,6 +179,7 @@ class Hand:
         # judges an address the model picked before it calls goto().
         self._requested_url = ""
         self._landings = LandingLog()
+        self._guard: Optional[GuardedProxy] = None
         self._current_proxy: Optional[ProxyConfig] = None  # Currently active proxy
 
         # Download tracking
@@ -373,6 +376,12 @@ class Hand:
         ]
 
         proxy_config = self._get_proxy_config()  # Priority: rotator > direct proxy > stealth config
+        if self.browser_type == "chromium":
+            # Every connection of the browser passes the guard, whatever on a page asked for it.
+            self._guard = GuardedProxy(proxy_config, lambda: local_endpoint(self._requested_url))
+            proxy_config = self._guard.start()
+            # WebRTC sends UDP past every proxy, so past the guard too.
+            launch_args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
 
         # Leave Playwright's temporary transfers in its own browser-managed
         # area. Only verified staged files get published in download_dir.
@@ -545,11 +554,14 @@ class Hand:
         self._release_all_keys()
         context, browser, driver = self._context, self._browser, self._playwright
         attached, self._cdp_resources = self._cdp_resources, None
+        guard, self._guard = self._guard, None
         self._context = self._browser = self._playwright = self._page = None
         self._selector = self._popups = self._waits = None
         # ExitStack attempts every close even if an earlier resource raises.
         # Disconnecting a CDP client must not terminate the shared browser.
         with ExitStack() as stack:
+            if guard is not None:
+                stack.callback(guard.close)
             if driver is not None:
                 stack.callback(driver.stop)
             if attached is not None:
@@ -643,6 +655,8 @@ class Hand:
             # goto raised, so its response is lost. A document it committed is
             # judged by the response the page reported.
             self.refuse_private_landing()
+            if self._guard is not None and self._guard.refused(url):
+                raise PrivateNetworkError(url) from None
             raise
 
     def _load(self, url: str, handle_popups: bool = True, wait_for_content: bool = True) -> dict:
@@ -771,7 +785,7 @@ class Hand:
         # Behind a proxy the server address is the proxy's, and a borrowed
         # browser over CDP can have a proxy this process does not know about.
         self._landings = LandingLog()
-        direct = self._current_proxy is None and not self.use_cdp
+        direct = self._current_proxy is None and self._guard is None and not self.use_cdp
         self._landings.watch(self._page, lambda: self._requested_url, judge_peer=direct)
 
     def _quick_content_ready_check(self, min_links: int = MIN_LINKS_FOR_READY, min_text: int = MIN_TEXT_LENGTH_FOR_READY) -> bool:

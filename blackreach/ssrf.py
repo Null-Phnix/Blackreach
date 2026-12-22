@@ -24,6 +24,10 @@ _CARRIES_IPV4 = tuple(
 _SITE_LOCAL = ipaddress.ip_network("fec0::/10")
 
 
+class UnresolvedHostError(ValueError):
+    """The name has no address. Refused like a private one, but it is a fault of the network."""
+
+
 def _ip_is_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True unless ``ip`` is a globally routable unicast address.
 
@@ -293,6 +297,59 @@ def peer_is_refused(peer_address: str) -> bool:
         return True
 
 
+def public_addresses(hostname: str) -> list[str]:
+    """The addresses ``hostname`` leads to, when every one of them is public.
+
+    A caller that connects to one of them, and not to the name again, reaches
+    what was judged even when the name answers differently the next time.
+
+    Raises ValueError for a private address, a local name, and a name that
+    does not resolve.
+    """
+    # Judge the host the client will connect to, not the encoded spelling.
+    hostname = _decoded_connect_host(hostname)
+
+    # Block localhost variants before DNS so the message stays stable.
+    # A trailing dot is an FQDN marker the browser removes before connecting.
+    # ``*.localhost`` is loopback even when the resolver has no record for
+    # it (RFC 6761). Chromium still connects, and a DNS miss used to be
+    # treated as safe, so ``http://foo.localhost:9222/`` read this machine.
+    normalized = hostname.lower().rstrip(".")
+    if _is_local_name(normalized):
+        raise ValueError("SSRF blocked: localhost access not allowed")
+
+    literal = _literal_address(hostname)
+    if literal is not None:
+        if _ip_is_blocked(literal):
+            raise ValueError(f"SSRF blocked: {hostname} resolves to non-public IP {literal}")
+        return [str(literal)]
+
+    try:
+        # Look up the name the browser will use, not the dotted spelling.
+        addr_info = socket.getaddrinfo(normalized, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        # Refuse: the connection does its own lookup, which may answer
+        # differently (a rebinding nameserver can fail this one on purpose).
+        raise UnresolvedHostError(f"SSRF blocked: cannot resolve {hostname}: {exc}") from exc
+    if not addr_info:
+        raise UnresolvedHostError(f"SSRF blocked: cannot resolve {hostname}: no addresses")
+
+    addresses = []
+    for _family, _, _, _, sockaddr in addr_info:
+        ip_str = sockaddr[0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise ValueError(
+                f"SSRF blocked: {hostname} resolved to an address the guard cannot read: {ip_str}"
+            ) from exc
+        if _ip_is_blocked(ip):
+            raise ValueError(f"SSRF blocked: {hostname} resolves to non-public IP {ip}")
+        if ip_str not in addresses:
+            addresses.append(ip_str)
+    return addresses
+
+
 def _is_ssrf_safe(url: str) -> bool:
     """
     Validate URL is safe from SSRF attacks by checking against private IP ranges.
@@ -328,45 +385,7 @@ def _is_ssrf_safe(url: str) -> bool:
         if parsed.scheme.lower() not in ("http", "https"):
             raise ValueError(f"SSRF blocked: {parsed.scheme}: is not opened, only http: and https:")
 
-        # Judge the host the client will connect to, not the encoded spelling.
-        hostname = _decoded_connect_host(hostname)
-
-        # Block localhost variants before DNS so the message stays stable.
-        # A trailing dot is an FQDN marker the browser removes before connecting.
-        # ``*.localhost`` is loopback even when the resolver has no record for
-        # it (RFC 6761). Chromium still connects, and a DNS miss used to be
-        # treated as safe, so ``http://foo.localhost:9222/`` read this machine.
-        normalized = hostname.lower().rstrip(".")
-        if _is_local_name(normalized):
-            raise ValueError("SSRF blocked: localhost access not allowed")
-
-        literal = _literal_address(hostname)
-        if literal is not None:
-            if _ip_is_blocked(literal):
-                raise ValueError(f"SSRF blocked: {hostname} resolves to non-public IP {literal}")
-            return True
-
-        try:
-            # Look up the name the browser will use, not the dotted spelling.
-            addr_info = socket.getaddrinfo(normalized, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        except socket.gaierror as exc:
-            # Refuse: the connection does its own lookup, which may answer
-            # differently (a rebinding nameserver can fail this one on purpose).
-            raise ValueError(f"SSRF blocked: cannot resolve {hostname}: {exc}") from exc
-        if not addr_info:
-            raise ValueError(f"SSRF blocked: cannot resolve {hostname}: no addresses")
-
-        for _family, _, _, _, sockaddr in addr_info:
-            ip_str = sockaddr[0]
-            try:
-                ip = ipaddress.ip_address(ip_str)
-            except ValueError as exc:
-                raise ValueError(
-                    f"SSRF blocked: {hostname} resolved to an address the guard cannot read: {ip_str}"
-                ) from exc
-            if _ip_is_blocked(ip):
-                raise ValueError(f"SSRF blocked: {hostname} resolves to non-public IP {ip}")
-
+        public_addresses(hostname)
         return True
 
     except ValueError:
