@@ -43,6 +43,12 @@ providers:
     service_tier: priority
 ```
 
+Blackreach takes a provider's key from the first of these that has one: the
+environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`,
+`XAI_API_KEY`), the system keyring, then `~/.blackreach/config.yaml`. A key in
+the environment is never written to the file. If the file or keyring holds
+another key, unset the variable to use the saved one.
+
 This excerpt is not a replacement for your configuration. Keep credentials in
 an environment variable or the supported keyring workflow; do not paste them
 into diagnostics or public reports. Model choices shown here require account access.

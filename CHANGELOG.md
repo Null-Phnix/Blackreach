@@ -14,11 +14,13 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - `GET /health` on the job gateway answers 503 with `status: "degraded"` while new jobs are refused. It answered 200 and `ok`.
 - Both servers answer 413 for a goal or query over 20,000 characters and for a request body over 256 KB.
 - `POST /v1/search` answers 503 and names Huginn and StarSearch when both are down. It answered 200 with no results. In Python, `search()` and `ParallelSearcher` raise `SearchUnavailableError`.
+- A provider key in the environment now wins over a saved key. Before, a key in the keyring or in `config.yaml` won. To use the saved key, unset the variable.
 
 ### Fixed
 
 - Text with no UTF-8 form, such as a lone surrogate, no longer breaks the job journal, and jobs are accepted again as soon as a failed journal write succeeds.
 - `POST /search` on the job gateway answers 400, not 500, when the body is no JSON object.
+- A provider key that is only in the environment is no longer written into `config.yaml` when a setting is saved.
 
 ### 5.0.0-beta.3 local engine candidate, October 8, 2026
 

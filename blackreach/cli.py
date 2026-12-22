@@ -31,6 +31,7 @@ from rich.text import Text
 
 from blackreach import __version__
 from blackreach.config import (
+    API_KEY_VARIABLES,
     AVAILABLE_MODELS,
     CONFIG_FILE,
     config_manager,
@@ -151,6 +152,13 @@ def check_ollama_running() -> bool:
         return False
 
 
+def _report_saved_key(provider: str) -> None:
+    console.print(f"[green]✓ API key saved for {provider}[/green]")
+    variable = API_KEY_VARIABLES[provider]
+    if os.environ.get(variable):
+        console.print(f"[yellow]{variable} is set, and Blackreach uses that key instead.[/yellow]")
+
+
 def run_first_time_setup():
     """Run the first-time setup wizard."""
     console.print(BANNER)
@@ -214,7 +222,7 @@ def run_first_time_setup():
 
         if api_key:
             config_manager.set_api_key(provider, api_key)
-            console.print("[green]✓ API key saved[/green]")
+            _report_saved_key(provider)
 
     # Done!
     console.print("\n" + "─" * 50)
@@ -829,7 +837,7 @@ def config():
             provider = Prompt.ask("Provider", choices=["openai", "anthropic", "google", "xai"])
             key = Prompt.ask(f"API key for {provider}", password=True)
             config_manager.set_api_key(provider, key)
-            console.print(f"[green]✓ API key saved for {provider}[/green]")
+            _report_saved_key(provider)
 
         elif choice == "3":
             provider = Prompt.ask("Provider", choices=list(AVAILABLE_MODELS.keys()))

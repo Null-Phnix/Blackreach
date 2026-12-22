@@ -34,6 +34,15 @@ except ImportError:
 KEYRING_SERVICE = "blackreach"
 
 
+# Read when a key is asked for and never copied into Config, which save() writes to disk.
+API_KEY_VARIABLES = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "google": "GOOGLE_API_KEY",
+    "xai": "XAI_API_KEY",
+}
+
+
 CONFIG_DIR = Path.home() / ".blackreach"
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
 FIRST_RUN_MARKER = CONFIG_DIR / ".initialized"
@@ -154,6 +163,11 @@ AVAILABLE_MODELS = {
 }
 
 
+def _env_api_key(provider: str) -> str:
+    """Return the provider's key from the environment, or "" when none is set."""
+    return os.environ.get(API_KEY_VARIABLES.get(provider, ""), "")
+
+
 def _keyring_get(provider: str) -> Optional[str]:
     """Get API key from system keyring.
 
@@ -223,10 +237,9 @@ class ConfigManager:
     def load(self) -> Config:
         """Load configuration from file or create default.
 
-        API keys are loaded in priority order:
-        1. System keyring (most secure, if available)
-        2. Environment variables
-        3. YAML config file (fallback, less secure)
+        The result holds saved keys only: the system keyring's when it has one,
+        else the file's. A key in the environment wins over both and is not in
+        here. Use get_api_key() for the key to send.
         """
         if self._config:
             return self._config
@@ -243,9 +256,7 @@ class ConfigManager:
             self._config = Config()
             self.save()  # Create default config file
 
-        # Load API keys (priority: keyring > env vars > yaml)
         self._load_keyring_keys()
-        self._load_env_keys()
 
         return self._config
 
@@ -289,26 +300,6 @@ class ConfigManager:
                     pass  # Old key deletion is best-effort
         except Exception:
             pass  # Migration is best-effort; don't break startup
-
-    def _load_env_keys(self):
-        """Load API keys from environment variables (fallback if not in keyring)."""
-        if not self._config:
-            return
-
-        env_mappings = {
-            "OPENAI_API_KEY": ("openai", "api_key"),
-            "ANTHROPIC_API_KEY": ("anthropic", "api_key"),
-            "GOOGLE_API_KEY": ("google", "api_key"),
-            "XAI_API_KEY": ("xai", "api_key"),
-        }
-
-        for env_var, (provider, attr) in env_mappings.items():
-            value = os.environ.get(env_var)
-            # Only use env var if api_key is not already set (keyring has priority)
-            if value:
-                provider_config = getattr(self._config, provider)
-                if not provider_config.api_key:
-                    setattr(provider_config, attr, value)
 
     def save(self):
         """Save configuration to file.
@@ -478,14 +469,9 @@ class ConfigManager:
         2. System keyring (secure storage)
         3. Config file (plaintext fallback)
         """
-        # Priority 1: Environment variables (already loaded in _load_env_keys)
-        config = self.load()
-        if hasattr(config, provider):
-            env_key = getattr(config, provider).api_key
-            if env_key:
-                return env_key
+        if env_key := _env_api_key(provider):
+            return env_key
 
-        # Priority 2: Try keyring for secure storage
         if KEYRING_AVAILABLE:
             try:
                 key = keyring.get_password(KEYRING_SERVICE, f"api_key_{provider}")
@@ -494,7 +480,7 @@ class ConfigManager:
             except Exception as e:  # Keyring backends raise varied exceptions
                 logger.debug("Keyring lookup failed for %s: %s", provider, e)
 
-        # Priority 3: Config file (fallback)
+        config = self.load()
         if hasattr(config, provider):
             return getattr(config, provider).api_key
         return ""
@@ -692,7 +678,7 @@ class ConfigValidator:
             result.add_error(f"Missing configuration for provider '{provider}'")
             return
 
-        api_key = provider_config.api_key
+        api_key = _env_api_key(provider) or provider_config.api_key
 
         # Check if API key is set
         if not api_key:
@@ -764,7 +750,7 @@ class ConfigValidator:
 
         # Must have API key for cloud providers
         if use_provider != "ollama":
-            if not provider_config or not provider_config.api_key:
+            if not provider_config or not (_env_api_key(use_provider) or provider_config.api_key):
                 result.add_error(
                     f"No API key configured for {use_provider}. "
                     f"Run 'blackreach config' to set it up."
