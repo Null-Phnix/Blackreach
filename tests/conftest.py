@@ -976,3 +976,13 @@ def mock_hands_stand_in_for_playwright(monkeypatch):
         agent.__dict__["hand"] = hand
 
     monkeypatch.setattr(Agent, "hand", property(get, set_hand), raising=False)
+
+
+@pytest.fixture(autouse=True)
+def temporary_files_in_a_folder_of_the_test(tmp_path, monkeypatch):
+    """Let tempfile make its files in the test's own folder and not in /tmp itself.
+
+    Blackreach stores no database in a folder that everybody can write to,
+    and older tests make theirs with tempfile.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
