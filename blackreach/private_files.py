@@ -200,10 +200,21 @@ def _close_file(path: _Path, has_to_exist: bool) -> None:
         os.close(descriptor)
 
 
-def _without_end(path: _Path) -> str:
-    """``path`` without separators at its end. With one, the system follows a link at the end of the path."""
+def _ending_in_its_name(path: _Path) -> str:
+    """``path`` with the name of the folder itself at the end, so that a link there is seen as a link.
+
+    With a separator or ``/.`` at the end, the system follows the link before
+    it. ``..`` names no folder that could be a link, so that one is resolved.
+    """
     text = os.fspath(path)
-    return text.rstrip(os.sep + (os.altsep or "")) or text
+    above, name = os.path.split(text)
+    while name in ("", ".") and above and above != text:
+        text = above
+        above, name = os.path.split(text)
+    if name in (".", ".."):
+        os.stat(text)  # Raises for "file/..", which realpath takes for a folder.
+        return os.path.realpath(text)
+    return text
 
 
 def private_folder(path: _Path) -> None:
@@ -213,7 +224,7 @@ def private_folder(path: _Path) -> None:
     meant, and its rights are not Blackreach's to change. The folder it is in
     must be a trusted one.
     """
-    path = _without_end(path)
+    path = _ending_in_its_name(path)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     place = os.path.join(trusted_folder(path), os.path.basename(path))
     if _is_link(place):
@@ -238,7 +249,7 @@ def user_data_folder(path: _Path) -> None:
     rights are not changed, and the log says once when others can open it.
     """
     global _said_open_data_folder
-    path = _without_end(path)
+    path = _ending_in_its_name(path)
     if not _is_link(path):
         private_folder(path)
         return

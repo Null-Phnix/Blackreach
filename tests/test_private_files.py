@@ -453,14 +453,39 @@ def test_two_dots_behind_a_file_lead_nowhere(tmp_path, folders, put):
     assert (tmp_path / "memory.db").read_bytes() == b"old"
 
 
-def test_a_separator_at_the_end_names_the_same_folder_and_does_not_open_a_link(tmp_path, folders):
-    private_folder(f"{tmp_path}/_shots/")
+_ENDS = ["/", "//", "/.", "/./", "/.//./"]
+
+
+@pytest.mark.parametrize("make", [private_folder, user_data_folder])
+@pytest.mark.parametrize("end", _ENDS)
+def test_a_dot_or_a_separator_at_the_end_names_the_same_folder(tmp_path, folders, make, end):
+    make(f"{tmp_path}/_shots{end}")
     assert os.listdir(tmp_path) == ["_shots"] and os.listdir(tmp_path / "_shots") == []
+    assert _mode(tmp_path / "_shots") == 0o700
+
+
+@pytest.mark.parametrize("end", _ENDS)
+def test_a_dot_or_a_separator_behind_a_link_does_not_open_what_the_link_leads_to(tmp_path, folders, end):
     unrelated = _folder(tmp_path, "unrelated", 0o755)
     os.symlink(unrelated, tmp_path / "link")
     with pytest.raises(NotPrivateError, match="is a link"):
-        private_folder(f"{tmp_path}/link/")
+        private_folder(f"{tmp_path}/link{end}")
+    user_data_folder(f"{tmp_path}/link{end}")  # This one may be a link, and its target stays as it is.
     assert _mode(unrelated) == 0o755
+
+
+def test_a_folder_that_is_named_by_dots_is_the_one_the_system_reaches(tmp_path, folders, monkeypatch):
+    outer = _folder(tmp_path, "outer", 0o755)
+    inner = _folder(outer, "inner", 0o755)
+    os.symlink(inner, tmp_path / "link")
+    private_folder(tmp_path / "link" / "..")
+    assert (_mode(outer), _mode(inner), _mode(tmp_path)) == (0o700, 0o755, 0o700)
+    monkeypatch.chdir(inner)
+    private_folder(".")
+    assert _mode(inner) == 0o700
+    (tmp_path / "file").write_text("a file")
+    with pytest.raises(NotADirectoryError):
+        private_folder(f"{tmp_path}/file/..")
 
 
 def test_a_destination_that_cannot_be_looked_at_is_not_replaced(tmp_path, folders, monkeypatch):
