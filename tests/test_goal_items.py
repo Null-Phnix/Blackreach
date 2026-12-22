@@ -139,11 +139,12 @@ def test_request_in_the_form_of_a_question_still_needs_its_files(goal, minimum):
 @pytest.mark.parametrize(
     ("goal", "items", "count"),
     [
-        ("Download a report on 5 cities and 4 photos", [(1, "")], 1),
         ("Download the PDF of 5 poems and 2 stories", [(1, "pdf")], 1),
         ("Download an EPUB about 2 wars, 3 kings and 4 maps", [(1, "epub")], 1),
         # The second number could be a request, so the lower count stays open.
         ("Download 2 PDFs on 3 topics and 1 EPUB", [(2, "pdf")], OPEN),
+        ("Download a report on 5 cities and 4 photos", [(1, "")], OPEN),
+        ("Download 3 PDFs about 6 rivers and 1 PNG", [(3, "pdf")], OPEN),
         # A topic without its own number, an article or the same preposition ends it.
         ("Download an EPUB about kings and 4 maps", [(1, "epub"), (4, "")], 5),
         ("Download a PDF about 2 wars and the EPUB", [(1, "pdf"), (1, "epub")], 2),

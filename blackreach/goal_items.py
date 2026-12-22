@@ -298,8 +298,8 @@ class _ObjectReader:
         if separator == "," and phrase.noun in ("edition", "version") and phrase.numbered:
             return None  # "the report, version 3"
         if self.topic and not self._starts_new_item(phrase):
-            document = phrase.noun and (phrase.noun == "file" or set(phrase.types) - {"image"})
-            if (self.topic in SOURCES and phrase.noun) or (phrase.number and document):
+            file_like = phrase.noun and (phrase.noun == "file" or phrase.types)
+            if (self.topic in SOURCES and phrase.noun) or (phrase.number and file_like):
                 self._mark_unclear(phrase.text)
             return None
         if phrase.share:
