@@ -86,6 +86,7 @@ remove either job, so follow the latest ID while it remains available.
 | 403 | A web page on another site sent the request. Configure an API key and send it. |
 | 404 | The job ID is unknown or has expired. |
 | 409 | Follow the existing child, or inspect why the job cannot pause or resume. |
+| 413 | The goal is over 20,000 characters, or the request body is over 256 KB. Shorten it. |
 | 503 | Check the job store and `GET /health`. A degraded store refuses new jobs and controls, and health then answers 503. |
 
 ## Recovery limits

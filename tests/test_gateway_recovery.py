@@ -471,3 +471,40 @@ def test_unexpected_session_cannot_redirect_the_next_continuation(gateway, monke
     job = run_next(gateway)
     assert job["status"] == "failed" and job["session_id"] == 19 and not job["resumable"]
     assert resume(gateway, child_id).status_code == 409
+
+
+@pytest.mark.parametrize("path,field", [("/browse", "goal"), ("/search", "query")])
+def test_text_over_the_limit_is_refused_with_the_limit_named(gateway, path, field):
+    response = client(gateway).post(path, json={field: "a" * 20_001})
+    assert response.status_code == 413 and response.json["code"] == "goal_too_long"
+    assert "20000" in response.json["error"] and gateway._job_queue.empty()
+
+
+def test_scrape_jobs_applies_the_goal_limit_to_its_query_string(gateway):
+    response = client(gateway).post("/scrape-jobs", query_string={"role": "a" * 20_000})
+    assert response.status_code == 413 and gateway._job_queue.empty()
+
+
+def test_the_longest_goal_is_accepted_when_every_character_is_escaped(gateway):
+    goal = "\U0001f600" * 20_000
+    assert client(gateway).post("/browse", json={"goal": goal}).status_code == 202
+
+
+def test_a_request_body_over_the_limit_is_refused(gateway):
+    response = client(gateway).post("/browse", json={"goal": GOAL, "start_url": "a" * 300_000})
+    assert response.status_code == 413 and response.json["code"] == "request_too_large"
+
+
+@pytest.mark.parametrize("body", ["[]", '"text"', "null", "not json", '{"query": 5}',
+                                  '{"query": "a", "num_results": Infinity}'])
+def test_search_answers_400_for_a_malformed_body(gateway, body):
+    assert client(gateway).post("/search", data=body).status_code == 400
+
+
+def test_the_listener_gets_the_body_limit(gateway, monkeypatch):
+    """Waitress stores up to 1 GB for a request before the app can refuse it."""
+    serve = MagicMock()
+    monkeypatch.setattr("waitress.serve", serve)
+    monkeypatch.setattr(sys, "argv", ["blackreach-server", "--no-banner"])
+    gateway.main()
+    assert serve.call_args.kwargs["max_request_body_size"] == 256 * 1024

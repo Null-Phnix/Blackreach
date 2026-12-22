@@ -13,9 +13,12 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 - `GET /health` on the job gateway answers 503 with `status: "degraded"` while new jobs are refused. It answered 200 and `ok`.
 
+- Both servers answer 413 for a goal or query over 20,000 characters and for a request body over 256 KB.
+
 ### Fixed
 
 - Text with no UTF-8 form, such as a lone surrogate, no longer breaks the job journal, and jobs are accepted again as soon as a failed journal write succeeds.
+- `POST /search` on the job gateway answers 400, not 500, when the body is no JSON object.
 
 ### 5.0.0-beta.3 local engine candidate, October 8, 2026
 

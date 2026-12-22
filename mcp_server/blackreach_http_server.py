@@ -38,13 +38,16 @@ from blackreach.api import ApiConfig, BlackreachAPI, BrowseResult, safe_browse_e
 from blackreach.run_requirements import RunRequirements
 from blackreach.runtime_info import runtime_info
 from blackreach.server import (
+    MAX_REQUEST_BYTES,
     _bearer_matches,
     _browser_request_is_cross_site,
     _is_loopback_host_header,
     ensure_network_bind_requires_api_key,
+    text_too_long,
 )
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
 _RUNTIME = runtime_info()
 logger = logging.getLogger(__name__)
 
@@ -164,6 +167,20 @@ def handle_job_state_error(_error):
         "error": "agent job journal is unavailable",
         "code": "job_store_unavailable",
     }), 503
+
+
+@app.errorhandler(413)
+def handle_request_too_large(_error):
+    return jsonify({
+        "error": f"the request body is over {MAX_REQUEST_BYTES} bytes",
+        "code": "request_too_large",
+    }), 413
+
+
+def _refuse_long_text(name: str, text: str):
+    """Return the 413 answer for a goal or query over the limit, or None."""
+    error = text_too_long(name, text)
+    return (jsonify({"error": error, "code": "goal_too_long"}), 413) if error else None
 
 
 def _persist_jobs_locked() -> None:
@@ -698,6 +715,8 @@ def browse():
     max_steps = data.get("max_steps", 60)
     if not isinstance(goal, str) or not goal.strip():
         return jsonify({"error": "goal is required"}), 400
+    if refusal := _refuse_long_text("goal", goal):
+        return refusal
     if start_url is not None and not isinstance(start_url, str):
         return jsonify({"error": "start_url must be a string"}), 400
     if type(max_steps) is not int or not 1 <= max_steps <= _MAX_STEPS:
@@ -719,15 +738,19 @@ def browse():
 
 @app.route("/search", methods=["POST"])
 def search():
-    data       = request.get_json(force=True)
-    query      = data.get("query", "")
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "expected a JSON object"}), 400
+    query = data.get("query")
     try:
         num_results = int(data.get("num_results", 10))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return jsonify({"error": "num_results must be an integer"}), 400
 
-    if not query:
+    if not isinstance(query, str) or not query.strip():
         return jsonify({"error": "query is required"}), 400
+    if refusal := _refuse_long_text("query", query):
+        return refusal
     if not 1 <= num_results <= 50:
         return jsonify({"error": "num_results must be between 1 and 50"}), 400
 
@@ -772,6 +795,8 @@ def scrape_jobs():
         f"If one page doesn't work, try another URL or search approach on the same site."
     )
 
+    if refusal := _refuse_long_text("goal", goal):
+        return refusal
     job_id = _submit_job(goal=goal, start_url=f"https://{site}", max_steps=80)
     return jsonify({"job_id": job_id, "status": "pending", "role": role, "site": site}), 202
 
@@ -800,7 +825,11 @@ def main() -> None:
         print("Stop with Ctrl+C")
         print("=" * 60)
     _start_worker()
-    serve(app, host=args.host, port=args.port, threads=args.threads)
+    # Waitress stores a body before Flask sees it, so it needs the limit as well.
+    serve(
+        app, host=args.host, port=args.port, threads=args.threads,
+        max_request_body_size=MAX_REQUEST_BYTES,
+    )
 
 
 if __name__ == "__main__":

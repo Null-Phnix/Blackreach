@@ -598,3 +598,37 @@ def test_gateway_answers_non_ascii_token_with_401(load_gateway):
     assert client.get(
         "/jobs", headers={"Authorization": "Bearer gateway-secret"}
     ).status_code == 200
+
+
+@pytest.fixture
+def keyless_app(monkeypatch):
+    monkeypatch.delenv("BLACKREACH_API_KEY", raising=False)
+    monkeypatch.delenv("BLACKREACH_API_KEY_FILE", raising=False)
+    return AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://127.0.0.1:7433")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,field", [
+    ("/v1/plan", "goal"), ("/v1/browse", "goal"), ("/v1/search", "query"), ("/v1/download", "query"),
+])
+async def test_api_refuses_text_over_the_limit(keyless_app, path, field):
+    async with keyless_app as client:
+        response = await client.post(path, json={field: "a" * 20_001})
+    assert response.status_code == 413
+    assert "20000" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_api_refuses_a_chunked_body_over_the_limit(keyless_app):
+    async def endless_goal():
+        yield b'{"goal": "'
+        for _ in range(10):
+            yield b"a" * 64 * 1024
+        raise AssertionError("the server read past its limit")
+
+    async with keyless_app as client:
+        response = await client.post(
+            "/v1/plan", content=endless_goal(), headers={"Content-Type": "application/json"},
+        )
+    assert response.status_code == 413
+    assert "262144" in response.json()["detail"]

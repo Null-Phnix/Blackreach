@@ -282,6 +282,7 @@ def test_status_preserves_evidence_and_suppresses_unsafe_text(transport):
     [
         (401, b"fixture-private", "unauthorized"),
         (409, {"code": "not_resumable", "error": "fixture-private"}, "not_resumable"),
+        (413, b"Request Entity Too Large, fixture-private", "request_too_large"),
         (500, {"code": "fixture-private", "error": "fixture-private"}, "gateway_error"),
         (200, b"not JSON: fixture-private", "invalid_response"),
         (200, {"job_id": CHILD, "status": "pending"}, "invalid_response"),
