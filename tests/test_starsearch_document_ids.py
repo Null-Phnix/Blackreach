@@ -638,7 +638,9 @@ def test_a_page_that_never_loads_is_dropped_and_not_read(tmp_path, clock):
 def test_a_slow_first_read_counts_against_the_wait(tmp_path, clock):
     # The first read takes 4.9 s: only 0.1 s is left, so the hand sleeps
     # that and reads nothing more.
-    slow_first = lambda n: 4.9 if n == 0 else 0.0
+    def slow_first(n):
+        return 4.9 if n == 0 else 0.0
+
     hand, session = _moved_while_loading(tmp_path, clock, None, ("https://8.8.4.4/stuck", "doc-stuck"), slow_first)
     with pytest.raises(PageMovedDuringReadError):
         hand.get_html()
@@ -649,7 +651,9 @@ def test_a_slow_first_read_counts_against_the_wait(tmp_path, clock):
 
 def test_a_read_longer_than_the_time_left_ends_the_wait(tmp_path, clock):
     # The read that starts at 4.75 s takes 2 s: no read starts after it.
-    slow_last = lambda n: 2.0 if n == 6 else 0.0
+    def slow_last(n):
+        return 2.0 if n == 6 else 0.0
+
     hand, session = _moved_while_loading(tmp_path, clock, None, ("https://8.8.4.4/stuck", "doc-stuck"), slow_last)
     with pytest.raises(PageMovedDuringReadError):
         hand.get_html()
@@ -662,7 +666,9 @@ def test_a_read_longer_than_the_time_left_ends_the_wait(tmp_path, clock):
 def test_a_late_read_that_brings_an_address_is_judged(tmp_path, clock):
     # A read that ends after the limit with a known address: the address is
     # judged, and no further read starts.
-    slow_first = lambda n: 6.0 if n == 0 else 0.0
+    def slow_first(n):
+        return 6.0 if n == 0 else 0.0
+
     hand, session = _moved_while_loading(tmp_path, clock, 1.0, ("https://8.8.4.4/slow", "doc-slow"), slow_first)
     with pytest.raises(PageMovedDuringReadError):
         hand.get_html()

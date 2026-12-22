@@ -698,9 +698,12 @@ def test_screenshot_of_a_private_page_is_refused_and_leaves_no_file(hand, secret
 
     hand.page.click("#same")
     hand.page.wait_for_url(secret_url)
+    capture = MagicMock()
+    monkeypatch.setattr(hand.page, "screenshot", capture)
     with pytest.raises(PrivateNetworkError):
         hand.screenshot(str(shot))
 
+    capture.assert_not_called()
     assert not shot.exists()
     assert hand.page.url == "about:blank"
 

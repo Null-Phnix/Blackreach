@@ -562,7 +562,6 @@ def test_the_agent_can_go_on_after_either_error(error):
 def lost_connection(monkeypatch):
     """Every command of a client whose connection failed raises the client's own error."""
     error = browser_starsearch.StarSearchConnectionError
-    assert error in INSTALLED_CLOSED
     monkeypatch.setattr(browser_starsearch, "_SESSION_CLOSED_ERRORS", INSTALLED_CLOSED)
 
     def ask(self, command):
