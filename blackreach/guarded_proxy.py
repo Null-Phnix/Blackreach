@@ -22,7 +22,7 @@ import secrets
 import ssl
 import threading
 from typing import Callable, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from blackreach import ssrf
 
@@ -49,6 +49,14 @@ def _upstream_server(upstream: dict[str, str]) -> str:
     return server
 
 
+def _with_login(upstream: dict[str, str]) -> dict[str, str]:
+    """The caller's proxy with a user name and password that stand in its address taken out of it."""
+    parts = urlsplit(_upstream_server(upstream))
+    place = parts.netloc.rpartition("@")[2]
+    login = {"username": unquote(parts.username), "password": unquote(parts.password or "")} if parts.username else {}
+    return {**login, **upstream, "server": f"{parts.scheme}://{place}"}
+
+
 class GuardedProxy:
     """An HTTP proxy on this machine, for one browser.
 
@@ -60,9 +68,10 @@ class GuardedProxy:
     """
 
     def __init__(self, upstream: Optional[dict[str, str]] = None, local_start: Callable[[], str] = lambda: ""):
-        self._upstream = {**upstream, "server": _upstream_server(upstream)} if upstream else None
+        self._upstream = _with_login(upstream) if upstream else None
+        # Hosts the caller told their proxy to pass by, as "example.com" for "*.example.com" and ".example.com" too.
         self._direct_hosts = [
-            host.strip().lower().lstrip("*") for host in (upstream or {}).get("bypass", "").split(",") if host.strip()
+            host.strip().lower().lstrip("*.") for host in (upstream or {}).get("bypass", "").split(",") if host.strip()
         ]
         self._local_start = local_start
         self._password = secrets.token_urlsafe(32)
@@ -173,7 +182,7 @@ class GuardedProxy:
         """Does the caller's proxy carry this address? Not one the caller told it to pass by."""
         host = (urlsplit(url).hostname or "").lower()
         return bool(self._upstream) and not any(
-            host == direct.lstrip(".") or host.endswith("." + direct.lstrip(".")) for direct in self._direct_hosts
+            host == direct or host.endswith("." + direct) for direct in self._direct_hosts
         )
 
     def _request_head(self, head: bytes, method: str, target: str, url: str) -> bytes:

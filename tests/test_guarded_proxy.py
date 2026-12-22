@@ -222,3 +222,67 @@ def test_a_refused_page_over_https_is_named_as_private(hand, monkeypatch):
             listener.accept()
     finally:
         listener.close()
+
+
+# ── The caller's own proxy ────────────────────────────────────────────────────
+
+class _OwnProxy(BaseHTTPRequestHandler):
+    """Stands for the caller's HTTP proxy. It notes what it was asked and answers itself."""
+
+    def _note(self):
+        self.server.hits.append((self.command, self.path, self.headers.get("Proxy-Authorization")))
+
+    def do_GET(self):
+        self._note()
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def do_CONNECT(self):
+        self._note()
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, fmt, *args):
+        return
+
+
+@pytest.fixture
+def own_proxy(monkeypatch):
+    server = _serve(_OwnProxy)
+    monkeypatch.setattr(ssrf, "public_addresses", lambda host: ssrf_public(host))
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def ssrf_public(host):
+    if host.endswith(".example"):
+        return ["93.184.216.34"]
+    raise ValueError(f"SSRF blocked: {host}")
+
+
+def test_a_public_address_goes_on_to_the_callers_proxy_with_its_login(guard, own_proxy):
+    login = "Basic " + base64.b64encode(b"me:pass word").decode()
+    _proxy, setting = guard(upstream={"server": f"http://me:pass%20word@127.0.0.1:{own_proxy.server_address[1]}"})
+    assert _ask(setting, "GET http://site.example/page?q=1 HTTP/1.1").split()[1] == "200"
+    assert _ask(setting, "CONNECT site.example:443 HTTP/1.1").split()[1] == "200"
+    assert own_proxy.hits == [
+        ("GET", "http://site.example/page?q=1", login), ("CONNECT", "site.example:443", login),
+    ]
+
+
+def test_a_private_address_never_reaches_the_callers_proxy(guard, own_proxy):
+    _proxy, setting = guard(upstream={"server": f"127.0.0.1:{own_proxy.server_address[1]}"})
+    assert _ask(setting, "GET http://10.0.0.5/admin HTTP/1.1").split()[1] == "403"
+    assert _ask(setting, "CONNECT intranet.corp:443 HTTP/1.1").split()[1] == "403"
+    assert own_proxy.hits == []
+
+
+def test_a_host_the_caller_passes_by_does_not_go_to_their_proxy(guard, own_proxy, secret, monkeypatch):
+    monkeypatch.setattr(ssrf, "public_addresses", lambda host: ["127.0.0.1"])  # Stands for a public address.
+    upstream = {"server": f"127.0.0.1:{own_proxy.server_address[1]}", "bypass": "*.direct.example, other.example"}
+    _proxy, setting = guard(upstream=upstream)
+    assert _ask(setting, f"GET http://a.direct.example:{secret.server_address[1]}/straight HTTP/1.1").split()[1] == "200"
+    assert (secret.hits, own_proxy.hits) == (["/straight"], [])
