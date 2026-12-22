@@ -7,6 +7,7 @@ localhost, but connecting to them still reaches this machine.
 
 import http.client
 import ipaddress
+import re
 import socket
 import urllib.parse
 import urllib.request
@@ -133,23 +134,69 @@ def _is_local_name(normalized: str) -> bool:
     return normalized in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or normalized.endswith(".localhost")
 
 
+def _spelled_host(url: str) -> str:
+    """The host a URL spells, as the browser writes it. "" when it has none."""
+    try:
+        hostname = _decoded_connect_host(urllib.parse.urlparse(url).hostname or "")
+    except ValueError:
+        return ""
+    normalized = hostname.lower().rstrip(".")
+    literal = _literal_address(normalized) if normalized else None
+    return str(literal) if literal is not None else normalized
+
+
 def _names_private_host(url: str) -> bool:
     """True when the URL itself spells a private host. No DNS lookup is made.
 
     A failed or rebound lookup must not make a public name count as private,
     so only the spelling is judged.
     """
-    try:
-        hostname = _decoded_connect_host(urllib.parse.urlparse(url).hostname or "")
-    except ValueError:
+    host = _spelled_host(url)
+    if not host:
         return False
-    normalized = hostname.lower().rstrip(".")
-    if not normalized:
-        return False
-    if _is_local_name(normalized):
+    if _is_local_name(host):
         return True
-    literal = _literal_address(normalized)
+    literal = _literal_address(host)
     return literal is not None and _ip_is_blocked(literal)
+
+
+def _endpoint(url: str) -> str:
+    """The host and port a URL leads to, as ``127.0.0.1:8080`` or ``[::1]:8080``. "" when it names none."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme.lower())
+    except ValueError:
+        return ""
+    host = _spelled_host(url)
+    if not host or port is None:
+        return ""
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def local_endpoint(url: object) -> str:
+    """The host and port of a URL that spells a private host, else "".
+
+    A private address is opened only as the caller's own start, and then this
+    one host and port is open, not the private network.
+    """
+    if not isinstance(url, str) or not _names_private_host(url):
+        return ""
+    return _endpoint(url)
+
+
+def read_local_starts(setting: str) -> frozenset[str]:
+    """The hosts and ports an operator lets a service start on, from ``host:port,host:port``.
+
+    Raises ValueError for an entry that is not a private host with a port,
+    so a mistyped setting stops the service instead of opening nothing.
+    """
+    starts = set()
+    for entry in filter(None, (part.strip() for part in setting.split(","))):
+        endpoint = local_endpoint(f"http://{entry}/") if re.fullmatch(r".+:\d+", entry) else ""
+        if not endpoint:
+            raise ValueError(f"{entry!r} is not a private host and port, such as 127.0.0.1:8080")
+        starts.add(endpoint)
+    return frozenset(starts)
 
 
 # Pages that name no network host. Any other scheme is refused.
@@ -162,7 +209,7 @@ def is_private_landing(landed_url: str, requested_url: str, peer_address: str | 
     Chromium follows redirects and clicks before Python sees the address, so
     each browser path asks this before and after it reads the page. A caller
     that navigated to a private address itself, such as a loopback test page,
-    may stay on private pages from there.
+    may stay on that host and port. Any other private address stays refused.
 
     Pages with a non-network scheme, such as ``about:blank``, are allowed. A
     missing or schemeless address is refused: a failed read of the location
@@ -188,7 +235,7 @@ def is_private_landing(landed_url: str, requested_url: str, peer_address: str | 
     # Judged before the exemption, so a private requested URL cannot pass it.
     if not parsed.hostname:
         return True
-    if isinstance(requested_url, str) and _names_private_host(requested_url):
+    if local_endpoint(requested_url) == _endpoint(landed_url):
         return False
     if peer_address and peer_is_refused(peer_address):
         return True
@@ -199,21 +246,31 @@ def is_private_landing(landed_url: str, requested_url: str, peer_address: str | 
     return False
 
 
-def refuse_private_visit(url: str, start_url: str) -> None:
+def refuse_private_visit(url: str, start_url: str, local_starts: frozenset[str] | None = None) -> None:
     """Raise PrivateNetworkError unless the agent may open ``url``.
 
     The model, a page or a checkpoint can have picked the address, so it is
-    judged before the browser connects. A private one is allowed only when
-    ``start_url``, the caller's own start address, is private too. A host that
-    does not resolve is refused, as everywhere in this module.
+    judged before the browser connects. A private one is allowed only on the
+    host and port of ``start_url``, the caller's own start address. A service
+    passes ``local_starts``, the hosts and ports its operator named, and a
+    private start outside them is refused too. A host that does not resolve
+    is refused, as everywhere in this module.
     """
-    if isinstance(start_url, str) and _names_private_host(start_url):
+    start = local_endpoint(start_url)
+    is_named = local_starts is None or start in local_starts
+    if start and start == _endpoint(url) and is_named:
         return
     try:
         _is_ssrf_safe(url)
     except ValueError as exc:
-        reason = f"{exc}. The address is on a private network or cannot be checked"
-        raise PrivateNetworkError(url, reason=reason) from exc
+        if start and start == _endpoint(url):
+            rule = f"This service starts on a private address only when its operator has named it, and {start} is not named"
+        else:
+            rule = (
+                "An address that is private or cannot be checked is opened only "
+                "on the host and port of a private start_url of the run"
+            )
+        raise PrivateNetworkError(url, reason=f"{exc}. {rule}") from exc
 
 
 def peer_is_refused(peer_address: str) -> bool:

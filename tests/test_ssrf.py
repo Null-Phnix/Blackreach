@@ -492,7 +492,8 @@ class TestPrivateLanding:
 
     @pytest.mark.parametrize("requested", ["http://127.0.0.1:9000/", "http://localhost:3000/", "http://0x7f.1/"])
     def test_caller_that_chose_a_private_address_may_stay_on_private_pages(self, requested):
-        assert is_private_landing("http://127.0.0.1:9001/next", requested) is False
+        assert is_private_landing(requested + "next", requested) is False
+        assert is_private_landing("http://127.0.0.1:9001/next", requested) is True
 
     def test_unresolvable_requested_name_does_not_count_as_private(self, monkeypatch):
         def no_record(*args, **kwargs):
@@ -571,12 +572,12 @@ class TestPrivateVisit:
         "http://169.254.169.254/latest/meta-data/", "http://2130706433/", "http://127.0.0.1\\@8.8.8.8/",
     ])
     def test_private_address_is_refused_from_any_other_start(self, url, start):
-        with pytest.raises(PrivateNetworkError, match="SSRF blocked"):
+        with pytest.raises(PrivateNetworkError, match="SSRF blocked.*only on the host and port"):
             refuse_private_visit(url, start)
 
     @pytest.mark.parametrize("start", ["http://localhost:3000/", "http://192.168.1.10/", "http://127.0.0.1/"])
-    def test_private_start_address_allows_private_pages(self, start):
-        refuse_private_visit("http://127.0.0.1:8080/admin", start)
+    def test_private_start_address_allows_its_own_pages(self, start):
+        refuse_private_visit(start + "admin", start)
 
     def test_public_address_is_allowed(self):
         refuse_private_visit("https://8.8.4.4/page", "https://8.8.8.8/")

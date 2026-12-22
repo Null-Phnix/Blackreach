@@ -76,7 +76,7 @@ from blackreach.search_intel import (
 )
 from blackreach.site_handlers import get_site_hints
 from blackreach.source_manager import get_source_manager
-from blackreach.ssrf import refuse_private_visit
+from blackreach.ssrf import local_endpoint, refuse_private_visit
 from blackreach.stuck_detector import RecoveryStrategy, StuckDetector, compute_content_hash
 from blackreach.timeout_manager import get_timeout_manager
 
@@ -152,6 +152,9 @@ class AgentConfig:
     use_cdp: bool = False
     use_adaptive: bool = True
     keep_browser_alive: bool = False
+    # The private hosts and ports a run may start on, as "127.0.0.1:8080".
+    # None is for a person at the command line, whose own start may be local.
+    local_starts: Optional[frozenset] = None
 
 
 class Agent(AgentActionsMixin, AgentFormatMixin):
@@ -329,11 +332,12 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
 
         goto() takes each address as the caller's own choice, but the model, a
         page or a checkpoint can have picked this one. Only the start address
-        is the caller's, so any other is judged against it before the visit.
+        is the caller's, so any other is judged against it before the visit,
+        and so is a private start, which a service opens only when it is named.
         """
         start_url = self.config.start_url
-        if url != start_url:
-            refuse_private_visit(url, start_url)
+        if url != start_url or local_endpoint(url):
+            refuse_private_visit(url, start_url, self.config.local_starts)
         self.hand.goto(url, **options)
 
     # ------------------------------------------------------------------

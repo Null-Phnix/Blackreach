@@ -43,6 +43,7 @@ from blackreach.api import (
 from blackreach.exceptions import SearchUnavailableError
 from blackreach.run_requirements import RunRequirements, plan
 from blackreach.runtime_info import runtime_info
+from blackreach.ssrf import read_local_starts
 
 # ─── Config ─────────────────────────────────────────────────────────────────
 
@@ -225,6 +226,9 @@ class _LimitRequestBody:
 
 def create_app() -> FastAPI:
     runtime = runtime_info()
+    # A caller of this service is not the person at the machine, so a job
+    # starts on a private address only when the operator has named it.
+    local_starts = read_local_starts(os.environ.get("BLACKREACH_LOCAL_STARTS", ""))
     app = FastAPI(
         title="Blackreach API",
         description="Autonomous browser agent via HTTP",
@@ -309,6 +313,7 @@ def create_app() -> FastAPI:
                     headless=req.headless,
                     max_steps=req.max_steps,
                     verbose=req.verbose,
+                    local_starts=local_starts,
                 )) as api:
                     return api.browse(req.goal, start_url=req.start_url or None, **options)
 

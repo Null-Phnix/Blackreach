@@ -26,6 +26,7 @@ import logging
 import os
 import queue
 import re
+import sys
 import threading
 import time
 import uuid
@@ -34,6 +35,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
 
+from blackreach.agent_format import RE_URL
 from blackreach.api import ApiConfig, BlackreachAPI, BrowseResult, safe_browse_error
 from blackreach.run_requirements import RunRequirements
 from blackreach.runtime_info import runtime_info
@@ -45,6 +47,7 @@ from blackreach.server import (
     ensure_network_bind_requires_api_key,
     text_too_long,
 )
+from blackreach.ssrf import local_endpoint, read_local_starts
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
@@ -69,6 +72,19 @@ def _load_api_key() -> str:
 
 
 _API_KEY = _load_api_key()
+
+
+def _local_starts_or_exit() -> frozenset[str]:
+    try:
+        return read_local_starts(os.environ.get("BLACKREACH_LOCAL_STARTS", ""))
+    except ValueError as exc:
+        print(f"Blackreach did not start. BLACKREACH_LOCAL_STARTS: {exc}.", file=sys.stderr)
+        raise SystemExit(78) from None  # EX_CONFIG: the systemd unit does not start again after it.
+
+
+# The private hosts and ports a job may start on. A caller of this service
+# is not the person at the machine, so none is open unless the operator names it.
+_LOCAL_STARTS = _local_starts_or_exit()
 
 
 @app.before_request
@@ -181,6 +197,21 @@ def _refuse_long_text(name: str, text: str):
     """Return the 413 answer for a goal or query over the limit, or None."""
     error = text_too_long(name, text)
     return (jsonify({"error": error, "code": "goal_too_long"}), 413) if error else None
+
+
+def _refuse_private_start(goal: str, start_url: str | None):
+    """A 400 for a job that would start on a private address the operator has not named, else None."""
+    for address in (start_url, *RE_URL.findall(goal)):
+        endpoint = local_endpoint(address)
+        if endpoint and endpoint not in _LOCAL_STARTS:
+            return jsonify({
+                "error": (
+                    f"{endpoint} is a private address. This service opens one only when its "
+                    "operator has named the host and port in BLACKREACH_LOCAL_STARTS."
+                ),
+                "code": "private_start_refused",
+            }), 400
+    return None
 
 
 def _persist_jobs_locked() -> None:
@@ -320,6 +351,7 @@ def _make_api(max_steps: int = 60) -> BlackreachAPI:
     return BlackreachAPI(ApiConfig(
         download_dir=DOWNLOAD_DIR,
         memory_db=_MEMORY_DB,
+        local_starts=_LOCAL_STARTS,
         headless=True,
         max_steps=max_steps,
         verbose=True,
@@ -697,6 +729,8 @@ def resume_job(job_id: str):
             return jsonify({
                 "error": "max_steps must exceed steps_taken", "code": "invalid_max_steps",
             }), 400
+        if refusal := _refuse_private_start(parent["goal"], parent.get("start_url")):
+            return refusal
         child_id, removed = _enqueue_locked(
             parent["goal"], parent.get("start_url"), max_steps, parent.get("requirements"),
             parent=parent,
@@ -719,6 +753,8 @@ def browse():
         return refusal
     if start_url is not None and not isinstance(start_url, str):
         return jsonify({"error": "start_url must be a string"}), 400
+    if refusal := _refuse_private_start(goal, start_url):
+        return refusal
     if type(max_steps) is not int or not 1 <= max_steps <= _MAX_STEPS:
         return jsonify({"error": f"max_steps must be an integer between 1 and {_MAX_STEPS}"}), 400
 

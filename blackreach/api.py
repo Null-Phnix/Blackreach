@@ -158,6 +158,8 @@ class ApiConfig:
     verbose: bool = False
     llm_config: Optional["LLMConfig"] = None
     memory_db: Path = field(default_factory=lambda: Path("./memory.db"))
+    # See AgentConfig.local_starts.
+    local_starts: Optional[frozenset] = None
 
 
 class BlackreachAPI:
@@ -184,6 +186,7 @@ class BlackreachAPI:
                 max_steps=self.config.max_steps,
                 browser_type=self.config.browser_type,
                 memory_db=self.config.memory_db,
+                local_starts=self.config.local_starts,
             )
 
             # Explicit API settings win, then the saved CLI provider settings.
