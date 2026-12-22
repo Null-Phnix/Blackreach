@@ -23,6 +23,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - A provider key that is only in the environment is no longer written into `config.yaml` when a setting is saved.
 - Saving a setting no longer erases a `config.yaml` that has a YAML error. It is refused with the file and line, and each save replaces the file in one step.
 - Logs and error messages also redact xAI and Google keys, `?key=` in addresses, and passwords in SOCKS proxy addresses.
+- One scroll moves at most 10,000 pixels. A model that asked for 100,000,000 held the only worker for hours.
+- Reading a site's `robots.txt` stops at 512 KB or 5 seconds in all, whichever comes first.
 
 ### 5.0.0-beta.3 local engine candidate, October 8, 2026
 

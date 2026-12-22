@@ -57,6 +57,9 @@ _SHORTHAND_FIELDS = {
     "click": "text",
     "scroll": "direction",
 }
+# Ten screens or so. The browser scrolls in steps of about 100 pixels with a pause
+# after each, so this takes some 5 seconds and an uncapped amount can take hours.
+_MAX_SCROLL_PIXELS = 10_000
 _THINK, _END_THINK = "<think>", "</think>"
 _OPENING = re.compile(r"[{\[]|" + _THINK)
 # "{x}" and "[1]" are prose. "{action: 3}" is a decision that went wrong.
@@ -223,6 +226,8 @@ def parse_action(response: str) -> LLMResponse:
             amount = args["amount"] = int(amount.strip())
         if type(amount) is not int:
             return invalid("Expected a whole number for scroll amount")
+        if abs(amount) > _MAX_SCROLL_PIXELS:
+            args["amount"] = _MAX_SCROLL_PIXELS if amount > 0 else -_MAX_SCROLL_PIXELS
     if action == "wait":
         seconds = args.get("seconds", 1)
         if (

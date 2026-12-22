@@ -191,6 +191,14 @@ def test_numbers_may_be_digits_in_a_string(digits):
     assert clicked.args["_element_id"] == 500
 
 
+@pytest.mark.parametrize("asked,given", [
+    (100_000_000, 10_000), ("100000000", 10_000), (-100_000_000, -10_000), (9_999, 9_999),
+])
+def test_a_scroll_is_capped(asked, given):
+    decision = parse_action(json.dumps({"action": "scroll", "amount": asked}))
+    assert decision.args["amount"] == given
+
+
 def test_embedded_json_preserves_braces_and_backticks_in_an_answer():
     answer = 'Example {"nested": {"a": 3}} and a literal ``` fence.'
     text = (
