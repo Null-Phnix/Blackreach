@@ -152,20 +152,23 @@ class _ObjectReader:
             return
         whole, parts = self.items[self.whole], self.items[self.whole + 1 :]
         rest = whole.minimum - sum(part.minimum for part in parts)
-        if parts and not (self.guessed and rest):
+        if parts:
             contradiction = whole.minimum > 1 and rest < 0
-            settled = whole.exact and not contradiction
+            # Nothing said these are parts, so a sum that differs proves nothing:
+            # "four PDFs, one about bees" can be 4 files or 5.
+            unsure = contradiction or bool(self.guessed and rest)
+            settled = whole.exact and not unsure
             opened = self.examples and not whole.exact
             parts = [
                 replace(
                     part,
                     types=part.types or whole.types,
-                    exact=settled or (part.exact and not opened and not contradiction),
+                    exact=settled or (part.exact and not opened and not unsure),
                 )
                 for part in parts
             ]
             if rest > 0:
-                parts.append(replace(whole, minimum=rest))
+                parts.append(replace(whole, minimum=rest, exact=whole.exact and not unsure))
             self.items[self.whole :] = parts
         self.whole, self.guessed = None, False
 

@@ -173,6 +173,20 @@ def test_bare_number_before_of_repeats_the_noun(goal, items, count):
 
 
 @pytest.mark.parametrize(
+    ("goal", "minimum"),
+    [
+        ("Download six PDFs, three about bees and two about ants", 6),
+        ("Download 5 papers, two from arXiv and two from Nature", 5),
+        ("Download 4 PDFs, one about bees", 4),
+        ("Download 5 files, 3 PDFs", 5),
+    ],
+)
+def test_parts_that_do_not_add_up_never_raise_the_total(goal, minimum):
+    requirements = requirements_for(goal)
+    assert (requirements.minimum_files, requirements.file_count) == (minimum, OPEN)
+
+
+@pytest.mark.parametrize(
     ("goal", "names"),
     [
         ("Download paper.pdf and slides.pdf", ["paper.pdf", "slides.pdf"]),

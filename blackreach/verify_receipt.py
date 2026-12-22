@@ -236,7 +236,7 @@ def _check_file(root, name, digest, policy, limit, item):
         return "unreadable"
 
 
-def _formats_of(root, name, digest, items, policy) -> frozenset[str]:
+def _formats_of(root, name, digest, items, policy, limit) -> frozenset[str]:
     """The requested formats these bytes pass, for a request that mixes formats."""
     if policy.expected_type:
         return frozenset({policy.expected_type})
@@ -244,6 +244,8 @@ def _formats_of(root, name, digest, items, policy) -> frozenset[str]:
     for kind in {kind for item in items for kind in item.types}:
         try:
             with root.open(name) as artifact:
+                if artifact.initial.st_size > limit:
+                    continue
                 verify_open_download(artifact, digest, ArtifactRequirement(kind))
         except Exception:
             # A failed check here means another format. Integrity has its own verdict.
@@ -311,7 +313,8 @@ def verify_receipt(result: dict, download_dir: Path) -> dict:
                     if digest in verified:
                         verdict = "duplicate_bytes"
                     else:
-                        saved.append(SavedFile(name, _formats_of(root, name, digest, items, policy)))
+                        formats = _formats_of(root, name, digest, items, policy, limit)
+                        saved.append(SavedFile(name, formats))
                     verified.add(digest)
             checked_names.add(name)
         item["verdict"] = verdict
