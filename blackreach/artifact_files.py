@@ -1,5 +1,6 @@
 """Open and inspect a single download entry without following a browser-supplied path."""
 
+import hashlib
 import io
 import os
 import stat
@@ -105,6 +106,24 @@ class OpenDownload:
     dir_fd: int | None
     stream: BinaryIO
     initial: os.stat_result
+    content_digest: str | None = None
+
+    def _current_digest(self) -> str:
+        """Re-read the opened inode. Timestamps can stay unchanged after a same-size write."""
+        seek = getattr(self.stream, "seek", None)
+        if not callable(seek):
+            raise _changed()
+        seek(0)
+        digest = hashlib.sha256()
+        remaining = self.initial.st_size
+        while remaining:
+            size = min(CHUNK_SIZE, remaining)
+            chunk = self.stream.read(size)
+            if not isinstance(chunk, bytes) or not chunk or len(chunk) > size:
+                raise _changed()
+            remaining -= len(chunk)
+            digest.update(chunk)
+        return digest.hexdigest()
 
     def check_current(self) -> None:
         """Reject both in-place writes and replacement of the filename or directory."""
@@ -115,6 +134,10 @@ class OpenDownload:
                 or not _same_entry(self.initial, self.path.lstat())
             ):
                 raise _changed()
+            if self.content_digest is not None and self._current_digest() != self.content_digest:
+                raise _changed()
+        except ArtifactRejectedError:
+            raise
         except OSError as exc:
             raise _changed() from exc
 
@@ -125,13 +148,16 @@ class OpenDownload:
         remaining = self.initial.st_size
         if remaining > limit:
             raise ArtifactRejectedError("too_large", f"Download exceeds the {limit}-byte limit")
+        digest = hashlib.sha256()
         while remaining:
             size = min(CHUNK_SIZE, remaining)
             chunk = self.stream.read(size)
             if not chunk or len(chunk) > size:
                 raise _changed()
             remaining -= len(chunk)
+            digest.update(chunk)
             yield chunk
+        object.__setattr__(self, "content_digest", digest.hexdigest())
         self.check_current()
 
     def read_bytes(self, limit: int) -> bytes:

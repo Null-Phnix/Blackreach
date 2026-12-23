@@ -56,7 +56,9 @@ def observe_reads(monkeypatch, after_first=None):
                 after_first()
             return chunk
 
-        stream = SimpleNamespace(read=read, fileno=artifact.stream.fileno)
+        stream = SimpleNamespace(
+            read=read, seek=artifact.stream.seek, fileno=artifact.stream.fileno
+        )
         return replace(artifact, stream=stream)
 
     monkeypatch.setattr(DownloadRoot, "_open_entry", open_entry)
@@ -86,10 +88,11 @@ def test_exact_limit_accepts_the_original_bytes_in_bounded_reads(candidate, monk
     monkeypatch.setenv(LIMIT, str(len(PDF)))
     requests = observe_reads(monkeypatch)
     assert matches_download(path.parent, path.name, DIGEST.upper(), policy)
-    assert sum(requests) == len(PDF)
+    assert sum(requests) >= len(PDF) and sum(requests) % len(PDF) == 0
     requests.clear()
     _accept_download(agent, receipt, URL, DownloadRoot.capture(path.parent), policy)
-    assert sum(requests) == len(PDF) and path.read_bytes() == PDF
+    assert sum(requests) >= len(PDF) and sum(requests) % len(PDF) == 0
+    assert path.read_bytes() == PDF
     agent._record_download.assert_called_once_with(
         filename=path.name, url=URL, file_hash=DIGEST, file_size=len(PDF)
     )
@@ -160,7 +163,7 @@ def test_modification_during_a_read_cannot_expand_the_snapshot_or_earn_credit(
         assert error.value.reason == "download changed"
     else:
         assert not matches_download(path.parent, path.name, DIGEST, policy)
-    assert 0 < sum(requests) <= len(PDF)
+    assert 0 < sum(requests) <= 2 * len(PDF)
     agent._record_download.assert_not_called()
     assert path.read_bytes() == (PDF + other if mutation == "grow" else other)
     if mutation == "replace":
