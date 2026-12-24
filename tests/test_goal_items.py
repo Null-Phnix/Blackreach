@@ -58,6 +58,15 @@ def read(goal):
         ("Download the report in PDF or Word format", [(1, "")], OPEN),
         # A format belongs to the title before it, a plural one to the whole list.
         ("Download Dune (EPUB) and Emma (PDF)", [(1, "epub"), (1, "pdf")], 2),
+        ("Download Dune (EPUB) and Emma (EPUB)", [(1, "epub"), (1, "epub")], 2),
+        ('Download "Dune" (EPUB) and "Emma" (EPUB)', [(1, "epub"), (1, "epub")], 2),
+        (
+            "Download Hamlet (PDF) and Macbeth (PDF) and Othello (PDF)",
+            [(1, "pdf"), (1, "pdf"), (1, "pdf")],
+            3,
+        ),
+        ("Download Pride and Prejudice (EPUB)", [(1, "epub")], 1),
+        ("Download both papers (PDF)", [(2, "pdf")], 2),
         ('Download "Dune" as EPUB and "Emma" as PDF', [(1, "epub"), (1, "pdf")], 2),
         ("Get the 2023 and 2024 reports as PDFs", [(1, "pdf"), (1, "pdf")], 2),
         ("Download the report, version 3, as PDF", [(1, "pdf")], 1),

@@ -273,6 +273,13 @@ class _ObjectReader:
         types = tuple(phrase.types)
         only = phrase.lead <= {"all"}
         if self.items and self.whole == len(self.items) - 1 and only and not self.examples:
+            pending = self.previous
+            # "Dune (EPUB) and Emma (EPUB)": the second title was absorbed
+            # (share 0) into its own format, so that format is a new file.
+            if pending is not None and pending.share == (0, True) and pending.head:
+                self.items.append(FileItem(1, True, types, tuple(pending.names), pending.text))
+                self.whole = None
+                return True
             item = replace(self.items[-1], types=types)
             if self.items[-1].types in ((), types) or self.items[-1].minimum > 1:
                 self.items[-1] = item

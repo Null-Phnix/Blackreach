@@ -80,9 +80,7 @@ def step(tmp_path, monkeypatch):
         folder = tmp_path / f"files{len(agents)}"
         folder.mkdir()
         agent = Agent(
-            agent_config=AgentConfig(
-                memory_db=tmp_path / f"{len(agents)}.db", download_dir=folder
-            )
+            agent_config=AgentConfig(memory_db=tmp_path / f"{len(agents)}.db", download_dir=folder)
         )
         agents.append(agent)
         agent._current_goal = goal
@@ -176,6 +174,7 @@ def test_caller_count_ends_an_open_request(step):
         ("Download the PDF and the EPUB", ["a.pdf"]),
         ("Download the PDF and the EPUB", ["a.pdf", "b.pdf"]),
         ("Download paper.pdf and slides.pdf", ["paper.pdf"]),
+        ("Download Dune (EPUB) and Emma (EPUB)", ["dune.epub"]),
         ("Download 2 PDFs and 3 EPUBs", ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"]),
         ("Download PDF or EPUB", ["a.png"]),
     ],
@@ -193,6 +192,7 @@ def test_neither_the_run_nor_the_model_can_finish_early(step, goal, names):
         ("Download both papers", ["a.pdf", "b.pdf"]),
         ("Download the PDF and the EPUB", ["a.epub", "b.pdf"]),
         ("Download paper.pdf and slides.pdf", ["slides.pdf", "paper.pdf"]),
+        ("Download Dune (EPUB) and Emma (EPUB)", ["dune.epub", "emma.epub"]),
         ("Download the RFC 9110 document", ["rfc9110.pdf"]),
     ],
 )
