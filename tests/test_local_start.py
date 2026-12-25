@@ -52,6 +52,14 @@ def test_the_agent_refuses_an_unnamed_local_start_before_the_browser_connects(tm
     with pytest.raises(PrivateNetworkError):
         agent._goto(START)
     agent.hand.goto.assert_not_called()
+    agent.config.start_url = "http://127。0。0。1:8080/"
+    with pytest.raises(PrivateNetworkError):
+        agent._goto(agent.config.start_url)
+    agent.hand.goto.assert_not_called()
+    agent.config.start_url = "http://127.0.0.1:8080."
+    with pytest.raises(PrivateNetworkError):
+        agent._goto(agent.config.start_url)
+    agent.hand.goto.assert_not_called()
 
 
 @pytest.fixture
@@ -78,6 +86,10 @@ def gateway(monkeypatch, tmp_path):
     {"goal": "read the page", "start_url": "http://[::1]:8080/"},
     {"goal": "read the page", "start_url": "http://192.168.1.1/"},
     {"goal": "summarize http://127.0.0.1:8080/admin.html"},
+    {"goal": "read the page", "start_url": "http://127。0。0。1:8080/"},
+    {"goal": "summarize http://１２７.０.０.１:8080/admin.html"},
+    {"goal": "read the page", "start_url": "http://127.0.0.1:8080."},
+    {"goal": "read the page", "start_url": "http://①②⑦.0.0.1/"},
 ])
 def test_the_gateway_refuses_a_private_start(gateway, job):
     answer = gateway().app.test_client().post("/browse", json=job)

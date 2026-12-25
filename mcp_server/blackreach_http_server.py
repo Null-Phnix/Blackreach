@@ -48,7 +48,7 @@ from blackreach.server import (
     ensure_network_bind_requires_api_key,
     text_too_long,
 )
-from blackreach.ssrf import local_endpoint, read_local_starts
+from blackreach.ssrf import local_endpoint, read_local_starts, spells_private_host
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
@@ -208,15 +208,19 @@ def _refuse_long_text(name: str, text: str):
 def _refuse_private_start(goal: str, start_url: str | None):
     """A 400 for a job that would start on a private address the operator has not named, else None."""
     for address in (start_url, *RE_URL.findall(goal)):
+        if not spells_private_host(address):
+            continue
         endpoint = local_endpoint(address)
-        if endpoint and endpoint not in _LOCAL_STARTS:
-            return jsonify({
-                "error": (
-                    f"{endpoint} is a private address. This service opens one only when its "
-                    "operator has named the host and port in BLACKREACH_LOCAL_STARTS."
-                ),
-                "code": "private_start_refused",
-            }), 400
+        if endpoint and endpoint in _LOCAL_STARTS:
+            continue
+        named = endpoint or address
+        return jsonify({
+            "error": (
+                f"{named} is a private address. This service opens one only when its "
+                "operator has named the host and port in BLACKREACH_LOCAL_STARTS."
+            ),
+            "code": "private_start_refused",
+        }), 400
     return None
 
 
