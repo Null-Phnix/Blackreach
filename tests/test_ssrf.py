@@ -16,7 +16,9 @@ from blackreach.ssrf import (
     _is_ssrf_safe,
     assert_download_url_safe,
     is_private_landing,
+    local_endpoint,
     refuse_private_visit,
+    spells_private_host,
     urlopen_guarded,
 )
 
@@ -124,6 +126,25 @@ class TestNonPublicAddresses:
         ):
             with pytest.raises(ValueError, match="SSRF"):
                 _is_ssrf_safe(url)
+
+    @pytest.mark.parametrize("url", [
+        "http://127。0。0。1/secret",
+        "http://①②⑦.0.0.1/secret",
+        "http://１２７.０.０.１/secret",
+        "http://127.0.0.1。/secret",
+        "http://localhost。/admin",
+    ])
+    def test_unicode_loopback_spellings_are_private_without_dns(self, url, monkeypatch):
+        """Chrome maps these names to loopback before it connects."""
+        def fail_dns(host, *args, **kwargs):
+            raise AssertionError(f"DNS should not be consulted for {host}")
+
+        monkeypatch.setattr("blackreach.ssrf.socket.getaddrinfo", fail_dns)
+        with pytest.raises(ValueError, match="SSRF"):
+            _is_ssrf_safe(url)
+        assert spells_private_host(url) is True
+        expected = "localhost:80" if "localhost" in url else "127.0.0.1:80"
+        assert local_endpoint(url) == expected
 
     def test_localhost_substring_is_not_a_loopback_name(self, monkeypatch):
         def public_dns(host, *args, **kwargs):

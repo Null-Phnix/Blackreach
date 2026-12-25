@@ -103,9 +103,26 @@ def _parse_browser_ipv4(host: str) -> ipaddress.IPv4Address | None:
     return ipaddress.IPv4Address(ipv4)
 
 
+def _canonical_host(hostname: str) -> str:
+    """Host as the browser judges it: IDNA, lower case, no trailing dot.
+
+    Chrome maps Unicode dots and fullwidth digits before it connects, so
+    ``127。0。0。1`` and ``１２７.０.０.１`` open loopback. A spelling check that
+    skips that mapping treats those names as public.
+    """
+    normalized = hostname.strip().rstrip(".").lower()
+    if not normalized:
+        return ""
+    try:
+        normalized = normalized.encode("idna").decode("ascii")
+    except UnicodeError:
+        pass
+    return normalized.rstrip(".")
+
+
 def _literal_address(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """IP a browser will dial for ``hostname``, ignoring DNS."""
-    normalized = hostname.strip().rstrip(".").lower()
+    normalized = _canonical_host(hostname)
     if not normalized:
         return None
     try:
@@ -153,7 +170,7 @@ def _spelled_host(url: str) -> str:
         hostname = _decoded_connect_host(urllib.parse.urlparse(url).hostname or "")
     except ValueError:
         return ""
-    normalized = hostname.lower().rstrip(".")
+    normalized = _canonical_host(hostname)
     literal = _literal_address(normalized) if normalized else None
     return str(literal) if literal is not None else normalized
 
@@ -191,13 +208,18 @@ def _endpoint(url: str) -> str:
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
+def spells_private_host(url: object) -> bool:
+    """True when the URL itself spells a private host. No DNS lookup is made."""
+    return isinstance(url, str) and _names_private_host(url)
+
+
 def local_endpoint(url: object) -> str:
     """The host and port of a URL that spells a private host, else "".
 
     A private address is opened only as the caller's own start, and then this
     one host and port is open, not the private network.
     """
-    if not isinstance(url, str) or not _names_private_host(url):
+    if not spells_private_host(url):
         return ""
     return _endpoint(url)
 
@@ -328,11 +350,11 @@ def public_addresses(hostname: str) -> list[str]:
     # ``*.localhost`` is loopback even when the resolver has no record for
     # it (RFC 6761). Chromium still connects, and a DNS miss used to be
     # treated as safe, so ``http://foo.localhost:9222/`` read this machine.
-    normalized = hostname.lower().rstrip(".")
+    normalized = _canonical_host(hostname)
     if _is_local_name(normalized):
         raise ValueError("SSRF blocked: localhost access not allowed")
 
-    literal = _literal_address(hostname)
+    literal = _literal_address(normalized)
     if literal is not None:
         if _ip_is_blocked(literal):
             raise ValueError(f"SSRF blocked: {hostname} resolves to non-public IP {literal}")

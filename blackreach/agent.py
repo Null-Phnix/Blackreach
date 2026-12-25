@@ -78,7 +78,7 @@ from blackreach.search_intel import (
 )
 from blackreach.site_handlers import get_site_hints
 from blackreach.source_manager import get_source_manager
-from blackreach.ssrf import local_endpoint, refuse_private_visit
+from blackreach.ssrf import local_endpoint, refuse_private_visit, spells_private_host
 from blackreach.stuck_detector import RecoveryStrategy, StuckDetector, compute_content_hash
 from blackreach.timeout_manager import get_timeout_manager
 
@@ -340,7 +340,9 @@ class Agent(AgentActionsMixin, AgentFormatMixin):
         and so is a private start, which a service opens only when it is named.
         """
         start_url = self.config.start_url
-        if url != start_url or local_endpoint(url):
+        # A public start is the caller's own choice. A private spelling still
+        # has to pass, including one whose port local_endpoint cannot read.
+        if url != start_url or local_endpoint(url) or spells_private_host(url):
             refuse_private_visit(url, start_url, self.config.local_starts)
         self.hand.goto(url, **options)
 
