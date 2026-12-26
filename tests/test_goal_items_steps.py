@@ -176,6 +176,8 @@ def test_caller_count_ends_an_open_request(step):
         ("Download the PDF and the EPUB", ["a.pdf"]),
         ("Download the PDF and the EPUB", ["a.pdf", "b.pdf"]),
         ("Download paper.pdf and slides.pdf", ["paper.pdf"]),
+        ("Get Dune as PDF and Emma as PDF", ["dune.epub"]),
+        ("Get Dune as PDF and Emma as PDF", ["dune.pdf"]),
         ("Download 2 PDFs and 3 EPUBs", ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"]),
         ("Download PDF or EPUB", ["a.png"]),
     ],
@@ -194,6 +196,7 @@ def test_neither_the_run_nor_the_model_can_finish_early(step, goal, names):
         ("Download the PDF and the EPUB", ["a.epub", "b.pdf"]),
         ("Download paper.pdf and slides.pdf", ["slides.pdf", "paper.pdf"]),
         ("Download the RFC 9110 document", ["rfc9110.pdf"]),
+        ("Get Dune as PDF and Emma as PDF", ["dune.pdf", "emma.pdf"]),
     ],
 )
 def test_the_requested_files_end_the_run(step, goal, names):

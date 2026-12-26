@@ -60,6 +60,13 @@ def read(goal):
         ("Download Dune (EPUB) and Emma (PDF)", [(1, "epub"), (1, "pdf")], 2),
         ('Download "Dune" as EPUB and "Emma" as PDF', [(1, "epub"), (1, "pdf")], 2),
         ("Get the 2023 and 2024 reports as PDFs", [(1, "pdf"), (1, "pdf")], 2),
+        ("Get Dune as PDF", [(1, "pdf")], 1),
+        ("Get Dune as PDF and Emma as PDF", [(1, "pdf"), (1, "pdf")], 2),
+        ("Get Dune as EPUB and Emma as PDF", [(1, "epub"), (1, "pdf")], 2),
+        ("Need Dune as PDF and Emma as PDF", [(1, "pdf"), (1, "pdf")], 2),
+        ("Download Dune as EPUB and Emma as EPUB", [(1, "epub"), (1, "epub")], 2),
+        ("Get Pride and Prejudice as EPUB", [(1, "epub")], 1),
+        ("Download Pride and Prejudice as EPUB", [(1, "epub")], OPEN),
         ("Download the report, version 3, as PDF", [(1, "pdf")], 1),
         # After a topic or a source, a new item needs its own article or number.
         ("Download the PDF about papers, books and images", [(1, "pdf")], 1),

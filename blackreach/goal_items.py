@@ -324,6 +324,8 @@ class _ObjectReader:
         """After "about", "from" or "with" a new item needs its own article or number."""
         if self.previous.is_quoted and phrase.is_quoted:
             return True  # Titles are listed alike: '"Dune" as EPUB and "Emma" as PDF'.
+        if self.previous.formatted and phrase.formatted and self.previous.head and phrase.head:
+            return True  # "Get Dune as PDF and Emma as PDF"
         if phrase.names or phrase.has_address:
             named = bool(self.previous.names) and self.previous.preposition in NAMED_BY | {"with"}
             return bool(phrase.names) and (named or self.topic in SOURCES or phrase.determined)
@@ -381,13 +383,19 @@ class _ObjectReader:
 
     def _unnamed(self, phrase: Phrase, separator: str) -> Optional[tuple[int, bool]]:
         """An object with no file noun: the first is a file, a later one needs an article."""
-        if not self.strong or not (phrase.head or phrase.lead & ORDINALS):
+        titled_format = bool(phrase.formatted and phrase.head)
+        if not (phrase.head or phrase.lead & ORDINALS):
+            return None
+        # "get" asks for a file only when the object is one. "Dune as PDF" is that object.
+        if not self.strong and not titled_format:
             return None
         if phrase.is_quoted:
             return 1, True
         last = phrase.head[-1].low if phrase.head else ""
-        if self.previous is None:
+        if not self.items:
             return 1, not looks_plural(last)
+        if titled_format and self.previous and self.previous.formatted:
+            return 1, True  # "Get Dune as PDF and Emma as PDF"
         if phrase.determined and self.whole is None:
             return None if singular(last) in NOT_THE_FILE else (1, not looks_plural(last))
         if separator in ("and", ",", ")") and self.whole is None:
