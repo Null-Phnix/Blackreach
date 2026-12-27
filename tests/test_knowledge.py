@@ -425,7 +425,7 @@ class TestCheckUrlReachable:
 
         from blackreach.knowledge import check_url_reachable
 
-        with patch('urllib.request.urlopen') as mock_urlopen:
+        with patch('blackreach.ssrf.urlopen_guarded') as mock_urlopen:
             mock_urlopen.return_value = MagicMock()
             result = check_url_reachable("https://example.com")
             assert result is True
@@ -437,7 +437,7 @@ class TestCheckUrlReachable:
 
         from blackreach.knowledge import check_url_reachable
 
-        with patch('urllib.request.urlopen', side_effect=urllib.error.URLError("Network error")):
+        with patch('blackreach.ssrf.urlopen_guarded', side_effect=urllib.error.URLError("Network error")):
             result = check_url_reachable("https://nonexistent.invalid")
             assert result is False
 
@@ -448,7 +448,7 @@ class TestCheckUrlReachable:
 
         from blackreach.knowledge import check_url_reachable
 
-        with patch('urllib.request.urlopen', side_effect=urllib.error.HTTPError(None, 404, "Not Found", {}, None)):
+        with patch('blackreach.ssrf.urlopen_guarded', side_effect=urllib.error.HTTPError(None, 404, "Not Found", {}, None)):
             result = check_url_reachable("https://example.com/notfound")
             assert result is False
 
@@ -458,9 +458,97 @@ class TestCheckUrlReachable:
 
         from blackreach.knowledge import check_url_reachable
 
-        with patch('urllib.request.urlopen', side_effect=TimeoutError()):
+        with patch('blackreach.ssrf.urlopen_guarded', side_effect=TimeoutError()):
             result = check_url_reachable("https://slow.example.com")
             assert result is False
+
+    def test_loopback_url_is_not_fetched(self):
+        """A private address must not be probed, even when a local server answers."""
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        from blackreach.knowledge import check_url_reachable
+
+        hits = []
+
+        class Secret(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "6")
+                self.end_headers()
+                self.wfile.write(b"SECRET")
+
+            def log_message(self, fmt, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), Secret)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/secret"
+            assert check_url_reachable(url, timeout=2) is False
+            assert hits == []
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_redirect_to_loopback_is_not_followed(self, monkeypatch):
+        """A source that 302s onto this machine must not be treated as reachable."""
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        from blackreach.knowledge import check_url_reachable
+        from blackreach.ssrf import _is_ssrf_safe
+
+        hits = []
+
+        class Secret(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "6")
+                self.end_headers()
+                self.wfile.write(b"SECRET")
+
+            def log_message(self, fmt, *args):
+                return
+
+        secret = HTTPServer(("127.0.0.1", 0), Secret)
+        threading.Thread(target=secret.serve_forever, daemon=True).start()
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header(
+                    "Location",
+                    f"http://127.0.0.1:{secret.server_address[1]}/latest/meta-data/",
+                )
+                self.end_headers()
+
+            def log_message(self, fmt, *args):
+                return
+
+        redirector = HTTPServer(("127.0.0.1", 0), Redirect)
+        threading.Thread(target=redirector.serve_forever, daemon=True).start()
+        start = f"http://127.0.0.1:{redirector.server_address[1]}/source"
+        real_check = _is_ssrf_safe
+
+        def allow_redirector_only(url: str) -> bool:
+            if url == start:
+                return True
+            return real_check(url)
+
+        monkeypatch.setattr("blackreach.ssrf._is_ssrf_safe", allow_redirector_only)
+        monkeypatch.setattr("blackreach.ssrf.peer_is_refused", lambda peer: False)
+        try:
+            assert check_url_reachable(start, timeout=2) is False
+            assert hits == []
+        finally:
+            redirector.shutdown()
+            redirector.server_close()
+            secret.shutdown()
+            secret.server_close()
 
 
 class TestGetWorkingUrl:
