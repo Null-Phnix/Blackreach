@@ -717,17 +717,22 @@ def check_url_reachable(url: str, timeout: float = 5.0) -> bool:
     """
     Quick check if a URL is reachable.
     Returns True if reachable, False otherwise.
+
+    The probe uses the same guarded opener as other direct fetches, so a
+    source URL or a redirect cannot reach a private address.
     """
     import urllib.error
     import urllib.request
 
+    from blackreach.ssrf import urlopen_guarded
+
     try:
         req = urllib.request.Request(
             url,
-            headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
         )
-        urllib.request.urlopen(req, timeout=timeout)
-        return True
+        with urlopen_guarded(req, timeout=timeout):
+            return True
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, Exception):
         return False
 
