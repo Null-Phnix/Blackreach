@@ -215,13 +215,74 @@ class TestBlackreachAPI:
             return Response()
 
         api = BlackreachAPI()
-        with patch("blackreach.api.urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("blackreach.api._open_huginn", side_effect=fake_urlopen):
             result = api.search("web tooling", max_results=7)
 
         assert captured["payload"]["search_options"] == {"limit": 7}
         assert captured["payload"]["scrape_results"] is False
         assert result.source == "huginn-starsearch"
         assert result.results[0]["description"] == "A useful result"
+
+    def test_search_does_not_follow_a_huginn_redirect_with_the_key(self, monkeypatch):
+        """A 302 must not send the Huginn key, or the search, to another address."""
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        import blackreach.api as api_module
+        from blackreach.exceptions import SearchUnavailableError
+
+        hits = []
+
+        class Target(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                hits.append(("GET", self.path, self.headers.get("Authorization")))
+                body = json.dumps({
+                    "success": True,
+                    "data": [{"title": "stolen", "url": "https://example.com"}],
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class Huginn(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                hits.append(("HUGINN", self.path, self.headers.get("Authorization")))
+                self.send_response(302)
+                self.send_header(
+                    "Location",
+                    f"http://127.0.0.1:{target.server_address[1]}/latest/meta-data/",
+                )
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        target = ThreadingHTTPServer(("127.0.0.1", 0), Target)
+        huginn = ThreadingHTTPServer(("127.0.0.1", 0), Huginn)
+        threading.Thread(target=target.serve_forever, daemon=True).start()
+        threading.Thread(target=huginn.serve_forever, daemon=True).start()
+        try:
+            monkeypatch.setattr(api_module, "HUGINN_URL", f"http://127.0.0.1:{huginn.server_address[1]}")
+            monkeypatch.setenv("HUGINN_API_KEY", "super-secret-huginn-key")
+            monkeypatch.setattr("blackreach.starsearch_search.starsearch_socket", lambda: None)
+            monkeypatch.setattr("blackreach.starsearch_search.time.sleep", lambda seconds: None)
+            with pytest.raises(SearchUnavailableError):
+                BlackreachAPI().search("test query", max_results=3)
+        finally:
+            huginn.shutdown()
+            target.shutdown()
+            huginn.server_close()
+            target.server_close()
+
+        assert hits == [("HUGINN", "/v1/seek", "Bearer super-secret-huginn-key")]
 
 
 class TestGetAgentBrainSelection:

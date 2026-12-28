@@ -41,6 +41,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Search through Huginn no longer follows a redirect. A 302 turned the POST into a GET that still carried the Huginn key, and the answer of the other address was taken as search results.
 - **The job gateway and the REST server refuse a private start address**, such as `http://127.0.0.1:8080/`, in `start_url` or in the goal, also for a job that is resumed. `POST /browse` answers 400 with `code: "private_start_refused"`. A job could read a service on the machine of the gateway. To allow one, set `BLACKREACH_LOCAL_STARTS=127.0.0.1:8080` before the start.
 - **A private start address opens only its own host and port.** `blackreach run` with a start on `127.0.0.1:8080` could go on to every other private address. Another port and another private host are now refused.
 - With a proxy of your own, Blackreach now asks the proxy for a tunnel to the address it approved and not to the name, for plain `http://` pages too: `CONNECT 93.184.216.34:80`, or a SOCKS5 connection to the address. The request inside keeps its own `Host`. A proxy that opens no tunnel to an address, or to port 80, no longer works: the page gets a 502 and the log says why.
