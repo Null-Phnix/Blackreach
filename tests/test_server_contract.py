@@ -643,7 +643,7 @@ async def _search_with_starsearch_down(app_client, monkeypatch, huginn_answer):
             raise huginn_answer
         return io.BytesIO(json.dumps(huginn_answer).encode())
 
-    monkeypatch.setattr("blackreach.api.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("blackreach.api._open_huginn", urlopen)
     monkeypatch.setattr("blackreach.starsearch_search.starsearch_socket", lambda: None)
     monkeypatch.setattr("blackreach.starsearch_search.time.sleep", lambda seconds: None)
     async with app_client as client:

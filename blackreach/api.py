@@ -53,6 +53,23 @@ def _huginn_api_key() -> str:
         raise RuntimeError(f"Cannot read HUGINN_API_KEY_FILE {key_file}: {exc}") from exc
 
 
+class _HuginnNoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the Huginn key to another address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_huginn(request: urllib.request.Request, timeout: float):
+    """POST to Huginn without following redirects or using a system proxy.
+
+    Huginn is local: a proxy must not see the query or the key, and a 302
+    would turn the POST into a GET that still carries Authorization.
+    """
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HuginnNoRedirect)
+    return opener.open(request, timeout=timeout)
+
+
 def _clean_result_url(url: str) -> str:
     """Huginn's DDG-sourced results wrap the target in a redirect
     (//duckduckgo.com/l/?uddg=<encoded>). Unwrap it to the real URL."""
@@ -529,7 +546,7 @@ class BlackreachAPI:
                 headers=headers,
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with _open_huginn(req, timeout=45) as resp:
                 payload = json.loads(resp.read().decode())
             if payload.get("success") is False:
                 raise RuntimeError(f"Huginn reported {payload.get('error_code') or 'a failed search'}")
