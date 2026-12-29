@@ -141,6 +141,7 @@ def test_run_ends_by_itself_once_an_exact_request_is_met(step, goal, names):
         ("Download the 2024 paper", ["a.pdf"]),
         ("Download 2401.12345", ["a.pdf"]),
         ("Download the PDF and summarize it", ["a.pdf"]),
+        ("Download Dune and Emma PDF", ["dune.pdf"]),
     ],
 )
 def test_run_goes_on_while_files_are_missing_or_the_amount_is_open(step, goal, names):
