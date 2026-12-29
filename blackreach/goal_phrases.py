@@ -327,7 +327,10 @@ def _share_amount(run: list[Phrase], last: Phrase) -> None:
     elif last.plural and all(_is_title(p) for p in group):
         amounts = [(1, determined)] * len(group)
     else:
-        amounts = [(0, True)] * len(run) + [(1, not last.plural)]
+        # "Pride and Prejudice PDF" is one book. "Dune and Emma PDF" can be two.
+        # A singular format after two titles proves neither, so the count stays open.
+        titled_singular = not last.plural and all(_is_title(phrase) for phrase in group)
+        amounts = [(0, True)] * len(run) + [(1, not last.plural and not titled_singular)]
     for index, phrase in enumerate(group):
         phrase.share = amounts[index] if amounts else (int(phrase is last), phrase is not last)
         phrase.noun, phrase.plural = phrase.noun or last.noun, last.plural

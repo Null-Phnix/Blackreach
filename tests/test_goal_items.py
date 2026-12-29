@@ -61,6 +61,10 @@ def read(goal):
         ('Download "Dune" as EPUB and "Emma" as PDF', [(1, "epub"), (1, "pdf")], 2),
         ("Get the 2023 and 2024 reports as PDFs", [(1, "pdf"), (1, "pdf")], 2),
         ("Download the report, version 3, as PDF", [(1, "pdf")], 1),
+        # Two titles and a singular format can be one book or two, so the count stays open.
+        ("Download Dune and Emma PDF", [(1, "pdf")], OPEN),
+        ("Download Pride and Prejudice PDF", [(1, "pdf")], OPEN),
+        ("Download Hamlet and Macbeth EPUB", [(1, "epub")], OPEN),
         # After a topic or a source, a new item needs its own article or number.
         ("Download the PDF about papers, books and images", [(1, "pdf")], 1),
         ("Download the paper about cats and the EPUB", [(1, ""), (1, "epub")], 2),
