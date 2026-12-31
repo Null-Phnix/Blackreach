@@ -514,11 +514,20 @@ def _share_objects(verbs: Iterator[tuple[str, list[Token]]]) -> Iterator[tuple[s
         yield waiting, []
 
 
+def _continues_file_list(item: FileItem) -> bool:
+    """A later clause with no verb still names a file when it has a name, a format, a count, or a short determined noun."""
+    if item.names or item.types or item.minimum != 1 or not item.exact:
+        return True
+    words = item.text.split()
+    return len(words) == 2 and words[0].lower() in ARTICLES
+
+
 def read_items(goal: str) -> RequestedFiles:
     """The files a goal asks for. An empty list means the rules found no file to save."""
     items: list[FileItem] = []
     mentioned: list[FileItem] = []
     verbless: list[FileItem] = []
+    continued: list[FileItem] = []
     found = downloads = get_files = False
     for tokens in read_clauses(goal):
         for verb, words in _share_objects(_objects(_drop_line_wraps(tokens))):
@@ -526,7 +535,12 @@ def read_items(goal: str) -> RequestedFiles:
             if not strong and verb not in WEAK_VERBS:
                 named = _ObjectReader(False, [], []).read(words)
                 mentioned = named or mentioned
-                verbless += named if not verb else []
+                if not verb:
+                    verbless += named
+                    # "Download Dune.pdf; Emma.pdf" splits on the semicolon, so the
+                    # second file is a clause of its own and used to be dropped.
+                    if found:
+                        continued += [item for item in named if _continues_file_list(item)]
                 continue
             reader = _ObjectReader(strong, mentioned, items)
             new = reader.read(words, stores=verb == "save" and bool(items))
@@ -539,5 +553,7 @@ def read_items(goal: str) -> RequestedFiles:
             mentioned = [] if new else mentioned
     if not found:
         items = verbless
+    elif continued:
+        items += continued
     wanted = tuple(item for item in items if item.minimum)
     return RequestedFiles(wanted, bool(items) or found, downloads, get_files)
