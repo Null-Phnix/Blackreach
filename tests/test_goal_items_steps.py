@@ -173,6 +173,7 @@ def test_caller_count_ends_an_open_request(step):
     ("goal", "names"),
     [
         ("Download both papers", ["a.pdf"]),
+        ("Download Dune by Herbert and Emma by Austen as PDF", ["dune.pdf"]),
         ("Download the PDF and the EPUB", ["a.pdf"]),
         ("Download the PDF and the EPUB", ["a.pdf", "b.pdf"]),
         ("Download paper.pdf and slides.pdf", ["paper.pdf"]),
@@ -191,6 +192,7 @@ def test_neither_the_run_nor_the_model_can_finish_early(step, goal, names):
         ("Download the Windows 11 PDF", ["windows.pdf"]),
         ("Read 5 papers and download one PDF", ["a.pdf"]),
         ("Download both papers", ["a.pdf", "b.pdf"]),
+        ("Download Dune by Herbert and Emma by Austen as PDF", ["dune.pdf", "emma.pdf"]),
         ("Download the PDF and the EPUB", ["a.epub", "b.pdf"]),
         ("Download paper.pdf and slides.pdf", ["slides.pdf", "paper.pdf"]),
         ("Download the RFC 9110 document", ["rfc9110.pdf"]),
