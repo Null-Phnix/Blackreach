@@ -66,6 +66,12 @@ def read(goal):
         ("Download the paper about cats and the EPUB", [(1, ""), (1, "epub")], 2),
         ("Download 3 papers by Hinton and LeCun", [(3, "")], 3),
         ("Download two PDFs from Nature and one from Science", [(2, "pdf"), (1, "pdf")], 3),
+        # Each title with its own author is its own file.
+        ("Download Dune by Herbert and Emma by Austen", [(1, ""), (1, "")], 2),
+        ("Download Dune by Herbert and Emma by Austen as PDF", [(1, ""), (1, "pdf")], 2),
+        ("Download Dune by Herbert PDF and Emma by Austen PDF", [(1, ""), (1, "")], 2),
+        ("Download the PDF of Dune by Herbert and Emma by Austen", [(1, "pdf"), (1, "")], 2),
+        ("Download the paper by Hinton and the paper by LeCun", [(1, ""), (1, "")], 2),
         # Parts of a total do not add to it.
         ("Download 3 files: 2 PDFs and 1 EPUB", [(2, "pdf"), (1, "epub")], 3),
         ("Download 3 files, at least 2 PDFs", [(2, "pdf"), (1, "")], 3),

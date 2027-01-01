@@ -324,6 +324,9 @@ class _ObjectReader:
         """After "about", "from" or "with" a new item needs its own article or number."""
         if self.previous.is_quoted and phrase.is_quoted:
             return True  # Titles are listed alike: '"Dune" as EPUB and "Emma" as PDF'.
+        # "Dune by Herbert and Emma by Austen": each title keeps its own author.
+        if phrase.preposition == "by" and phrase.head:
+            return True
         if phrase.names or phrase.has_address:
             named = bool(self.previous.names) and self.previous.preposition in NAMED_BY | {"with"}
             return bool(phrase.names) and (named or self.topic in SOURCES or phrase.determined)
@@ -387,6 +390,9 @@ class _ObjectReader:
             return 1, True
         last = phrase.head[-1].low if phrase.head else ""
         if self.previous is None:
+            return 1, not looks_plural(last)
+        # A later "Emma by Austen" is its own work, not another author of the first.
+        if phrase.preposition == "by" and phrase.head and self.whole is None:
             return 1, not looks_plural(last)
         if phrase.determined and self.whole is None:
             return None if singular(last) in NOT_THE_FILE else (1, not looks_plural(last))
